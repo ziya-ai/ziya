@@ -46,7 +46,7 @@ describe('sidebar tree cache: lastActiveAt invalidates the cached order', () => 
 
   it('the recency filter consumes the memo output it depends on', () => {
     // Positive check that the path this hash protects is the one the filter reads.
-    expect(HISTORY).toContain('applyRecencyFilter(treeDataRaw,');
+    expect(HISTORY).toContain('applyRecencyFilter(treeDataRawRef.current,');
   });
 });
 

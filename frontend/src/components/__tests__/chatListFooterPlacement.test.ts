@@ -43,7 +43,7 @@ describe('wiring: MUIChatHistory draws the footer from chatListFooterBox, center
 
     it('the footer row exists and uses the helper with the measured viewport', () => {
         expect(start).toBeGreaterThan(-1);
-        expect(src).toMatch(/chatListFooterBox\(flatNodes\.length,\s*rowHeight,\s*treeContainerHeight\)/);
+        expect(src).toMatch(/chatListFooterBox\(flatNodesRef\.current\.length,\s*rowHeight,\s*treeContainerHeight\)/);
         expect(block).toMatch(/top:\s*box\.top/);
         expect(block).toMatch(/height:\s*box\.height/);
     });

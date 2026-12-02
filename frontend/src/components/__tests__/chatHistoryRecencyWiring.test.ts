@@ -31,12 +31,12 @@ describe('sidebar recency filter wiring', () => {
 
   it('filters the cached tree output, not inside the tree memo, and the debounce consumes the filtered tree', () => {
     const memoEnd = code.indexOf('jobsSeen]); // eslint-disable-line react-hooks/exhaustive-deps');
-    const filterAt = code.indexOf('applyRecencyFilter(treeDataRaw,');
+    const filterAt = code.indexOf('applyRecencyFilter(treeDataRawRef.current,');
     expect(memoEnd).toBeGreaterThan(-1);
     expect(filterAt).toBeGreaterThan(memoEnd);
     // Comment lines are stripped above, so the boundary is the next code line.
     const debounce = slice('const [treeData, setTreeData] = useState<any[]>([]);', 'const expandedSet = useMemo(');
-    expect(debounce).toContain('setTreeData(treeDataVisible)');
+    expect(debounce).toContain('setTreeData(treeDataVisibleRef.current)');
     expect(debounce).not.toContain('setTreeData(treeDataRaw)');
     expect(debounce).toContain('}, [treeDataVisible]);');
   });
@@ -88,7 +88,7 @@ describe('sidebar custom recency range wiring', () => {
 
   it('the applied range reaches the filter and is a dependency of its memo', () => {
     const memo = slice('const recencyFiltered = useMemo(', 'const treeDataVisible = recencyFiltered.nodes;');
-    expect(memo).toContain('applyRecencyFilter(treeDataRaw,');
+    expect(memo).toContain('applyRecencyFilter(treeDataRawRef.current,');
     expect(memo).toContain('custom: recencyCustom');
     expect(memo).toMatch(/\[treeDataRaw, recencyWindow, recencyCustom, recencyExempt\]/);
   });
