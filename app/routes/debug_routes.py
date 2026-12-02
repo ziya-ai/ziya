@@ -858,3 +858,24 @@ def _pool_and_thread_census() -> Dict[str, Any]:
         report["threads"] = {"error": str(e)}
 
     return report
+
+
+@router.post('/api/debug/client-death')
+def client_death(report: Dict[str, Any]):
+    """A browser tab reporting that its previous session died without a
+    clean pagehide (see frontend/src/utils/flightRecorder.ts)."""
+    from app.utils.client_flight import enabled, record_client_death
+    if not enabled():
+        return {"ok": False, "disabled": True}
+    try:
+        record_client_death(report)
+        return {"ok": True}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(e)})
+
+
+@router.get('/api/debug/client-deaths')
+def client_deaths(limit: int = 20):
+    """Recent browser death reports, newest last."""
+    from app.utils.client_flight import crash_file, read_client_deaths
+    return {"file": str(crash_file()), "reports": read_client_deaths(limit)}

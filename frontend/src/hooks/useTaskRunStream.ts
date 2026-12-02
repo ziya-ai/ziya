@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskRun } from '../types/task_run';
 import { getTaskRun } from '../services/taskRunApi';
 import { notifyRunStatusChanged } from './taskRunEvents';
+import { registerFlightGauge } from '../utils/flightRecorder';
 import {
   emptyLagStats, foldSample, formatLagStats, isLagProbeEnabled, LAG_LOG_EVERY,
 } from './streamLagProbe';
@@ -178,6 +179,23 @@ const TASK_SCOPED_EVENTS: ReadonlySet<string> = new Set([
 
 const EMPTY_LIVE: LiveTaskState = { text: {}, toolCalls: [], events: [], iterations: [], variables: {}, blockStatuses: {} };
 
+// Flight-recorder gauge (utils/flightRecorder.ts): what the mounted run
+// streams are holding.  Each hook instance registers a ref to its live state
+// once, on mount, and removes it on unmount; the gauge reads through the ref,
+// so nothing here runs per streamed event.
+const liveStreams = new Map<symbol, { current: LiveTaskState }>();
+registerFlightGauge('runs', () => {
+  let chars = 0, events = 0, toolCalls = 0;
+  liveStreams.forEach(ref => {
+    const l = ref.current;
+    for (const k of Object.keys(l.text)) chars += l.text[k].length;
+    for (const it of l.iterations) chars += it.streamText.length;
+    events += l.events.length;
+    toolCalls += l.toolCalls.length;
+  });
+  return { streams: liveStreams.size, textKB: Math.round(chars / 1024), events, toolCalls };
+});
+
 /**
  * Seal every still-'running' iteration bucket.
  *
@@ -256,6 +274,10 @@ export function dispatchTaskRunEvent(
     case 'task_steer_queued':
     case 'task_steer_delivered':
     case 'task_steer_expired':
+    // A per-block operator control took or lost effect (a pause is now
+    // holding, a skip was carried out).  The controls are read alongside
+    // the snapshot, so a refetch brings both up to date.
+    case 'block_control':
       // State has changed — persisted snapshot is the source of
       // truth, so refetch rather than mutate locally.
       return { kind: 'refetch' };
@@ -395,6 +417,14 @@ export function useTaskRunStream(
   }, [projectId, runId]);
 
   const clearLive = useCallback(() => setLive(EMPTY_LIVE), []);
+
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  useEffect(() => {
+    const key = Symbol('run-stream');
+    liveStreams.set(key, liveRef);
+    return () => { liveStreams.delete(key); };
+  }, []);
 
   /**
    * Publish the run's status to the rest of the app.

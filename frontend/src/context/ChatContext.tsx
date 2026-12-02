@@ -5490,6 +5490,24 @@ export function ChatProvider({ children }: ChatProviderProps) {
         setChatContexts,
     ]);
 
+    // Flight-recorder gauge (utils/flightRecorder.ts): what the chat store
+    // holds, sampled once a minute, so a page death can be attributed.
+    useEffect(() => registerFlightGauge('chat', () => {
+        let loaded = 0, msgs = 0, chars = 0;
+        for (const c of conversationsRef.current) {
+            const m = (c as any).messages;
+            if (!Array.isArray(m) || m.length === 0) continue;
+            loaded++;
+            msgs += m.length;
+            for (const x of m) if (typeof x?.content === 'string') chars += x.content.length;
+        }
+        return {
+            convs: conversationsRef.current.length, loaded, msgs,
+            textKB: Math.round(chars / 1024),
+            streaming: (streamingConversationsRef.current as any)?.size ?? 0,
+        };
+    }), []);
+
     // Temporary debug command
     useEffect(() => {
         // Enhanced debug helper to diagnose history corruption.  These print

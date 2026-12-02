@@ -27,6 +27,7 @@ import { AppProviders } from './components/AppProviders';
 
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { initUiZoom } from './utils/uiScale';
+import { startFlightRecorder } from './utils/flightRecorder';
 // Lazy-load the render harness — only needed for headless diagram export
 const DiagramRenderPage = lazyWithRetry(() => import('./components/DiagramRenderPage'));
 // Stage-1 feasibility spike route — proves the real MarkdownRenderer mounts
@@ -188,6 +189,11 @@ try {
 // browser-like CSS zoom step so the layout fits without Cmd-minus.  Decided
 // once, before first render; headless export routes are exempt.  See uiScale.ts.
 initUiZoom();
+
+// Renderer deaths (heap exhaustion, discard, kill) run no JavaScript, so the
+// handlers above never see them.  The recorder reports the previous session's
+// death on this load and keeps a trail for the next one.  See flightRecorder.ts.
+startFlightRecorder();
 
 const root = ReactDOM.createRoot(
     document.getElementById('root') as HTMLElement
