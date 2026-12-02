@@ -8,6 +8,7 @@ import ServiceCard from './ServiceCard';
 import { useConfig } from '../context/ConfigContext';
 import { summarizeServiceDescription } from '../utils/mcpDescriptionSummary';
 import { readRegistriesOff, writeRegistriesOff } from '../utils/registrySelection';
+import { compareNameMatch } from '../utils/registrySearchRank';
 import type { McpRegistryPreset } from '../types/config';
 import {
     SearchOutlined,
@@ -1547,8 +1548,12 @@ const MCPRegistryModal: React.FC<MCPRegistryModalProps> = ({ visible, onClose })
                                         filtered = filtered.filter(s => favorites.includes(s.serviceId));
                                     }
 
-                                    // Apply sorting
+                                    // Apply sorting.  While searching, name
+                                    // matches lead (exact, then containing);
+                                    // the chosen sort orders within each group.
                                     const sorted = [...filtered].sort((a, b) => {
+                                        const tier = compareNameMatch(q, a, b);
+                                        if (tier) return tier;
                                         if (sortBy === 'name') {
                                             return a.serviceName.localeCompare(b.serviceName);
                                         } else if (sortBy === 'updated') {

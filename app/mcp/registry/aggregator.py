@@ -15,6 +15,7 @@ from app.mcp.registry.interface import (
 )
 from app.mcp.registry.registry import get_provider_registry
 from app.utils.logging_utils import logger
+from app.utils.registry_search_rank import name_match_tier
 
 
 class RegistryAggregator:
@@ -402,11 +403,13 @@ class RegistryAggregator:
                    (tool_result.relevance_score or 0) > (unified_results[fingerprint].relevance_score or 0):
                     unified_results[fingerprint] = tool_result
         
-        # Sort by relevance
+        # Name matches first (exact, then containing), then relevance.
+        # Provider scores are not comparable with each other and some rate a
+        # description hit above a name hit, so the name tier is decided here.
         sorted_results = sorted(
             unified_results.values(),
-            key=lambda r: r.relevance_score or 0,
-            reverse=True
+            key=lambda r: (name_match_tier(query, r.service),
+                           -(r.relevance_score or 0)),
         )
         
         final_results = sorted_results[:max_results]
