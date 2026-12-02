@@ -178,6 +178,7 @@ async def handle_message_stop(
         )
 
         # Rewind to last complete line
+        _text_before_rewind = state.assistant_text
         assistant_lines = state.assistant_text.split('\n')
         if assistant_lines and assistant_lines[-1].strip():
             assistant_lines = assistant_lines[:-1]
@@ -200,6 +201,10 @@ async def handle_message_stop(
         yield track_yield({
             'type': 'continuation_rewind',
             'rewind_line': last_complete_line,
+            # The text removed above.  rewind_line counts lines of this
+            # iteration's text only; a consumer holds the whole turn and
+            # removes this from its end (app/utils/continuation_rewind.py).
+            'drop_tail': _text_before_rewind[len(state.assistant_text):],
             'block_type': block_type,
             'fence_width': code_block_tracker.get('backtick_count', 3),
             'timestamp': ts(),
