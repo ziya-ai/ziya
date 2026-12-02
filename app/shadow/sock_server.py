@@ -127,7 +127,9 @@ class ShadowSocketServer:
                  on_control: Optional[Callable[[object], None]] = None,
                  on_send_line: Optional[Callable[[str], Dict[str, Any]]] = None,
                  on_confirm: Optional[Callable[[str, str, str], None]] = None,
-                 on_confirm_timeout: Optional[Callable[[str], None]] = None):
+                 on_confirm_timeout: Optional[Callable[[str], None]] = None,
+                 on_send_keys: Optional[Callable[[list, str], Dict[str, Any]]] = None,
+                 on_foreground: Optional[Callable[[], bool]] = None):
         self.entry = entry
         self.journal = journal
         self.reader = JournalReader(entry.journal)
@@ -138,6 +140,8 @@ class ShadowSocketServer:
         self.on_send_line = on_send_line
         self.on_confirm = on_confirm
         self.on_confirm_timeout = on_confirm_timeout
+        self.on_send_keys = on_send_keys
+        self.on_foreground = on_foreground
         # Gated-lease per-command confirm (§6.3): at most one outstanding.
         # {"text", "reason", "lease_id", "event", "decision"}
         self._confirm: Optional[Dict[str, Any]] = None
@@ -702,19 +706,52 @@ class ShadowSocketServer:
         core.  Guards that need live PTY state (altscreen / echo-off) are
         checked by the core callback.
         """
+        return self._controlled_write(req, None)
+
+    def _op_send_keys(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        """Send named keys under an active line-control lease (§6.1a).
+
+        ``keys`` is a list of names from ``policy.KEY_BYTES`` (ctrl-c, enter,
+        up, q, ...); the host chooses the bytes.  Same lease checks, mode
+        table and confirm banner as ``send_line``, with ``policy.decide_keys``
+        as the verdict: ctrl-c (and q to a foreground program) run under any
+        mode, every other key is "not allowed".
+        """
+        from app.shadow.policy import parse_keys
+        try:
+            keys = parse_keys(req.get("keys"))
+        except ValueError as e:
+            return _err("bad_request", str(e))
+        return self._controlled_write(req, keys)
+
+    def _foreground(self) -> bool:
+        try:
+            return bool(self.on_foreground()) if self.on_foreground is not None else False
+        except Exception:  # noqa: BLE001 — unknown is "not running"
+            return False
+
+    def _controlled_write(self, req: Dict[str, Any], keys: Optional[list]) -> Dict[str, Any]:
+        """Lease check, verdict, mode table, then the write: one line
+        (``keys`` None, text in ``req``) or named keys."""
         if self.entry.control_ceiling == "none":
             return _err("control_disabled", "session was not started with --allow-control")
-        text = req.get("text")
-        if not isinstance(text, str) or not text.strip():
-            return _err("bad_request", "text is required")
-        # Exactly one printable line, whatever the policy says: an embedded
-        # CR/LF is a second command, ESC drives the line editor, ^C/^D
-        # interrupt or hang up the child, TAB completes.  Checked before the
-        # policy so even unrestricted+none cannot smuggle a second line.
-        from app.shadow.policy import has_control_chars
-        if has_control_chars(text.rstrip("\r\n")):
-            return _err("bad_request",
-                        "text must be a single line without control characters")
+        if keys is None:
+            text = req.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return _err("bad_request", "text is required")
+            # Exactly one printable line, whatever the policy says: an embedded
+            # CR/LF is a second command, ESC drives the line editor, ^C/^D
+            # interrupt or hang up the child, TAB completes.  Checked before the
+            # policy so even unrestricted+none cannot smuggle a second line.
+            # Control codes are sent by name through send_keys, never as text.
+            from app.shadow.policy import has_control_chars
+            if has_control_chars(text.rstrip("\r\n")):
+                return _err("bad_request",
+                            "text must be a single line without control characters "
+                            "(send keys such as ctrl-c with send_keys)")
+        else:
+            # What the confirm banner and the journal show.
+            text = "send keys: " + " ".join(keys)
         lease_id = str(req.get("lease_id") or "")
         with self._lease_lock:
             ls = self._leases.current(_now())
@@ -730,8 +767,12 @@ class ShadowSocketServer:
 
         # Policy verdict (§6.3).  A verdict error must never fall open.
         try:
-            from app.shadow.policy import resolve_policy
-            verdict, reason = resolve_policy(policy_set, restriction).decide(text)
+            if keys is None:
+                from app.shadow.policy import resolve_policy
+                verdict, reason = resolve_policy(policy_set, restriction).decide(text)
+            else:
+                from app.shadow.policy import decide_keys
+                verdict, reason = decide_keys(keys, restriction, foreground=self._foreground())
         except Exception as e:  # noqa: BLE001
             self.journal.meta("control_denied", {"lease_ref": _lease_ref(lease_id),
                               "text": text[:200], "reason": f"policy error: {e}"})
@@ -801,32 +842,40 @@ class ShadowSocketServer:
                                       "reason": "lease ended during confirmation"})
                     return _err("no_lease", "lease ended while awaiting confirmation")
 
-        if self.on_send_line is None:
+        if (self.on_send_line if keys is None else self.on_send_keys) is None:
             return _err("no_child", "session has no writable child (headless core not wired)")
-        result = self.on_send_line(text)
+        if keys is None:
+            result = self.on_send_line(text)
+        else:
+            result = self.on_send_keys(keys, ls.conversation_id)
         if "error" in result:
             self.journal.meta("control_send_blocked", {"lease_ref": _lease_ref(lease_id),
                               "reason": result["error"]})
             return _err(result["error"], {
                 "altscreen_active": "child is in a full-screen program; input refused",
-                "echo_off": "child has echo off (password prompt); input refused",
+                "echo_off": "child has echo off (password prompt); input refused"
+                            + (" (only ctrl-c is sent there)" if keys is not None else ""),
                 "no_child": "session has no live child",
                 "terminal_busy": f"the human is using the terminal ({result.get('detail', 'busy')}); "
                                  "try again shortly",
             }.get(result["error"], result["error"]))
+        if keys is not None:
+            self.journal.meta("control_keys", {"lease_ref": _lease_ref(lease_id),
+                              "conversation_id": ls.conversation_id, "text": text,
+                              "keys": list(keys), "restriction": restriction})
+            return {"ok": True, "sent_at_seq": result.get("sent_at_seq"), "keys": list(keys),
+                    "altscreen": bool(result.get("altscreen"))}
         self.journal.meta("control_send", {"lease_ref": _lease_ref(lease_id),
                           "conversation_id": ls.conversation_id, "text": text[:500],
                           "restriction": restriction, "policy": policy_set})
         return {"ok": True, "sent_at_seq": result.get("sent_at_seq"),
                 "cmd_seq": result.get("cmd_seq")}
 
-    # send_keys / screen (screen-mode control) land in phase 4.
-    def _op_send_keys(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    # screen (screen-mode control: a screen mirror) lands in phase 4.
+    def _op_screen(self, req: Dict[str, Any]) -> Dict[str, Any]:
         if self.entry.control_ceiling == "none":
             return _err("control_disabled", "session was not started with --allow-control")
-        return _err("not_implemented", "screen-mode send_keys lands in phase 4")
-
-    _op_screen = _op_send_keys
+        return _err("not_implemented", "the screen read lands in phase 4")
 
     # -- subscribe --------------------------------------------------------------
 

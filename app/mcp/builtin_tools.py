@@ -403,12 +403,12 @@ def get_shadow_tools() -> List[Type[BaseMCPTool]]:
         from app.mcp.tools.shadow_tools import (
             ShadowListTool, ShadowReadTool, ShadowCommentTool, ShadowSetMetaTool,
             ShadowAttachTool, ShadowDetachTool,
-            ShadowControlTool, ShadowSendTool, ShadowReleaseTool,
+            ShadowControlTool, ShadowSendTool, ShadowSendKeysTool, ShadowReleaseTool,
             ShadowSpawnTool, ShadowKillTool, ShadowWaitTool,
         )
         return [ShadowListTool, ShadowReadTool, ShadowCommentTool, ShadowSetMetaTool,
                 ShadowAttachTool, ShadowDetachTool,
-                ShadowControlTool, ShadowSendTool, ShadowReleaseTool,
+                ShadowControlTool, ShadowSendTool, ShadowSendKeysTool, ShadowReleaseTool,
                 ShadowSpawnTool, ShadowKillTool, ShadowWaitTool]
     except ImportError as e:
         logger.warning(f"Could not import shadow tools: {e}")

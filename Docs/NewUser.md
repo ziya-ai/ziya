@@ -247,6 +247,13 @@ every command; `gated` = only commands outside the read-only policy ask;
 `unrestricted` = no prompts), then ask the chat to take control and press
 `g` at the banner. `C-x C-z` then `r` revokes.
 
+A chat holding control can also send control keys (`shadow_send_keys`):
+`ctrl-c` to stop a command that will not end, `q` to leave a pager. Those
+two are sent without asking. Any other key (Enter, arrows, `ctrl-d`, …) can
+submit or recall text the command policy never saw, so under `gated` it asks
+at your terminal first and under `strict` it is refused. Your terminal shows
+`chat <id> sent ctrl-c` when it happens.
+
 ---
 
 ## Troubleshooting

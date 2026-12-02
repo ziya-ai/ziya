@@ -45,7 +45,7 @@ def test_tools_are_registered_in_builtin_category():
     names = {t().name for t in get_builtin_tools_for_category("shadow")}
     assert names == {"shadow_list", "shadow_read", "shadow_comment", "shadow_set_meta",
                      "shadow_attach", "shadow_detach",
-                     "shadow_control", "shadow_send", "shadow_release",
+                     "shadow_control", "shadow_send", "shadow_send_keys", "shadow_release",
                      "shadow_spawn", "shadow_kill", "shadow_wait"}
 
 

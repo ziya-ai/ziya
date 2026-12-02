@@ -41,7 +41,7 @@ MAX_CONTEXT_RESULT_CHARS = int(os.environ.get('TOOL_RESULT_MAX_CHARS', '100000')
 # applies.  Names are compared after stripping ``mcp_`` prefixes.
 _VERBATIM_OUTPUT_TOOLS = frozenset({
     'run_shell_command',
-    'shadow_send', 'shadow_read', 'shadow_wait',
+    'shadow_send', 'shadow_send_keys', 'shadow_read', 'shadow_wait',
     'job_read', 'job_wait',
     'file_read',
 })

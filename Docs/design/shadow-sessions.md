@@ -292,6 +292,30 @@ buildable the moment leases exist, reusing phase 1 components wholesale.
   the program. Line mode never types blind into a TUI it cannot see.
   Echo-off (password prompts) likewise rejects `send_line` — the
   controller cannot answer prompts it cannot observe.
+- `send_keys` writes **named keys** (`ctrl-c`, `ctrl-d`, `enter`, `q`,
+  arrows, … — the table is `policy.KEY_BYTES`; the caller names keys and
+  the host chooses the bytes). It exists because a line cannot leave what
+  a line started: `tail -f`, a hung ssh, a pager. It is not screen mode:
+  there is no screen read, and text is never a key (a letter, a command or
+  a raw control byte is `bad_request`), so keys cannot spell a line the
+  policy did not check. Differences from `send_line`:
+  - Verdict (`policy.decide_keys`, same mode table as §6.3, independent of
+    the policy set): `ctrl-c` is allowed; `q` is allowed when the host
+    knows a program is in the foreground (altscreen, or a command the
+    segmenter saw start and not end — never in `raw`); every other key is
+    not allowed, because Enter submits whatever is on the line and Up
+    recalls a command the policy never saw. So `strict` sends only the
+    stop keys, `gated` asks at the terminal for the rest, `unrestricted`
+    sends any named key.
+  - Keys are sent into the alternate screen (leaving it is the point) and
+    while output is arriving (`ctrl-c` exists to stop it). At echo-off only
+    `ctrl-c` is sent. The yield to a human who is typing or has a partial
+    line is unchanged.
+  - The interactive canvas shows `chat <id> sent <keys>` (not over a
+    full-screen program); the journal gets a `control_keys` meta record.
+  - Only Enter and the line-clearing keys are fed to the segmenter's
+    typed-line tracking; a `q` or an arrow read by a pager is not line
+    editing and must not read as "the human has a partial line".
 - Line mode covers the dominant remote-operations workload: running
   diagnostics, tailing logs, comparing command output across hosts,
   rolling fleet operations — everything that is a sequence of shell
@@ -672,8 +696,11 @@ same-process, same codebase):
   transcript". Needs no lease; chains ≤60 s socket hops off the event
   loop and lifts the executor's tool guard via `exec_timeout_for`
   (`design/shadow-wait.md`).
-- `shadow_send_keys(session_id, keys)` / `shadow_screen(session_id)` →
-  screen-mode raw input and screen snapshot (§6.1b, later phase).
+- `shadow_send_keys(session_id, keys=[...])` → named control keys under
+  a line lease (§6.1a): interrupt a command, leave a pager. Returns the
+  output that followed. `shadow_send`'s `still_running` result carries an
+  `interrupt` hint naming it.
+- `shadow_screen(session_id)` → screen snapshot (§6.1b, later phase).
 - `shadow_comment(session_id, text)` → render a note on the session's
   canvas — overlay only, nothing is sent to the remote side. In control
   mode this is the narration channel.
@@ -789,8 +816,8 @@ machinery bounds *when* a request becomes bytes on the PTY.
 | C1 | `FOO=x rm -rf /` was *allowed*: the engine peels the env prefix, the remote-profile destructive check read the raw first token | Segment heads are taken after peeling `NAME=value` prefixes |
 | C2 | `xargs rm`, `time rm x`, `timeout 5 rm x` allowed — the wrapper is allowlisted and its argument is a command the classifier never sees | Command wrappers (`xargs time timeout nohup nice env command builtin exec eval sudo doas watch stdbuf setsid …`) are not allowed under the remote profile |
 | C3 | `ls & rm -rf /` and `ls & wget …` allowed: neither `first_words` nor the engine split on a lone `&` | Quote-aware `split_segments` on `; \| & && \|\| \|&` and line terminators; the destructive check *and* the allowlist engine run per segment |
-| C4 | `ls\nrm -rf /`, `ls\rrm -rf /` allowed and, at the PTY, are two commands | Any C0 control or DEL is `not_allowed`; independently, `send_line` refuses such text with `bad_request` **before** the policy, so even `unrestricted`+`none` sends exactly one printable line (ESC would drive readline, ^C/^D interrupt the child, TAB completes) |
-| C5 | `echo hi>f`, `echo hi>>f`, `echo hi &>f`, `cat <(rm x)` allowed: the redirection regex required leading whitespace and knew no process substitution | Any unquoted `>` or `<(` is a redirection |
+| C4 | `ls\nrm -rf /`, `ls\rrm -rf /` allowed and, at the PTY, are two commands | Any C0 control or DEL is `not_allowed`; independently, `send_line` refuses such text with `bad_request` **before** the policy, so even `unrestricted`+`none` sends exactly one printable line (ESC would drive readline, ^C/^D interrupt the child, TAB completes). Control codes have their own op, `send_keys`, with its own verdict (C21–C24); `send_line` still takes none |
+| C5 | `echo hi>f`, `echo hi>>f`, `echo hi &>f`, `cat <(rm x)` allowed: the redirection regex required leading whitespace and knew no process substitution | Any unquoted `>` or `<(` is a redirection, except a descriptor copy (`2>&1`, `>&2`), which names no file and stays inside its command when segments are split. `>&file`, `>&-` and `2>&1>file` are still redirections |
 | C6 | `sed -ni`, `sed -Ei` allowed: in-place detection matched only a bare `-i` | Flag clusters containing `i` on `sed`/`perl`/`gawk` |
 | C7 | `python3 -c …`, `ruby -e`, `node -e`, `python3 script.py` allowed (locally they are "computation") | Interpreters and shells are not allowed remotely — arbitrary code the classifier cannot see into |
 | C8 | `find . -delete`, `find -exec rm`, `awk 'BEGIN{system("…")}'`, `awk '{print > "f"}'` allowed | `find` with a mutating/executing action; `awk` programs containing `system(`, `>` or `\|` |
@@ -806,8 +833,20 @@ machinery bounds *when* a request becomes bytes on the PTY.
 | C18 | After a gated confirm timed out, the frontend stayed in confirm mode: the human's next keystroke was swallowed ("nothing awaiting confirmation") instead of reaching the shell | The server calls `on_confirm_timeout(confirm_id)`; the frontend leaves confirm mode only if that banner is still the one on screen, and says so |
 | C19 | `detach` with no `conversation_id` cleared any attachment — an anonymous force path over a socket every same-UID process can speak; the tool sent exactly that when it had no conversation context | `conversation_id` is required over the socket (`bad_request`); only the attached conversation may detach; the tool refuses without a conversation (`no_conversation`). The shadow side clears `entry.attached` directly, never via the socket |
 | C20 | The headless daemon inherited every `sys.path` entry as `PYTHONPATH`, including cwd-derived ones | Pinned to the directory containing the `app` package plus the user's own `PYTHONPATH`; third-party imports resolve through the interpreter's site |
+| C21 | With keys available, raw bytes or letters as "keys" would be a second text path around the policy (`r`,`m`,` `,… then Enter) | `send_keys` takes names from a fixed table (`policy.KEY_BYTES`: control keys, navigation, Enter, Tab, Esc, Space, `q`); anything else is `bad_request` before the lease is consulted; at most 16 per call |
+| C22 | Enter runs whatever is on the line; Up + Enter re-runs a command from history (the human's `rm -rf build`) under a lease whose policy would refuse that text; ctrl-d at a prompt logs the shell out | Every key except `ctrl-c` is not-allowed under `decide_keys`: refused under `strict`, confirmed at the terminal under `gated` (banner text `send keys: up enter`), sent under `unrestricted`. One stop key in the list shelters nothing |
+| C23 | `q` leaves a pager, but at a prompt it is typed onto the command line and the next allowed line runs as `q<line>` — text the policy did not check | `q` is allowed only while the host knows a program is in the foreground; otherwise it falls to the mode table |
+| C24 | Keys at a password prompt: Enter submits an empty secret, anything else types blind into it | At echo-off (ECHO off, ICANON on) only `ctrl-c` is written; other keys are `echo_off` |
+| C25 | Non-line keys left in the segmenter's typed buffer read as "human has a partial line typed" and held every later send off as `terminal_busy` | Only bytes up to the last Enter / ctrl-c / ctrl-u are fed to line tracking |
 
-Accepted and documented: the lease's `conversation_id`, `provenance`,
+Accepted and documented: `ctrl-c` under any lease can interrupt a command
+the human started (the lease is a shared terminal, §6.1; the canvas says
+who sent it); a shell loop can survive one `ctrl-c` (measured: 2 of 24
+with `while :; do echo tick; sleep 0.05; done` in `/bin/sh`), so the tool
+tells the model to check `idle` and send again; the "a" (approve all)
+answer at a gated banner covers keys as well as commands; arrow and
+Home/End keys are sent in normal-mode encoding (`ESC [ A`), not
+application-cursor mode. The lease's `conversation_id`, `provenance`,
 and `spawned_by` are asserted by a same-UID socket peer (§10.1 F-note
 applies — same-user is the whole local authn model); a wrapper the
 remote shell resolves as an alias (`ls` → `rm`) is outside the

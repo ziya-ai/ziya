@@ -292,6 +292,14 @@ def send_line(ref: str, lease_id: str, text: str,
                    provenance=provenance or {}, timeout=85.0)
 
 
+def send_keys(ref: str, lease_id: str, keys: List[str],
+              provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Named keys (ctrl-c, enter, q, ...) under a line-control lease.  Same
+    socket budget as ``send_line``: a key may wait at the confirm banner."""
+    return request(resolve_one(ref), "send_keys", lease_id=lease_id, keys=list(keys),
+                   provenance=provenance or {}, timeout=85.0)
+
+
 def wait_idle(ref: str, quiet_ms: int = 800, timeout_ms: int = 15000) -> Dict[str, Any]:
     entry = resolve_one(ref)
     # Socket-level timeout must outlast the server-side wait.

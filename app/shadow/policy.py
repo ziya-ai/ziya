@@ -350,6 +350,92 @@ class RemotePolicy:
         return f"policy {self.policy_set} · mode {self.mode}"
 
 
+# --- keys (send_keys) ---------------------------------------------------------
+
+# Named keys a line-control lease may send (§6.1a).  A fixed table: the caller
+# names keys and the bytes written to the PTY are chosen here.  Text is not a
+# key; it goes through ``send_line`` and the command policy.  ``q`` and
+# ``space`` are here because pagers read them without Enter.
+KEY_BYTES = {
+    "enter": b"\r", "tab": b"\t", "esc": b"\x1b", "backspace": b"\x7f", "space": b" ",
+    "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
+    "home": b"\x1b[H", "end": b"\x1b[F", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~",
+    "delete": b"\x1b[3~", "ctrl-\\": b"\x1c", "ctrl-]": b"\x1d", "q": b"q",
+}
+KEY_BYTES.update({f"ctrl-{chr(c + 96)}": bytes([c]) for c in range(1, 27)})
+_KEY_ALIASES = {"return": "enter", "escape": "esc", "pageup": "pgup", "pagedown": "pgdn",
+                "del": "delete", "bs": "backspace"}
+MAX_KEYS = 16
+# Sent without asking under every mode: ctrl-c can only interrupt.
+STOP_KEYS = frozenset({"ctrl-c"})
+# Sent without asking only to a program in the foreground (a pager).  At a
+# prompt the character would be typed onto the command line, in front of the
+# next line the policy checks.
+FOREGROUND_STOP_KEYS = frozenset({"q"})
+
+
+def normalize_key(name) -> str:
+    """Canonical key name: ``Ctrl+C``, ``^C`` and ``C-c`` are ``ctrl-c``."""
+    k = str(name).strip().lower().replace("+", "-")
+    if len(k) == 2 and k[0] == "^":
+        k = "ctrl-" + k[1]
+    elif k.startswith("c-") or k.startswith("control-"):
+        k = "ctrl-" + k.split("-", 1)[1]
+    return _KEY_ALIASES.get(k, k)
+
+
+def parse_keys(value) -> list:
+    """Validate a ``send_keys`` request; return canonical key names.
+
+    Raises ValueError (the message is shown to the model) for anything that
+    is not 1..MAX_KEYS names from ``KEY_BYTES``.
+    """
+    if isinstance(value, str):
+        value = [p for p in re.split(r"[\s,]+", value) if p]
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("keys must be a non-empty list of key names")
+    if len(value) > MAX_KEYS:
+        raise ValueError(f"at most {MAX_KEYS} keys per call")
+    if not all(isinstance(k, str) for k in value):
+        raise ValueError("keys must be key names (strings)")
+    keys = [normalize_key(k) for k in value]
+    unknown = [k for k in keys if k not in KEY_BYTES]
+    if unknown:
+        raise ValueError(f"unknown key(s): {', '.join(unknown)}. Known: "
+                         f"{', '.join(sorted(KEY_BYTES))}. Text is sent with send_line.")
+    return keys
+
+
+def decide_keys(keys, mode: str, *, foreground: bool = False) -> Tuple[str, str]:
+    """Return (RUN|CONFIRM|DENY, reason) for named keys under ``mode``.
+
+    The command policy judges text, and keys are not text: Enter submits
+    whatever is on the line, Up recalls a command the policy never saw,
+    ctrl-d logs a shell out.  So every key outside the stop keys is "not
+    allowed" and falls to the mode table, whatever the policy set.
+    ``foreground``: the host knows a program is running in the foreground.
+    """
+    if mode not in VALID_MODES:
+        raise ValueError(f"invalid mode: {mode!r}")
+    other = [k for k in keys
+             if k not in STOP_KEYS and not (foreground and k in FOREGROUND_STOP_KEYS)]
+    if mode == "supervised":
+        return CONFIRM, "supervised lease: every send is confirmed at the terminal"
+    if not other:
+        return RUN, ""
+    if all(k in FOREGROUND_STOP_KEYS for k in other):
+        reason = ("no program is known to be running in the foreground; "
+                  f"{' '.join(other)} would be typed at the prompt")
+    else:
+        reason = (f"{' '.join(other)}: keys can submit or recall text the command policy "
+                  "has not checked (only ctrl-c, and q to a running program, need no confirmation)")
+    if mode == "unrestricted":
+        return RUN, reason
+    if mode == "gated":
+        return CONFIRM, reason
+    return DENY, reason
+
+
 # --- resolution ---------------------------------------------------------------
 
 def clamp_restriction_for(requested: str, ceiling: str) -> Optional[str]:

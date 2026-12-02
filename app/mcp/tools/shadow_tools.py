@@ -434,7 +434,8 @@ class ShadowSendTool(BaseMCPTool):
         "(writes, rm/mv/cp, redirection, anything off the policy) is refused with "
         "confirm_required until the human confirms at the terminal; read-only "
         "commands flow. Refuses if the session is in a full-screen program or at a "
-        "password prompt (it will not type blind). " + _UNTRUSTED_NOTE
+        "password prompt (it will not type blind); shadow_send_keys leaves a "
+        "full-screen program or interrupts a command. " + _UNTRUSTED_NOTE
     )
     InputSchema = ShadowSendInput
 
@@ -518,6 +519,85 @@ class ShadowSendTool(BaseMCPTool):
                     # No command boundaries (raw): no exit will ever arrive.
                     out["next"] = (f"shadow_wait(session={entry.session_id!r}, "
                                    f"from_seq={page.get('next_seq')}, until=['quiet'])")
+                out["interrupt"] = (f"shadow_send_keys(session={entry.session_id!r}, "
+                                    "keys=['ctrl-c'])")
+            return out
+        except Exception as e:  # noqa: BLE001
+            return _error(e)
+
+
+class ShadowSendKeysInput(BaseModel):
+    """Input schema for shadow_send_keys."""
+    session: str = Field(..., description="Session id, label, or label:id (must hold a lease)")
+    keys: List[str] = Field(..., min_length=1, max_length=16, description=(
+        "Key names, sent in order: ctrl-a .. ctrl-z, ctrl-\\, ctrl-], enter, tab, esc, "
+        "backspace, delete, space, up, down, left, right, home, end, pgup, pgdn, q. "
+        "Names only; text goes through shadow_send."))
+    quiet_ms: int = Field(500, ge=100, le=5000,
+                          description="Return after this much output silence.")
+    timeout_ms: int = Field(5000, ge=500, le=60000, description="Wait this long at most.")
+    max_chars: int = Field(4000, ge=200, le=40000, description="Cap on returned transcript.")
+
+
+class ShadowSendKeysTool(BaseMCPTool):
+    name: str = "shadow_send_keys"
+    description: str = (
+        "[DIRECT] Send control keys to a `ziya shadow` session you hold a control "
+        "lease on: ctrl-c to interrupt a command that will not end (tail -f, ping, "
+        "a hung ssh), q to leave a pager, ctrl-d for end of input, enter, arrows. "
+        "Works while a command is printing and inside a full-screen program, where "
+        "shadow_send refuses. ctrl-c is sent under every lease, and q when a "
+        "program is running in the foreground. Any other key can submit or recall "
+        "text the command policy never checked, so under 'gated' it waits for the "
+        "human's confirmation at the terminal and under 'strict' it is refused "
+        "(command_denied). At a password prompt only ctrl-c is sent. Returns the "
+        "output that followed; idle=false means output is still arriving (a shell "
+        "loop can survive one ctrl-c: send it again). There is no screen read: inside a full-screen "
+        "program you are typing blind, so send only what leaves it. " + _UNTRUSTED_NOTE
+    )
+    InputSchema = ShadowSendKeysInput
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        conv = kwargs.get("conversation_id")
+        session = str(kwargs.get("session", "")).strip()
+        keys = kwargs.get("keys")
+        if not conv:
+            return {"ok": False, "error": "no_conversation", "message": "needs a conversation context"}
+        if not session or not keys:
+            return {"ok": False, "error": "bad_request", "message": "session and keys are required"}
+        try:
+            from app.shadow import client
+            from app.shadow.policy import parse_keys
+            try:
+                names = parse_keys(keys)
+            except ValueError as e:
+                return {"ok": False, "error": "bad_request", "message": str(e)}
+            entry = client.resolve_one(session)
+            key = _lease_key(str(conv), entry.session_id)
+            with _LEASES_LOCK:
+                rec = _LEASES.get(key)
+            if rec is None:
+                return {"ok": False, "error": "no_lease",
+                        "message": "no control lease held here; call shadow_control first"}
+            # Off the event loop: the send may sit at a confirm banner.
+            sent = await asyncio.to_thread(client.send_keys, session, rec["lease_id"], names,
+                                           provenance=_provenance(kwargs))
+            idle = await asyncio.to_thread(client.wait_idle, session,
+                                           quiet_ms=int(kwargs.get("quiet_ms", 500)),
+                                           timeout_ms=int(kwargs.get("timeout_ms", 5000)))
+            frm = sent.get("sent_at_seq") or 1
+            page = await asyncio.to_thread(client.read, session, from_seq=int(frm), max_records=500)
+            from app.mcp.response_validator import sanitize_text
+            transcript = sanitize_text(
+                client.format_records(page["records"],
+                                      max_chars=int(kwargs.get("max_chars", 4000))),
+                source_tool="shadow_send_keys")
+            out = {"ok": True, "session_id": entry.session_id, "sent": sent.get("keys", names),
+                   "idle": bool(idle.get("idle")), "next_seq": page.get("next_seq"),
+                   "transcript": transcript or "(no output)"}
+            if sent.get("altscreen"):
+                out["note"] = ("sent into a full-screen program, whose screen is not journaled; "
+                               "shadow_send works again once it has exited")
             return out
         except Exception as e:  # noqa: BLE001
             return _error(e)

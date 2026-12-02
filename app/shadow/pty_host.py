@@ -183,7 +183,8 @@ class ShadowCore:
             on_comment=self._render_comment, on_meta_change=self._on_meta_change,
             on_attach=self._on_attach, on_send_line=self.send_line_to_child,
             on_control=self._on_control, on_confirm=self._on_confirm,
-            on_confirm_timeout=self._on_confirm_timeout)
+            on_confirm_timeout=self._on_confirm_timeout,
+            on_send_keys=self.send_keys_to_child, on_foreground=self.foreground_running)
         self.server.start()
         self.journal.meta("start", {"argv": self.safe_argv, "label": self.entry.label,
                                     "pid": pid, "headless": self.entry.headless})
@@ -238,10 +239,11 @@ class ShadowCore:
                 continue
             view = view[n:]
 
-    def terminal_busy(self) -> Optional[str]:
+    def terminal_busy(self, ignore_output: bool = False) -> Optional[str]:
         """Why a control write must wait right now, or None if the terminal
         is free: the human typed recently, has an unfinished line, or the
-        child is still producing output."""
+        child is still producing output.  ``ignore_output`` drops the last
+        condition: keys go to a program that may never stop printing."""
         now = time.monotonic()
         if now - self._last_human_key_at < HUMAN_QUIET_S:
             return "human typing"
@@ -249,9 +251,59 @@ class ShadowCore:
         with seg._lock:
             if seg._typed or seg._typed_lines:
                 return "human has a partial line typed"
-            if now - seg._last_output_at < OUTPUT_QUIET_S:
+            if not ignore_output and now - seg._last_output_at < OUTPUT_QUIET_S:
                 return "output still arriving"
         return None
+
+    def foreground_running(self) -> bool:
+        """True when the host knows a program has the terminal: a full-screen
+        program, or a command the segmenter has seen start and not end.  Raw
+        segmentation records no ends, so there it is False."""
+        seg = self.segmenter
+        return bool(seg.altscreen or seg.state == "output")
+
+    def send_keys_to_child(self, keys: List[str], conversation_id: str = "",
+                           wait_s: float = SEND_WAIT_S) -> Dict[str, object]:
+        """Write named keys to the PTY (§6.1a).  Core-side half of the
+        ``send_keys`` op: the server has checked the lease and the verdict.
+
+        Unlike a line, keys are sent into a full-screen program (leaving it
+        is what they are for) and while output is arriving (ctrl-c exists to
+        stop it).  At a password prompt only the stop keys are sent.  The
+        yield to a human who is typing or has a partial line is the same.
+        Returns {"sent_at_seq": int, "altscreen": bool} or {"error": code}.
+        """
+        from app.shadow.masking import echo_off
+        from app.shadow.policy import KEY_BYTES, STOP_KEYS
+        data = b"".join(KEY_BYTES[k] for k in keys)
+        # The segmenter follows line editing only: Enter opens a command and
+        # ctrl-c / ctrl-u clear the line.  A q or an arrow read by a pager is
+        # not part of any line, and left in the typed buffer it would read as
+        # a partial line and hold every later send off as terminal_busy.
+        cut = max(data.rfind(b) for b in (b"\r", b"\n", b"\x03", b"\x15")) + 1
+        deadline = time.monotonic() + max(0.0, wait_s)
+        while True:
+            if self.master_fd < 0:
+                return {"error": "no_child"}
+            if echo_off(self.master_fd) and any(k not in STOP_KEYS for k in keys):
+                return {"error": "echo_off"}
+            with self._write_lock:
+                busy = self.terminal_busy(ignore_output=True)
+                if busy is None:
+                    sent_at = self.journal._seq
+                    alt = self.segmenter.altscreen
+                    if cut:
+                        self._account_input(data[:cut])
+                    self._write_locked(data)
+                    break
+            if time.monotonic() >= deadline:
+                return {"error": "terminal_busy", "detail": busy}
+            time.sleep(0.05)
+        if self.frontend is not None and not alt:
+            # Some keys echo nothing; say who pressed them.  Not over a
+            # full-screen program, whose display the line would corrupt.
+            self.frontend.overlay(f"chat {str(conversation_id)[:8]} sent {' '.join(keys)}")
+        return {"sent_at_seq": sent_at, "altscreen": alt}
 
     def send_line_to_child(self, text: str, wait_s: float = SEND_WAIT_S) -> Dict[str, object]:
         """Write a control-lease line to the PTY (§6.1a).  Core-side half of
@@ -318,6 +370,12 @@ class ShadowCore:
         if not data:
             return
         self._last_human_key_at = time.monotonic()
+        self._account_input(data)
+        self.write_to_child(data)
+
+    def _account_input(self, data: bytes) -> None:
+        """Feed input bytes to the segmenter, one ``on_enter`` per line
+        terminator (see ``handle_input``).  Does not write."""
         # Split into lines so each terminator gets its own on_enter().  Only
         # the FIRST line can be checked against the gate: termios reflects
         # the prompt on screen now, and the child has not yet run anything
@@ -343,7 +401,6 @@ class ShadowCore:
                 self.segmenter.on_enter(masked=True, reason=reason)
             else:
                 self.segmenter.on_enter(masked=False)
-        self.write_to_child(data)
 
     def handle_output(self, data: bytes) -> None:
         """Bytes from the child: display (frontend) then journal."""
