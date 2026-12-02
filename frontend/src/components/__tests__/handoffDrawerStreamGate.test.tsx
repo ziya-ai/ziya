@@ -11,7 +11,7 @@
  * read `isStreaming`.
  */
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
 const mockStreaming = new Set<string>();
@@ -42,7 +42,10 @@ jest.mock('../../context/ConversationListContext', () => ({
     useConversationList: () => ({ conversations: [{ id: 'c1', projectId: 'P' }], setConversations: jest.fn() }),
 }));
 jest.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
-jest.mock('../../hooks/useHandoffDraftRequest', () => ({ useHandoffDraftRequest: () => jest.fn() }));
+const mockRequestDraft = jest.fn();
+jest.mock('../../hooks/useHandoffDraftRequest', () => ({
+    useHandoffDraftRequest: () => (...a: any[]) => { mockRequestDraft(...a); return Promise.resolve(null); },
+}));
 jest.mock('../../api/handoffApi', () => ({
     // Plain functions, not jest.fn: CRA's jest config resets mock
     // implementations before each test, which left these returning undefined
@@ -103,4 +106,29 @@ it('another conversation waiting on diffs does not unblock this one mid-response
 it('idle: enabled', async () => {
     render(<HandoffDrawer conversationId="c1" onClose={() => {}} />);
     expect(await button()).toBeEnabled();
+});
+
+// The drawer can be for a conversation this window is not showing: opened
+// from another row's menu, or the window moved on while it was open.  A draft
+// is written from the shown conversation's messages, so it cannot be asked
+// for there, but a dead button reading "Open this conversation first" gave
+// no way forward.  FAILS against the drawer that only disabled the button.
+describe('drawer for a conversation this window is not showing', () => {
+    afterEach(() => { mockActiveChat.currentConversationId = 'c1'; });
+
+    it('the draft button works: enabled, and it asks for THAT conversation', async () => {
+        render(<HandoffDrawer conversationId="c2" onClose={() => {}} />);
+        const b = await button();
+        expect(b).toBeEnabled();
+        fireEvent.click(b);
+        expect(mockRequestDraft).toHaveBeenCalledWith('c2', expect.anything());
+        // The window is not switched to it.
+        expect(mockActiveChat.loadConversation).not.toHaveBeenCalled();
+    });
+
+    it('its own response still being written does block it', async () => {
+        mockStreaming.add('c2');
+        render(<HandoffDrawer conversationId="c2" onClose={() => {}} />);
+        expect(await button()).toBeDisabled();
+    });
 });

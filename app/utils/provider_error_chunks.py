@@ -45,6 +45,28 @@ def is_model_memory_error_text(text: Optional[str]) -> bool:
     return any(ind in lowered for ind in _MODEL_MEMORY_INDICATORS)
 
 
+CONTEXT_SIZE_ERROR = "context_size_error"
+
+
+def build_context_limit_chunk(message: str) -> Dict[str, Any]:
+    """The chunk for a prompt the provider refused as larger than the
+    context window, on a turn that is NOT recovered or held: today the
+    handoff drawer's background drafting turn (app/utils/background_turn.py).
+
+    Tagged ``context_size_error`` so the client classifies the failure on
+    ``error_type`` and falls back to a drafter conversation.  Untagged, the
+    only signal was the provider's text, and the client's regex accepted
+    two of the nine phrasings the server does (2026-12-01).
+    """
+    return {
+        "type": "error",
+        "error": CONTEXT_SIZE_ERROR,
+        "error_type": CONTEXT_SIZE_ERROR,
+        "content": message,
+        "can_retry": False,
+    }
+
+
 def build_provider_error_chunk(message: str) -> Dict[str, Any]:
     """The chunk to yield for a non-retryable, non-auth provider error.
 

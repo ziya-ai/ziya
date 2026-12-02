@@ -152,10 +152,46 @@ model call is running. The request carries `background: true`
 `chat_turn_relay` (which allows one turn per conversation and would cancel
 the held one), turns the diff-apply hold and note off, skips diff validation
 and gives the executor a feedback key of its own, so a reply typed for the
-held turn is not taken by the draft. The client appends the held turn's
+held turn is not taken by the draft. A background turn also leaves alone
+every record the conversation's own turn keeps by conversation id: the
+per-turn tool-call count, the context-pressure, overflow and fold-savings
+records, the automatic-handoff turn state, the turn's file selection and its
+server-started mark (`background_turn.owns_key`; `background` on
+`build_messages_for_streaming`). The client appends the held turn's
 finished response to the history it sends, since that text is not a stored
 message until the turn ends. Added 2026-11-18; before it the button read
 "Wait for the current response to finish" for as long as diffs were unapplied.
+Three server-side faults of this turn were found 2026-12-01
+(`tests/test_background_turn_tool_access.py`): the body stream's
+`_keepalive_wrapper` ran each frame in a new task, so the ContextVars
+`stream_chunks` sets never reached `handoff_write` (it failed with "no
+conversation_id is set" on every background turn; relayed turns, driven by
+one task, were unaffected); an `ask`-mode tool call parked for 24 h with no
+surface to answer it (the drawer ignores `consent_opened`); and the per-turn
+tool-call ceiling was shared with the conversation's own turn. The wrapper
+now drives the generator from one task, the consent gate refuses under a
+background turn (`headless`), and the guards use the background key.
+
+**The drafting request on the client (2026-12-01).** Three failure shapes
+were reported on other installs: a spinner that never returned; "the model
+finished without saving a draft" with no reason (every committed build's only
+text; the reason-reporting below was in the working tree); and a request
+that came back with no text and no error (the same 3-second toast, missed).
+Five avenues were traced; what was found and what is now built:
+
+| Cause | Where | Now |
+|---|---|---|
+| The browser never sent the POST: six connections per origin, and a full mux (64 attaches) gave each further running child a dedicated stream (`attachViaMux` 429 → `dedicated()`); one Exhaustive root (64 running) plus a viewed stream and a mux exhausted the budget, and Chrome queues with no timeout; the server log shows nothing | `chatTurnMux.ts` | A full mux opens a second mux; dedicated only when that is refused too |
+| `handoff_write` could not find the conversation: `_keepalive_wrapper` ran each frame in a new task, losing the ContextVars | `server.py` | one pump task (above) |
+| A gated tool parked the turn for 24 h with no panel to answer | `consent_gate.py` | refused under `headless` (above); a refused call now also yields a `tool_display`, so the client sees "called and refused", not "not called" |
+| A refused prompt reached the client untagged, and the client's regex accepted 2 of 9 provider phrasings | executor, `handoffDrafter.ts` | `build_context_limit_chunk` tags it `context_size_error`; `runBackgroundTurn` puts `error_type` on the thrown error's `code`; `isContextOverflowError` checks the code first and the widened regex second |
+| No timeout, cancel or progress; a 3 s toast was the only record of the outcome | `useHandoffDraftRequest`, `HandoffDrawer` | `handoffDraftStore.ts`: per-conversation phase (sending / waiting for the model / reading, with time since the last frame / calling `handoff_write` / verifying), Cancel (aborts the fetch, which ends the non-relayed turn), a watchdog (120 s without a frame → stall; 15 min in all → timeout; no response headers in 15 s names the connection queue), the draft re-read after any error or abort, and a persistent outcome Alert with "Try again" and "Draft from a separate conversation" |
+| The drawer is mounted once and switched by prop; `busy` and `reload` were unkeyed, so A's in-flight draft showed B as drafting and A's document landed in B's editor under B's id | `HandoffDrawer.tsx` | the drawer renders its own conversation's store entry; a reload result is applied only when the drawer still shows that conversation |
+
+Not done: a cap on how many background turns one tab attaches (with the
+second mux the connection budget no longer depends on it; the server-side
+cost of many pumps on one slow client is `design/chat-turn-mux.md`'s
+concern); the CLI has no drafting path.
 The button is also disabled for a non-active conversation (its messages are not in memory).
 Decided 2026-09-21 after the composer-inject shortcut was rejected. — the living draft
 

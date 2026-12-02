@@ -190,9 +190,31 @@ def get_context_pressure(conversation_id: Optional[str]) -> Optional[float]:
     return tokens / limit
 
 
+def get_handoff_pressure(conversation_id: Optional[str]) -> Optional[float]:
+    """Fraction of the limit the previous turn's UNFOLDED conversation used.
+
+    The nudge and the drawer read this, not ``get_context_pressure``.  That
+    one measures the assembled payload, which the tributary fold
+    (tool_history_rewrite.plan_folds) trims back to ``pressure_ratio -
+    FOLD_PRESSURE_HYSTERESIS`` (0.85 by default) on every turn past 0.92, so
+    the folded size never reaches the 0.90 nudge and a conversation the
+    token bar shows over its limit never gets a draft.  Adds back what the
+    last replay's folds saved, in the payload's own units, as the fold gate
+    does; falls back to the folded figure when that is unavailable."""
+    try:
+        from app.utils.tool_history_rewrite import fold_pressure_for
+        fp = fold_pressure_for(conversation_id)
+        if fp is not None and fp.limit > 0:
+            return fp.tokens / fp.limit
+    except Exception as e:  # noqa: BLE001 -- never fail a turn on this
+        logger.debug(f"handoff pressure: fold savings unavailable: {e}")
+    return get_context_pressure(conversation_id)
+
+
 def clear_pressure_cache() -> None:
     _pressure_cache.clear()
     _pressure_chars.clear()
+    _overflowed.clear()
 
 # Bound on the predecessor walk; a handoff chain is linear so this is a
 # cycle guard, not a real limit.
@@ -602,7 +624,7 @@ def split_handoff_prelude(conversation_id: Optional[str], storage=None,
             # (app/utils/handoff_drafter.py) is never handed off itself;
             # telling it to draft its OWN handoff would compete with its task.
             if pressure is None:
-                pressure = get_context_pressure(conversation_id)
+                pressure = get_handoff_pressure(conversation_id)
             if pressure is not None and pressure >= nudge_ratio():
                 turn_parts.append(render_auto_draft_instruction(pressure, has_inherited))
 

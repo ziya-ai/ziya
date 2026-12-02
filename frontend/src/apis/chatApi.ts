@@ -3627,20 +3627,29 @@ export async function runBackgroundTurn(
         activeSkillPrompts?: string;
         resolvedModelPin?: ResolvedModelPin | null;
         signal?: AbortSignal;
+        /** Response headers arrived: the browser has dispatched the request. */
+        onResponse?: () => void;
+        /** Every parsed data frame, for progress (utils/handoffDraftStore.ts). */
+        onFrame?: (evt: any) => void;
     } = {},
-): Promise<void> {
+): Promise<{ text: string; endReason: string | null; toolResults: { name: string; result: string }[] }> {
     const response = await getApiResponse(
         messages, question, checkedItems, conversationId, opts.signal,
         opts.currentProject, opts.activeSkillPrompts, undefined, undefined, opts.resolvedModelPin, true,
     );
+    opts.onResponse?.();
     if (!response.ok || !response.body) {
         let detail = '';
         try { detail = (await response.json())?.error || ''; } catch { /* ignore */ }
-        throw new Error(detail || `Background turn failed: ${response.status}`);
+        const err = new Error(detail || `Background turn failed: ${response.status}`);
+        (err as any).code = `http_${response.status}`;
+        throw err;
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    const outcome = { text: '', endReason: null as string | null,
+        toolResults: [] as { name: string; result: string }[] };
     for (;;) {
         const { value, done } = await reader.read();
         if (done) break;

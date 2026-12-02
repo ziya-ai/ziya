@@ -6330,6 +6330,21 @@ Please retry the tool call with valid JSON. Ensure:
                     continue  # Retry same iteration
                 
                 # Non-retryable: yield error chunk and return
+                from app.utils.context_debug import is_context_overflow_error
+                if is_context_overflow_error(error_str) and self._background_turn:
+                    # Tagged for the client (see the ErrorEvent branch above).
+                    from app.utils.provider_error_chunks import build_context_limit_chunk
+                    yield build_context_limit_chunk(error_str)
+                    return
+                if is_context_overflow_error(error_str):
+                    from app.utils import overflow_collect
+                    _ov_chunk = overflow_collect.error_chunk(
+                        conversation_id, conversation, system_content,
+                        iteration, error_str, project_root=project_root,
+                        all_tools=all_tools, tools=bedrock_tools)
+                    if _ov_chunk:
+                        yield _ov_chunk
+                        return
                 yield error_info['error_chunk']
                 if error_info['type'] == 'auth':
                     logger.info(f"🔐 AUTH_ERROR: Yielded authentication error chunk")

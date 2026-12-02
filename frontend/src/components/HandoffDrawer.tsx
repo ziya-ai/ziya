@@ -23,11 +23,16 @@ import type { HandoffState } from '../api/handoffApi';
 import { useHandoffDraftRequest } from '../hooks/useHandoffDraftRequest';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { isContextOverflowError } from '../utils/handoffDrafter';
+import { foldedSendRatio } from '../utils/handoffPressure';
 import { useDiffWait } from '../utils/diffWaitStore';
 import {
   DRAFT_TIER_LABELS, DRAFT_TIER_ORDER, fetchModelTiers, readDraftTier, writeDraftTier,
   type DraftTierChoice, type TierInfo,
 } from '../utils/handoffDraftModel';
+import {
+  beginDraft, cancelDraft, clearDraftOutcome, describePhase, endDraft, getDraft, useHandoffDraft,
+  type DraftOutcome,
+} from '../utils/handoffDraftStore';
 
 const { Text } = Typography;
 
@@ -49,7 +54,7 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   const [loading, setLoading] = useState(false);
   const [doc, setDoc] = useState('');
   const [workingSet, setWorkingSet] = useState<string[]>([]);
-  const [busy, setBusy] = useState<'save' | 'commit' | 'draft' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'commit' | null>(null);
   // Which model writes the draft: a portable tier (default `medium`, the
   // standard model) or the conversation's own pin.  Remembered per browser.
   const [draftTier, setDraftTier] = useState<DraftTierChoice>(() => readDraftTier());
@@ -57,6 +62,24 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   const chooseDraftTier = (t: DraftTierChoice) => { setDraftTier(t); writeDraftTier(t); };
 
   const open = !!conversationId;
+  // The drawer is mounted once and switched by prop.  Everything about a
+  // draft REQUEST is keyed by conversation in handoffDraftStore, so a request
+  // started for A is shown for A only, survives the drawer being closed, and
+  // keeps its outcome until the next request.  Results of async work are
+  // applied only while the drawer still shows the conversation they are for.
+  const conversationIdRef = useRef<string | null>(conversationId);
+  conversationIdRef.current = conversationId;
+  const draftState = useHandoffDraft(conversationId);
+  const drafting = draftState?.request ?? null;
+  const outcome = draftState?.outcome ?? null;
+  // Re-render each second while a request runs: the progress line carries
+  // the time since the last frame.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!drafting) return undefined;
+    const t = setInterval(() => setTick(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [drafting]);
   // The SOURCE conversation's own project, read through a ref so that
   // `reload` keeps a stable identity (every sync commit replaces
   // `conversations`; re-running the load effect would reset an
@@ -69,13 +92,15 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
     setLoading(true);
     try {
       const s = await handoffApi.getHandoffState(id, sourceProjectRef.current);
+      // The drawer moved to another conversation meanwhile: this is not its state.
+      if (conversationIdRef.current !== id) return;
       setState(s);
       setDoc(s.draft?.document ?? '');
       setWorkingSet(s.additionalFiles ?? []);
     } catch (e: any) {
-      message.error(e?.message || 'Could not load handoff state');
+      if (conversationIdRef.current === id) message.error(e?.message || 'Could not load handoff state');
     } finally {
-      setLoading(false);
+      if (conversationIdRef.current === id) setLoading(false);
     }
   }, []);
 
@@ -107,7 +132,9 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   // (app/utils/background_turn.py), so it does not block.
   const awaitingApply = !!useDiffWait(conversationId);
   const isStreaming = !!conversationId && streamingConversations.has(conversationId) && !awaitingApply;
-  const canRequestDraft = !!conversationId && conversationId === currentConversationId && !isStreaming;
+  // Any conversation can be drafted, not only the one on screen: the draft
+  // hook loads the messages of whichever conversation the drawer is for.
+  const canRequestDraft = !!conversationId && !isStreaming;
 
   // The conversation is too large for even the drafting turn.  Hand the job
   // to a new, empty conversation that reads this one in windows and writes
@@ -140,32 +167,67 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
     });
   };
 
+  const startDrafter = async (id: string) => {
+    try {
+      await openDrafter(id);
+    } catch (e2: any) {
+      const text = e2?.message || 'Could not start a drafter conversation';
+      endDraft(id, { kind: 'error', text });
+      message.error(text);
+    }
+  };
+
   // Background, non-persisted turn on the conversation's full context.  The
-  // drawer stays open with a spinner; the draft appears here when it lands
+  // request's progress, Cancel and outcome render from the store entry of
+  // the conversation it was asked for; the draft appears here when it lands
   // and a local (muted) notice is added to the transcript by the hook.
   const askModelToDraft = async () => {
-    if (!conversationId) return;
-    setBusy('draft');
+    const id = conversationId;
+    if (!id) return;
+    beginDraft(id);
+    const here = () => conversationIdRef.current === id;
+    const finish = (o: Omit<DraftOutcome, 'at'>) => endDraft(id, o);
     try {
-      const draft = await requestDraft(conversationId, { tier: draftTier });
+      let reason = '';
+      const draft = await requestDraft(id, { tier: draftTier, onNoDraft: r => { reason = r; } });
       if (draft) {
-        await reload(conversationId);
-        message.success('Handoff draft written');
-      } else {
-        message.warning('The model finished without saving a draft — try again or write it below.');
-      }
-    } catch (e: any) {
-      if (isContextOverflowError(e)) {
-        try {
-          await openDrafter(conversationId);
-        } catch (e2: any) {
-          message.error(e2?.message || 'Could not start a drafter conversation');
+        finish({ kind: 'success', text: 'Handoff draft written. Review it below, edit as you like, then create the continuation.' });
+        if (here()) {
+          await reload(id);
+          message.success('Handoff draft written');
         }
       } else {
-        message.error(e?.message || 'Draft request failed');
+        const text = reason
+          ? `No draft was saved: ${reason}`
+          : 'The model finished without saving a draft — try again or write it below.';
+        finish({ kind: 'no_draft', text });
+        message.warning(text, 10);
       }
-    } finally {
-      setBusy(null);
+    } catch (e: any) {
+      const req = getDraft(id)?.request;
+      const aborted = req?.abortReason ?? null;
+      if (aborted === 'cancel') {
+        finish({ kind: 'cancelled', text: 'Draft request cancelled.' });
+      } else if (aborted) {
+        const text = aborted === 'stall'
+          ? (req?.responseAt == null
+            ? 'The draft request was abandoned: the browser never sent it in two minutes. Every tab of '
+              + 'this browser shares six connections to Ziya; close other Ziya tabs (or stop live '
+              + 'conversations in them) and try again.'
+            : 'The draft request was abandoned: nothing arrived from the server for two minutes. '
+              + 'Try again, or draft from a separate conversation.')
+          : 'The draft request was abandoned after fifteen minutes. Try again, or draft from a separate conversation.';
+        finish({ kind: 'timeout', text });
+        message.warning(text, 10);
+      } else if (isContextOverflowError(e)) {
+        finish({ kind: 'drafter', text: 'This conversation is too large to draft its own handoff. A separate '
+          + 'drafter conversation is reading it and will write the draft here; reopen this drawer when it is done.' });
+        await startDrafter(id);
+      } else {
+        const text = e?.message || 'Draft request failed';
+        finish({ kind: 'error', text });
+        message.error(text);
+      }
     }
   };
 
@@ -238,6 +300,8 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   };
 
   const pressurePct = state?.contextPressure != null ? Math.round(state.contextPressure * 100) : null;
+  const sentRatio = foldedSendRatio(state?.contextPressure, state?.sentPressure);
+  const sentPct = sentRatio !== null ? Math.round(sentRatio * 100) : null;
   const muted = isDarkMode ? '#94a3b8' : '#64748b';
 
   return (
@@ -248,15 +312,17 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
       // The body is a flex column so the document editor (the one section
       // that can grow) takes every pixel the viewport offers.  With a fixed
       // autoSize row cap the textarea scrolled internally at ~24 lines and
-      // left the lower half of a tall screen blank.  minHeight: 0 lets the
-      // editor shrink below its content so the drawer itself never scrolls.
+      // left the lower half of a tall screen blank.  No section shrinks: the
+      // lists below the editor are capped and scroll inside themselves, and
+      // when the viewport is still too short the body scrolls (antd's
+      // default) rather than one section being drawn over another.
       styles={{ body: { display: 'flex', flexDirection: 'column', minHeight: 0 } }}
       title={
         <Space direction="vertical" size={0}>
           <span>Hand off: {state?.title || '…'}</span>
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>
             {state ? `${state.messageCount} messages` : ''}
-            {pressurePct != null ? ` · context ${pressurePct}%` : ''}
+            {pressurePct != null ? ` · context ${pressurePct}%${sentPct != null ? ` (sent ${sentPct}% after folding)` : ''}` : ''}
             {state?.draft?.editedAt ? ' · draft edited by you' : state?.draft ? ' · model-maintained draft' : ''}
           </Text>
         </Space>
@@ -296,17 +362,38 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
       )}
 
       <Section label="Handoff document" hint="markdown · the model maintains this via handoff_write; edit freely" grow>
-        {busy === 'draft' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+        {drafting && (
+          <div data-testid="handoff-draft-progress" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
             <Spin size="small" />
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              Drafting from the full conversation context… nothing is added to the transcript.
+            <Text type="secondary" style={{ fontSize: 12, flex: 1 }}>
+              Drafting from the full conversation context… {describePhase(drafting, Date.now())} Nothing is added to the transcript.
             </Text>
+            <Button size="small" onClick={() => conversationId && cancelDraft(conversationId)}>Cancel</Button>
           </div>
         )}
-        {!hasDraft && !loading && busy !== 'draft' && (
+        {outcome && !drafting && (
+          // Kept until the next request or dismissed: the toast is gone in
+          // seconds, and a user who looked away during a minutes-long draft
+          // has to find out here what happened.
+          <Alert
+            data-testid="handoff-draft-outcome"
+            type={outcome.kind === 'success' ? 'success' : outcome.kind === 'drafter' || outcome.kind === 'cancelled' ? 'info' : 'warning'}
+            showIcon closable style={{ marginBottom: 8 }}
+            onClose={() => conversationId && clearDraftOutcome(conversationId)}
+            message={outcome.text}
+            description={outcome.kind !== 'success' && outcome.kind !== 'drafter' ? (
+              <Space size="small" wrap>
+                <Button size="small" onClick={askModelToDraft} disabled={!canRequestDraft}>Try again</Button>
+                <Button size="small" onClick={() => conversationId && startDrafter(conversationId)}>
+                  Draft from a separate conversation
+                </Button>
+              </Space>
+            ) : undefined}
+          />
+        )}
+        {!hasDraft && !loading && !drafting && (
           <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Tooltip title={!canRequestDraft ? (isStreaming ? 'Wait for the current response to finish' : 'Open this conversation first') : undefined}>
+            <Tooltip title={isStreaming ? 'Wait for the current response to finish' : undefined}>
               <Button size="small" onClick={askModelToDraft} disabled={!canRequestDraft}>Ask the model to draft it</Button>
             </Tooltip>
             <Text type="secondary" style={{ fontSize: 11 }}>using</Text>
@@ -341,13 +428,15 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12,
             flex: '1 1 auto', minHeight: 'calc(10 * 1.5em + 10px)', resize: 'none',
           }}
-          disabled={loading || busy === 'draft'}
+          disabled={loading || !!drafting}
         />
       </Section>
 
       <Section label="Open threads" hint="live · shared with the continuation, not copied">
         {state?.openBeads?.length ? (
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
+          // Capped: a long-lived lineage can carry dozens of open beads.
+          <ul data-testid="handoff-open-threads"
+            style={{ margin: 0, paddingLeft: 18, maxHeight: 132, overflowY: 'auto' }}>
             {state.openBeads.map(b => (
               <li key={b.id} style={{ fontSize: 13 }}>
                 <Tag style={{ fontSize: 10, lineHeight: '16px', padding: '0 5px' }}>{b.status}</Tag>{b.content}
@@ -358,14 +447,16 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
       </Section>
 
       <Section label="Working set" hint="files the continuation opens with">
-        <Space size={[4, 6]} wrap>
-          {workingSet.map(f => (
-            <Tag key={f} closable onClose={() => setWorkingSet(ws => ws.filter(x => x !== f))} style={{ fontSize: 11 }}>
-              {f}
-            </Tag>
-          ))}
-          {workingSet.length === 0 && <Text type="secondary" style={{ fontSize: 12 }}>none</Text>}
-        </Space>
+        <div data-testid="handoff-working-set" style={{ maxHeight: 112, overflowY: 'auto' }}>
+          <Space size={[4, 6]} wrap>
+            {workingSet.map(f => (
+              <Tag key={f} closable onClose={() => setWorkingSet(ws => ws.filter(x => x !== f))} style={{ fontSize: 11 }}>
+                {f}
+              </Tag>
+            ))}
+            {workingSet.length === 0 && <Text type="secondary" style={{ fontSize: 12 }}>none</Text>}
+          </Space>
+        </div>
       </Section>
 
       {state?.predecessors?.length ? (
@@ -383,11 +474,13 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
 
 const Section: React.FC<{ label: string; hint?: string; grow?: boolean; children: React.ReactNode }> = ({ label, hint, grow, children }) => (
   // \`grow\` marks the one section that absorbs spare drawer height.  It is a
-  // flex column itself so its textarea can stretch, and minHeight: 0 lets it
-  // yield to the fixed-size sections below rather than overflowing the body.
-  <div style={grow
-    ? { marginBottom: 16, flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' }
-    : { marginBottom: 16, flexShrink: 0 }}>
+  // flex column itself so its textarea can stretch.  It grows but does not
+  // shrink: shrinking it below the editor's minimum height let the editor
+  // overflow underneath the sections that follow.
+  <div data-testid={`handoff-section-${label.toLowerCase().replace(/\s+/g, '-')}`}
+    style={grow
+      ? { marginBottom: 16, flex: '1 0 auto', display: 'flex', flexDirection: 'column' }
+      : { marginBottom: 16, flexShrink: 0 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
       <Text style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '.04em' }} type="secondary">{label}</Text>
       {hint && <Text type="secondary" style={{ fontSize: 11 }}>{hint}</Text>}

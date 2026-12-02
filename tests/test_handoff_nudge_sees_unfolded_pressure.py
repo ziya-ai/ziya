@@ -25,6 +25,10 @@ LIMIT = 1_000_000
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.delenv("ZIYA_HANDOFF_NUDGE_RATIO", raising=False)
+    # The fixed overhead the calibrator learned on this machine is read
+    # from the real Ziya home once a model family is known (any suite that
+    # loads the server sets one); the arithmetic below assumes none.
+    monkeypatch.setattr(thr, "_baseline_tokens", lambda: 0)
     hp.clear_pressure_cache()
     thr.clear_fold_savings()
     yield

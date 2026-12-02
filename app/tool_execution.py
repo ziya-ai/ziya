@@ -327,12 +327,17 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             raise RuntimeError("the consent gate ended without a decision")
         if _decision is not None and not _decision.get("approved", True):
             _op = _consent.op_for_call(_consent._unwrap(_gate_tool), ctx.args, ctx.conversation_id)
+            _refusal = _consent.refusal_text(ctx.actual_tool_name, _op, _decision.get("answer") or {})
             yield {
                 'type': '_tool_result',
                 'tool_id': ctx.tool_id,
                 'tool_name': ctx.tool_name,
-                'result': _consent.refusal_text(ctx.actual_tool_name, _op, _decision.get("answer") or {}),
+                'result': _refusal,
             }
+            # Shown as well: the server forwards tool_display as the client's
+            # tool_result frame, and without it a refused handoff_write read
+            # as "never called" (frontend describeNoDraft).
+            yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': _refusal}
             return
         if _decision is not None:
             _write_grant = _decision.get("write_grant")

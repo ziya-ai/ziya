@@ -39,6 +39,19 @@ jest.mock('../../context/ActiveChatContext', () => ({
         addMessageToConversation: mockAddMessageToConversation,
     }),
 }));
+const mockHydrate = jest.fn();
+jest.mock('../../utils/conversationHydration', () => ({
+    hydrateConversationMessages: (...a: any[]) => mockHydrate(...a),
+}));
+jest.mock('../../context/ConversationListContext', () => ({
+    useConversationList: () => ({
+        conversations: [
+            { id: 'c1', projectId: 'p', messages: [] },
+            { id: 'other', projectId: 'p2', _isShell: true, messages: [{ role: 'human', content: 'first only' }] },
+            { id: 'full', projectId: 'p', messages: [{ role: 'human', content: 'x' }] },
+        ],
+    }),
+}));
 jest.mock('../../context/ProjectContext', () => ({
     useProject: () => ({ currentProject: { id: 'p', name: 'P', path: '/p' }, activeSkillPrompts: '[skill]' }),
 }));
@@ -146,9 +159,84 @@ test('no notice when the model finished without saving a draft', async () => {
     expect(mockAddMessageToConversation).not.toHaveBeenCalled();
 });
 
-test('refuses to draft for a conversation that is not the active one', async () => {
+test('the reason no draft was saved reaches the caller', async () => {
+    // Seam: what the stream carried (runBackgroundTurn) -> describeNoDraft -> onNoDraft.
+    mockGetHandoffState.mockResolvedValue({ draft: null });
+    mockRunBackgroundTurn.mockResolvedValueOnce({
+        text: '', endReason: null,
+        toolResults: [{ name: 'handoff_write', result: 'ERROR: Could not save the handoff draft: disk full.' }],
+    });
+    const onNoDraft = jest.fn();
     const { result } = renderHook(() => useHandoffDraftRequest());
-    await expect(result.current('other')).rejects.toThrow(/Open the conversation/);
-    expect(mockRunBackgroundTurn).not.toHaveBeenCalled();
-    expect(mockResolveDraftTierModel).not.toHaveBeenCalled();
+    await act(async () => { await result.current('c1', { onNoDraft }); });
+    expect(onNoDraft).toHaveBeenCalledTimes(1);
+    expect(onNoDraft.mock.calls[0][0]).toMatch(/handoff_write failed.*disk full/);
+});
+
+test('onNoDraft is not called when a draft was saved', async () => {
+    mockGetHandoffState.mockResolvedValue({ draft: { document: 'doc', generatedAt: 1 } });
+    const onNoDraft = jest.fn();
+    const { result } = renderHook(() => useHandoffDraftRequest());
+    await act(async () => { await result.current('c1', { onNoDraft }); });
+    expect(onNoDraft).not.toHaveBeenCalled();
+});
+
+// "Hand off…" on a sidebar row opens the drawer for a conversation the window
+// is not showing.  The draft must be written for THAT conversation, from its
+// own full messages; the hook used to refuse ("Open the conversation before
+// asking for a draft") and the drawer greyed the button out.
+describe('a conversation the window is not showing', () => {
+    test('is drafted from its own full messages, not the window\'s', async () => {
+        mockGetHandoffState.mockResolvedValue({ draft: { document: 'doc', generatedAt: 1 } });
+        mockHydrate.mockResolvedValue({
+            source: 'idb', projectId: 'p2',
+            messages: [
+                { role: 'human', content: 'other q' },
+                { role: 'assistant', content: 'dead end', muted: true },
+                { role: 'assistant', content: 'other a' },
+            ],
+        });
+        const { result } = renderHook(() => useHandoffDraftRequest());
+        let draft: any;
+        await act(async () => { draft = await result.current('other'); });
+
+        expect(draft.document).toBe('doc');
+        // The sidebar's record is a shell (first and last message only): it
+        // is not offered as the source, so the full record is loaded.
+        expect(mockHydrate).toHaveBeenCalledWith('other', { local: null, projectId: 'p2' });
+        const [messages, question, files, cid] = mockRunBackgroundTurn.mock.calls[0];
+        expect(messages.map((m: any) => m.content)).toEqual(['other q', 'other a']);
+        expect(question).toBe(DRAFT_REQUEST_PROMPT);
+        // The window's checked files belong to the conversation on screen.
+        expect(files).toEqual([]);
+        expect(cid).toBe('other');
+        // Read back, and the notice added, on the conversation drafted.
+        expect(mockGetHandoffState).toHaveBeenCalledWith('other', 'p2');
+        expect(mockAddMessageToConversation.mock.calls[0][1]).toBe('other');
+    });
+
+    test('a full record already in memory is offered to the loader', async () => {
+        mockGetHandoffState.mockResolvedValue({ draft: null });
+        mockHydrate.mockResolvedValue({ source: 'local', messages: [{ role: 'human', content: 'x' }] });
+        const { result } = renderHook(() => useHandoffDraftRequest());
+        await act(async () => { await result.current('full'); });
+        expect(mockHydrate.mock.calls[0][1].local).toMatchObject({ id: 'full' });
+    });
+
+    test('nothing to draft from: fails with a reason and sends nothing', async () => {
+        mockHydrate.mockResolvedValue({ source: 'empty', messages: [] });
+        const { result } = renderHook(() => useHandoffDraftRequest());
+        await expect(result.current('other')).rejects.toThrow(/no messages/i);
+        mockHydrate.mockResolvedValue({ source: 'empty', messages: [], error: new Error('503') });
+        await expect(result.current('other')).rejects.toThrow(/could not load/i);
+        expect(mockRunBackgroundTurn).not.toHaveBeenCalled();
+    });
+
+    test('control: the conversation on screen is drafted from memory, with its files', async () => {
+        mockGetHandoffState.mockResolvedValue({ draft: null });
+        const { result } = renderHook(() => useHandoffDraftRequest());
+        await act(async () => { await result.current('c1'); });
+        expect(mockHydrate).not.toHaveBeenCalled();
+        expect(mockRunBackgroundTurn.mock.calls[0][2]).toEqual(['a.py']);
+    });
 });
