@@ -581,7 +581,11 @@ class FoldSettings:
     # model loses verbatim text (diff context lines, exact paths) it had in
     # view and has to notice that it needs to recall it.  0 folds every
     # eligible span regardless of pressure (the pre-gate behaviour).
-    pressure_ratio: float = 0.8
+    # 0.92 since 2026-11-30 (was 0.8): the 85-95% band is where long
+    # conversations do their work, and a refused request is now recovered
+    # (design/context-overflow-recovery.md) instead of being the thing this
+    # gate has to prevent.
+    pressure_ratio: float = 0.92
 
 
 # Fold down to (pressure_ratio - this) rather than to the threshold itself.
@@ -589,7 +593,12 @@ class FoldSettings:
 # from that message on; folding one span per turn while hovering at the
 # threshold would do that every turn.  A batch of folds, then a stretch of
 # stable replay, is the cheaper shape.
-FOLD_PRESSURE_HYSTERESIS = 0.15
+# 0.07 since 2026-11-30 (was 0.15): with the default ratio the replay is
+# trimmed to 85% of the limit, not 65%.  Recorded calls at 65% or more that
+# were also at 85% or more fell from 15-20% to 5% mid-turn once the 0.80 ->
+# 0.65 trim shipped.  Smaller batches mean more frequent cache misses near
+# the limit.
+FOLD_PRESSURE_HYSTERESIS = 0.07
 
 
 @dataclass(frozen=True)

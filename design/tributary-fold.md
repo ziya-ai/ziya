@@ -221,7 +221,7 @@ in a store, not only in the tool output."
 | `fold_min_calls` | `2` | tool blocks required for a turn to be a quest |
 | `fold_min_chars` | `1500` | tributary span below this is left alone |
 | `fold_placeholder_max_labels` | `12` | call labels listed in the placeholder |
-| `fold_pressure_ratio` | `0.8` | nothing folds until the unfolded replay is this fraction of the limit; `0` = fold every eligible span |
+| `fold_pressure_ratio` | `0.92` (was `0.8` until 2026-11-30) | nothing folds until the unfolded replay is this fraction of the limit; `0` = fold every eligible span |
 
 ## Pressure gate (added 23 Oct 2026)
 
@@ -243,7 +243,11 @@ removed** (`record_fold_savings`, written by `rewrite_tool_history` when
 given a `conversation_id`).  That sum is the *unfolded* size.  Nothing
 folds under `fold_pressure_ratio` × limit; above it, eligible spans fold
 oldest first until the projected size is under the ratio minus
-`FOLD_PRESSURE_HYSTERESIS` (0.15).
+`FOLD_PRESSURE_HYSTERESIS` (0.07; 0.15 until 2026-11-30). The 0.80 -> 0.65
+trim took the 85-95% band away from long conversations
+(`design/context-overflow-recovery.md`, "Recorded refusals"); the defaults
+now fold at 92% down to 85%, and a refused request is left to overflow
+recovery.
 
 **Savings must be in the units of the recorded pressure.**  The pressure
 is tokens the provider billed (or a pre-send estimate); the savings are

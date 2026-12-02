@@ -47,7 +47,14 @@ class ContextManagementSettings(BaseModel):
     fold_min_calls: int = 2
     fold_min_chars: int = 1500
     fold_placeholder_max_labels: int = 12
-    fold_pressure_ratio: float = 0.8
+    fold_pressure_ratio: float = 0.92
+    # Share of the model's input window that system-added files (inherited
+    # from a spawning conversation, written by this one, added by the model)
+    # may fill.  Checked when a prompt is assembled; past it the least
+    # recently used are set aside as handles.  Files the user selected are
+    # never set aside.  0 disables.  See app/utils/context_budget.py and
+    # design/context-scopes.md.
+    system_context_ratio: float = 0.5
 
 class ProjectSettings(BaseModel):
     defaultContextIds: List[str] = []

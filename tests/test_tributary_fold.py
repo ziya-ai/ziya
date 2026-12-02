@@ -144,16 +144,19 @@ def test_default_setting_is_on(monkeypatch):
     # is asserted once app/models/project.py carries it.
     monkeypatch.delenv("ZIYA_DISABLE_TRIBUTARY_FOLD", raising=False)
     assert FoldSettings().enabled is True
-    # ...but gated: nothing folds until the unfolded replay is at 80% of
-    # the limit.  Below pressure a fold removes verbatim text the model
+    # ...but gated: nothing folds until the unfolded replay is at 92% of
+    # the limit, and then only down to 85% (was 80% -> 65% until
+    # 2026-11-30).  Below pressure a fold removes verbatim text the model
     # had in view (diff context lines, exact paths) for no gain.
-    assert FoldSettings().pressure_ratio == 0.8
+    assert FoldSettings().pressure_ratio == 0.92
+    assert thr.FOLD_PRESSURE_HYSTERESIS == 0.07
     from app.models.project import ContextManagementSettings
     cm = ContextManagementSettings()
     if hasattr(cm, "fold_tributaries"):
         assert cm.fold_tributaries is True
     if hasattr(cm, "fold_pressure_ratio"):
-        assert cm.fold_pressure_ratio == 0.8
+        # resolve_fold_settings reads THIS default, not FoldSettings'.
+        assert cm.fold_pressure_ratio == 0.92
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +200,7 @@ def test_gate_at_threshold_folds_oldest_first_and_stops_at_low_water(monkeypatch
              thr.classify_fold(_quest(final="second answer", prose0="Again."), GATED)]
     saving = [thr.fold_saving_chars(s) // 4 for s in spans]
     assert all(s > 0 for s in saving)
-    # A limit sized to the fixture: the hysteresis band (15% of it) holds
+    # A limit sized to the fixture: the hysteresis band holds
     # one span's saving but not two, so the stopping rule is observable.
     limit = int(saving[0] / (thr.FOLD_PRESSURE_HYSTERESIS * 1.5))
     low_water = (GATED.pressure_ratio - thr.FOLD_PRESSURE_HYSTERESIS) * limit
