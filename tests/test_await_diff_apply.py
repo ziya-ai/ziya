@@ -391,7 +391,9 @@ def test_apply_route_records_results():
 def test_web_chat_opts_in_and_forwards_the_event():
     import app.server as server
     src = inspect.getsource(server)
-    assert "hold_for_diff_apply=True" in src
+    # On unless the request body turns it off (background and
+    # server-started turns: app/utils/background_turn.py, server_turn.py).
+    assert 'hold_for_diff_apply=body.get("config", {}).get("hold_for_diff_apply", True)' in src
     assert "'diff_wait'" in src
 
 
