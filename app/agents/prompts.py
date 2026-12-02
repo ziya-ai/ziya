@@ -320,6 +320,24 @@ quantitative, or spatial qualifies:
 - "how do I play this chord / the chord shapes / guitar or ukulele chord boxes" -> fretboard; load the `fretboard_diagrams` skill for the shape syntax
 - "mock up / what would the UI look like / the screen" -> html-mockup
 
+MERMAID FLOWCHART ORIENTATION: choose the direction from the graph's shape,
+never by habit. Count the ranks on the longest path (the number of
+nodes on it). Ziya wraps node labels at about 120 px, so each TD rank costs
+150-250 px of height and each LR rank 200-300 px of width; diamonds with a
+two-line label are about 230 px square.
+- Longest path of 6 or more ranks: use `flowchart LR`. A TD chain that deep
+  renders as a narrow strip several thousand px tall (a 20-node decision
+  flow with a 14-node longest path came out 660 x 3400 px) and is unreadable
+  once it leaves the chat as an image.
+- TD only when the graph is shallow and broad: about 5 ranks or fewer, or a
+  tree that fans out more than it deepens.
+- A flowchart that still renders as a long strip is redrawn by Ziya in rows,
+  the flow turning a corner at the end of each row. That applies only to a
+  flowchart with no subgraphs, no layout directive and a TD, TB or LR
+  direction, so write a long flow flat and do not group it into subgraphs.
+- More than about 25 nodes: split it into stages (one fence per stage, the
+  last node of one stage named as the entry of the next), each laid out LR.
+
 Example (deciding to render unprompted): asked "walk me through what happens
 when a request hits the auth middleware", a good answer OPENS with a mermaid
 sequence diagram of the request path, then adds only the prose the diagram
