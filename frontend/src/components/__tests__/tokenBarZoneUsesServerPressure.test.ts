@@ -48,6 +48,6 @@ describe('token bar zone', () => {
     // Both tooltips (bar and total row) carry it.
     expect(src.match(/tokens used\$\{zoneNote\}/)).not.toBeNull();
     expect(src.match(/tokens\$\{zoneNote\}/)).not.toBeNull();
-    expect(src).toContain("import { HANDOFF_WARNING_RATIO, handoffAffordance, handoffPressureTier }");
+    expect(src).toMatch(/import \{[^}]*HANDOFF_WARNING_RATIO[^}]*\} from '\.\.\/utils\/handoffPressure';/);
   });
 });
