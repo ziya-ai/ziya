@@ -335,7 +335,7 @@ describe('the gear component honours the vocabulary', () => {
 describe('the tile stops carrying its own palette', () => {
   it('imports the shared maps', () => {
     expect(TILE()).toMatch(
-      /import \{ RUN_STATUS_FILL, RUN_STATUS_FG \} from '\.\/runStatusVocabulary'/,
+      /import \{ RUN_STATUS_FILL, RUN_STATUS_FG(, [A-Z_]+)* \} from '\.\/runStatusVocabulary'/,
     );
   });
 

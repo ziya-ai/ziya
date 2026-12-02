@@ -85,7 +85,10 @@ describe('tile wiring', () => {
 
   it('the same ref is mounted on the inspector', () => {
     expect(src).toContain('const inspectorRef = useRef<TaskRunInspectorHandle>(null);');
-    const mount = src.slice(src.indexOf('<TaskRunInspector'), src.indexOf('/>', src.indexOf('<TaskRunInspector')));
+    // The JSX element, not `useRef<TaskRunInspectorHandle>` above it.
+    const at = src.search(/<TaskRunInspector\s/);
+    expect(at).toBeGreaterThan(-1);
+    const mount = src.slice(at, src.indexOf('/>', at));
     expect(mount).toContain('ref={inspectorRef}');
   });
 });

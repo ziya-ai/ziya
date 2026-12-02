@@ -103,7 +103,9 @@ describe('SchedulesPanel', () => {
     expect(s()).toMatch(/humanizeCadence\(r\.cadence\)/);
     expect(s()).toMatch(/nextLine\(r, now\)/);
     expect(s()).toMatch(/lastOutcome\(r, now\)/);
-    expect(s()).toMatch(/data-testid="schedule-problem"/);
+    // Only on a row that cannot run: the id sits on the "next" line and is
+    // set when its tone is 'error' (since the three-line row layout).
+    expect(s()).toMatch(/data-testid=\{next\.tone === 'error' \? 'schedule-problem' : undefined\}/);
     expect(s()).not.toMatch(/croniter/);
   });
 

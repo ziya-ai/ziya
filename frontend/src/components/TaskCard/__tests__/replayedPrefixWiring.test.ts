@@ -21,6 +21,8 @@ const OUTCOME = read('../partialOutcome.ts');
 const CLUSTERS = read('../../../utils/iterationClusters.ts');
 const MODEL = read('../runMapModel.ts');
 const MAP = read('../TaskRunMap.tsx');
+// The dot strip was moved out of TaskRunMap into its own component.
+const STRIP = read('../IterationDotStrip.tsx');
 const CSS = read('../task-card-inline-tile.css');
 const TYPES = read('../../../types/task_run.ts');
 
@@ -44,7 +46,9 @@ describe('replayed is surfaced on the dot strip', () => {
   });
 
   it('drives a distinct dot class', () => {
-    expect(MAP).toMatch(/tc-map__dot--replayed/);
+    // The dots are drawn by IterationDotStrip, which the map mounts.
+    expect(MAP).toMatch(/<IterationDotStrip\b/);
+    expect(STRIP).toMatch(/d\.replayed \? ' tc-map__dot--replayed' : ''/);
   });
 
   it('has a style for that class', () => {
@@ -60,7 +64,7 @@ describe('replayed is surfaced on the dot strip', () => {
   });
 
   it('explains the provenance in the dot title', () => {
-    expect(MAP).toMatch(/replayed from an earlier/);
+    expect(STRIP).toMatch(/replayed from an earlier/);
   });
 });
 

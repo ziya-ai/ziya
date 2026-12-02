@@ -52,7 +52,7 @@ const TILE = fs.readFileSync(
  * on line numbers or surrounding prose.
  */
 function retryButtonBlock(): string {
-  const start = MAP.indexOf('className="tc-map__resume"');
+  const start = MAP.indexOf('className={`tc-map__resume');
   expect(start).toBeGreaterThan(-1);          // the affordance still exists
   const end = MAP.indexOf('</button>', start);
   expect(end).toBeGreaterThan(start);
@@ -60,7 +60,7 @@ function retryButtonBlock(): string {
 }
 
 function continueButtonBlock(): string {
-  const start = MAP.indexOf('className="tc-map__continue"');
+  const start = MAP.indexOf('className={`tc-map__continue');
   expect(start).toBeGreaterThan(-1);
   const end = MAP.indexOf('</button>', start);
   expect(end).toBeGreaterThan(start);

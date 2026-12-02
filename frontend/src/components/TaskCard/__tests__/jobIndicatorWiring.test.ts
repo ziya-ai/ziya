@@ -53,7 +53,9 @@ describe('sidebar', () => {
   it('invalidates the sort memo when a row\'s jobs or its seen mark change', () => {
     const s = SIDEBAR();
     expect(s).toMatch(/activeConvIds\.add\('job:' \+ id \+ ':' \+ jobsSignature\(jobs\) \+ ':' \+ \(jobsSeen\[id\] \?\? 0\)\)/);
-    const deps = s.match(/\}, \[conversations, folders, pinnedFolders, isProjectSwitching[^\]]*\]\);/);
+    // The dependency list of the memo that builds activeConvIds; other
+    // dependencies (pinnedConversations, ...) may sit between these.
+    const deps = s.match(/\}, \[conversations, folders, pinnedFolders,[^\]]*isProjectSwitching[^\]]*\]\);/);
     expect(deps).not.toBeNull();
     expect(deps![0]).toMatch(/jobsSeen/);
   });
