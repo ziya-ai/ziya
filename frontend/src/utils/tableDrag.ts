@@ -20,7 +20,7 @@
 
 import {
     rasterizeSvgToPng,
-    resolveBackground,
+    exportBackground,
     svgToDataUrl,
     fileStem,
     addFileItem,
@@ -28,6 +28,7 @@ import {
     type SvgRasterizer,
 } from './diagramDrag';
 import { armNativeDrag } from './nativeDragArm';
+import { getUiZoom, createUnzoomedMeasureHost } from './uiScale';
 
 export interface TableDragOptions {
     /** Element that becomes the drag source (default: the container). */
@@ -80,6 +81,8 @@ const TABLE_INLINED_PROPS = [
     'border-bottom-width', 'border-bottom-style', 'border-bottom-color',
     'border-left-width', 'border-left-style', 'border-left-color',
     'border-collapse', 'border-spacing',
+    'border-top-left-radius', 'border-top-right-radius',
+    'border-bottom-left-radius', 'border-bottom-right-radius',
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
     'text-align', 'vertical-align', 'white-space',
     'font-family', 'font-size', 'font-weight', 'font-style', 'line-height',
@@ -99,9 +102,14 @@ export function serializeTableForImage(
     background: string,
     padding: number = TABLE_IMAGE_PADDING,
 ): SerializedTable | null {
+    // getBoundingClientRect() reports viewport px. Under the narrow-viewport
+    // body zoom (uiScale.ts) that is zoom x the CSS size, while the image is
+    // laid out in CSS px: a frame sized from the raw rect was short by the
+    // zoom factor and cut off the table's bottom rows.
+    const zoom = getUiZoom();
     const box = table.getBoundingClientRect();
-    const tableWidth = Math.ceil(box.width);
-    const tableHeight = Math.ceil(box.height);
+    const tableWidth = Math.ceil(box.width / zoom - 1e-6);
+    const tableHeight = Math.ceil(box.height / zoom - 1e-6);
     if (tableWidth < 1 || tableHeight < 1) return null;
 
     const clone = table.cloneNode(true) as HTMLTableElement;
@@ -118,7 +126,9 @@ export function serializeTableForImage(
     });
     // External images would taint the canvas and abort the PNG; nothing else
     // inside a markdown table needs to travel.
-    clone.querySelectorAll('img, video, iframe, script, button').forEach((el) => el.remove());
+    // Hover-only column hints (SortableTable) are not part of the table.
+    clone.querySelectorAll('img, video, iframe, script, button, [data-table-export-skip]')
+        .forEach((el) => el.remove());
     // Per-gesture drag arming (attachTableDrag) must not leak into the
     // exported markup.
     clone.removeAttribute('draggable');
@@ -140,21 +150,25 @@ export function serializeTableForImage(
     // box, while the clone (no page stylesheet) is a plain display:table with
     // the border inside, and a cell may wrap differently. Sizing from the live
     // box alone clipped the bottom gridline or the last row. Lay the clone out
-    // off-screen and take the larger measurement; jsdom reports 0 here, so
-    // the live box remains the floor.
+    // off-screen, inside a zoom-neutral host so the measurement is in CSS px,
+    // and take the larger measurement; jsdom reports 0 here, so the live box
+    // remains the floor.
     let width = tableWidth + 2 * padding;
     let height = tableHeight + 2 * padding;
+    let host: HTMLElement | null = null;
     try {
         wrapper.style.position = 'absolute';
         wrapper.style.left = '-100000px';
         wrapper.style.top = '0';
         wrapper.style.visibility = 'hidden';
-        document.body.appendChild(wrapper);
+        host = createUnzoomedMeasureHost();
+        host.appendChild(wrapper);
         const laid = wrapper.getBoundingClientRect();
         width = Math.max(width, Math.ceil(laid.width));
         height = Math.max(height, Math.ceil(laid.height));
     } finally {
         wrapper.remove();
+        host?.remove();
         ['position', 'left', 'top', 'visibility'].forEach((p) => wrapper.style.removeProperty(p));
     }
     const svgString =
@@ -215,7 +229,7 @@ export function isPointOverText(x: number, y: number, root: Element): boolean {
  * true until the pointer is released.
  */
 export function attachTableDrag(container: HTMLElement, options: TableDragOptions = {}): () => void {
-    const getBackground = options.getBackground ?? (() => resolveBackground(container));
+    const getBackground = options.getBackground ?? (() => exportBackground(container));
     const rasterize = options.rasterize
         ?? ((s, w, h, sc) => rasterizeSvgToPng(s, w, h, sc, getBackground()));
     const scale = options.scale ?? Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
@@ -277,6 +291,9 @@ export function attachTableDrag(container: HTMLElement, options: TableDragOption
         if (!target || !table.contains(target)) return;
         // Controls and natively draggable things keep their own behaviour.
         if (target.closest('img, a[href], input, button, textarea, select')) return;
+        // A press on a column header sorts or moves that column
+        // (SortableTable); it never drags the table out.
+        if (target.closest('[data-table-col-handle]')) return;
         table.draggable = !isOverText(e.clientX, e.clientY);
     };
     const releasePress = (): void => {

@@ -9,6 +9,7 @@
 
 import { attachTableDrag, serializeTableForImage, tableToTsv, isPointOverText, TABLE_IMAGE_PADDING } from '../tableDrag';
 import { resetNativeDragArm } from '../nativeDragArm';
+import { applyUiZoom, UI_ZOOM_MEASURE_HOST_CLASS } from '../uiScale';
 
 function makeTable(): { wrap: HTMLElement; table: HTMLTableElement; handle: HTMLElement } {
     const wrap = document.createElement('div');
@@ -88,6 +89,60 @@ describe('serializeTableForImage', () => {
             expect(document.body.querySelector('div[style*="-100000px"]')).toBeNull();
         } finally {
             Element.prototype.getBoundingClientRect = origRect;
+        }
+    });
+
+    it('under the narrow-viewport body zoom the frame is sized in CSS px, not zoomed viewport px', () => {
+        // getBoundingClientRect() reports viewport px. At body zoom 0.8 a
+        // 500x113 CSS-px table measures 400x90, and the off-screen clone,
+        // appended to the same zoomed body, measured short by the same
+        // factor. The SVG frame came out 0.8x the table it holds, so the
+        // image dropped into another application lost its bottom rows.
+        const { table } = makeTable(); // live rect 400x90 (viewport px)
+        const origRect = Element.prototype.getBoundingClientRect;
+        const probes: Array<{ inHost: boolean }> = [];
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this instanceof HTMLDivElement && this.style.left === '-100000px') {
+                const inHost = !!this.closest(`.${UI_ZOOM_MEASURE_HOST_CLASS}`);
+                probes.push({ inHost });
+                // Inside the zoom-neutral host the clone measures its CSS
+                // size; in the zoomed body it measures 0.8x of that.
+                const k = inHost ? 1 : 0.8;
+                return { width: 530 * k, height: 140 * k, top: 0, left: 0, right: 530 * k, bottom: 140 * k, x: 0, y: 0, toJSON() {} } as DOMRect;
+            }
+            return origRect.call(this);
+        };
+        applyUiZoom(0.8);
+        try {
+            const out = serializeTableForImage(table, '#fff')!;
+            // The probe ran, and ran inside the zoom-neutral host.
+            expect(probes).toEqual([{ inHost: true }]);
+            expect(out.width).toBe(530);
+            expect(out.height).toBe(140);
+            // The clone keeps the table's CSS width (400 / 0.8), so cells
+            // wrap as they do on the page.
+            expect(out.html).toMatch(/width: 500px/);
+            expect(out.svgString).toMatch(/^<svg [^>]*width="530" height="140"><foreignObject width="530" height="140">/);
+            // The host is transient and its styles do not travel.
+            expect(document.querySelector(`.${UI_ZOOM_MEASURE_HOST_CLASS}`)).toBeNull();
+            expect(out.svgString).not.toContain(UI_ZOOM_MEASURE_HOST_CLASS);
+        } finally {
+            applyUiZoom(1);
+            Element.prototype.getBoundingClientRect = origRect;
+        }
+    });
+
+    it('under body zoom the live-table floor is also converted to CSS px', () => {
+        // jsdom lays nothing out, so the probe reports 0 and the live box is
+        // the only measurement: 400x90 viewport px at zoom 0.8 is 500x113.
+        const { table } = makeTable();
+        applyUiZoom(0.8);
+        try {
+            const out = serializeTableForImage(table, '#fff')!;
+            expect(out.width).toBe(500 + 2 * TABLE_IMAGE_PADDING);
+            expect(out.height).toBe(113 + 2 * TABLE_IMAGE_PADDING);
+        } finally {
+            applyUiZoom(1);
         }
     });
 
