@@ -24,6 +24,7 @@ export interface ServerChatSummary {
     delegateMeta?: any;
     isGlobal?: boolean;
     lastActiveAt?: number;
+    createdAt?: number;
     messageCount?: number;
     branchedFrom?: string;
     branchedAtMessageIndex?: number;
@@ -31,12 +32,15 @@ export interface ServerChatSummary {
     lineageKind?: 'fork' | 'branch' | 'handoff';
     handedOffTo?: string;
     hasHandoff?: boolean;
+    spawnedBy?: string;
     // Triage flags. Unlike the open-work counts below, these are VERSIONED:
     // a flag change goes through mutateConversationMeta, which stamps a new
     // _version. That is why they are adopted only on the server-newer
     // branches and never overlaid onto a keep-local decision.
     flags?: string[];
     flagColor?: string | null;
+    // Sidebar pin.  Versioned the same way as flags.
+    pinned?: boolean;
     openBeadCount?: number;
     openWorkItemCount?: number;
     _version?: number;
@@ -53,18 +57,35 @@ export interface LocalShell {
     isGlobal?: boolean;
     lastAccessedAt?: number;
     lastActiveAt?: number;
+    createdAt?: number;
     branchedFrom?: string;
     branchedAtMessageIndex?: number;
     branchedFromLabel?: string;
     lineageKind?: 'fork' | 'branch' | 'handoff';
     handedOffTo?: string;
+    spawnedBy?: string;
     flags?: string[];
     flagColor?: string | null;
+    pinned?: boolean;
     _isShell?: boolean;
     _fullMessageCount?: number;
     openBeadCount?: number;
     openWorkItemCount?: number;
     _version?: number;
+}
+
+/**
+ * createdAt to put on a merged record, as a spreadable patch: the earliest
+ * known value, or nothing when neither side has one.  Earliest, because
+ * conversationToServerChat pushes lastAccessedAt in place of a missing
+ * createdAt, so the later of two values is the suspect one.  Zero means
+ * unknown.
+ */
+export function createdAtPatch(server?: number, local?: number): { createdAt?: number } {
+    const s = server && server > 0 ? server : 0;
+    const l = local && local > 0 ? local : 0;
+    const earliest = s && l ? Math.min(s, l) : (s || l);
+    return earliest ? { createdAt: earliest } : {};
 }
 
 // ---------------------------------------------------------------------------
@@ -440,17 +461,20 @@ export function mergeServerChat(
                     branchedFromLabel: sc.branchedFromLabel,
                     lineageKind: sc.lineageKind,
                     handedOffTo: sc.handedOffTo,
+                    spawnedBy: sc.spawnedBy,
                     // This branch enumerates fields rather than spreading, so
                     // an unlisted field is silently dropped — the shell then
                     // renders unflagged until a full fetch happens to land.
                     flags: sc.flags ?? [],
                     flagColor: sc.flagColor ?? null,
+                    pinned: sc.pinned === true,
                     messages: [],
                     _isShell: true,
                     _fullMessageCount: typeof sc.messageCount === 'number' ? sc.messageCount : 0,
                     projectId: sc.projectId || ctx.projectId,
                     folderId: sc.groupId || sc.folderId || null,
                     lastAccessedAt: sc.lastActiveAt || 0,
+                    ...createdAtPatch(sc.createdAt, undefined),
                     isActive: true,
                     isGlobal: sc.isGlobal ?? false,
                     // Mirror of the summary branch's contentBehind guard: this
@@ -530,12 +554,14 @@ export function mergeServerChat(
                     : sc.folderId !== undefined ? sc.folderId
                     : (local.folderId ?? null),
                 lastActiveAt: sc.lastActiveAt || local.lastActiveAt,
+                ...createdAtPatch(sc.createdAt, local.createdAt),
                 isGlobal: sc.isGlobal ?? local.isGlobal,
                 branchedFrom: sc.branchedFrom ?? local.branchedFrom,
                 branchedAtMessageIndex: sc.branchedAtMessageIndex ?? local.branchedAtMessageIndex,
                 branchedFromLabel: sc.branchedFromLabel ?? local.branchedFromLabel,
                 lineageKind: sc.lineageKind ?? local.lineageKind,
                 handedOffTo: sc.handedOffTo ?? local.handedOffTo,
+                spawnedBy: sc.spawnedBy ?? local.spawnedBy,
                 // The server is newer, so its flags win — including an
                 // explicit CLEAR. \`??\` and not \`||\`: an empty array (all
                 // flags removed) and a null flagColor (color cleared) are
@@ -545,6 +571,10 @@ export function mergeServerChat(
                 flags: sc.flags ?? local.flags ?? [],
                 flagColor: sc.flagColor !== undefined
                     ? sc.flagColor : (local.flagColor ?? null),
+                // Same rule as flags: a reported false is an unpin to
+                // propagate; only an absent field falls back to local.
+                pinned: sc.pinned !== undefined
+                    ? sc.pinned === true : local.pinned === true,
                 _version: contentBehind ? local._version : serverVersion,
                 _isShell: local._isShell,
                 openBeadCount: sc.openBeadCount ?? local.openBeadCount ?? 0,
@@ -573,7 +603,7 @@ export function mergeServerChat(
     // overrides a deliberate local value.
     const lineageFill: Partial<typeof local> = {};
     for (const k of ['branchedFrom', 'branchedAtMessageIndex', 'branchedFromLabel',
-                     'lineageKind', 'handedOffTo'] as const) {
+                     'lineageKind', 'handedOffTo', 'spawnedBy'] as const) {
         if ((local as any)[k] == null && (sc as any)[k] != null) (lineageFill as any)[k] = (sc as any)[k];
     }
     const needsLineage = Object.keys(lineageFill).length > 0;
@@ -583,8 +613,14 @@ export function mergeServerChat(
     // local value (a fork kept its source's time).  Forward-only.
     const scActive = sc.lastActiveAt || 0;
     const activeAhead = scActive > (local.lastActiveAt || 0);
+    // createdAt is server-stamped and unversioned too.  Earliest wins, so
+    // this only ever fills a missing value or moves it earlier.
+    const createdFill = createdAtPatch(sc.createdAt, local.createdAt);
+    const createdChanged = createdFill.createdAt !== undefined
+        && createdFill.createdAt !== local.createdAt;
     if (needsLineage
         || activeAhead
+        || createdChanged
         || scBead !== (local.openBeadCount ?? 0)
         || scWork !== (local.openWorkItemCount ?? 0)) {
         return {
@@ -593,6 +629,7 @@ export function mergeServerChat(
                 ...local,
                 ...lineageFill,
                 ...(activeAhead ? { lastActiveAt: scActive } : {}),
+                ...(createdChanged ? createdFill : {}),
                 openBeadCount: scBead,
                 openWorkItemCount: scWork,
             },
@@ -631,12 +668,16 @@ export function canReusePrevConversation(mc: any, existing: any): boolean {
         && mc.isGlobal === existing.isGlobal
         && mc.delegateMeta?.status === existing.delegateMeta?.status
         && mc.hasUnreadResponse === existing.hasUnreadResponse
+        && mc.unreadOutcome === existing.unreadOutcome
         // Both drive a rendered row badge (see chatTreeHash.ts, which hashes
         // the same two fields for the sidebar's tree memo). Omitting them
         // here reuses the stale object and discards the flags the merge just
         // adopted — the same starved-render path as the counts below.
         && (mc.flags || []).join(',') === (existing.flags || []).join(',')
         && (mc.flagColor || '') === (existing.flagColor || '')
+        && !!mc.pinned === !!existing.pinned
+        // Selects the row's leading glyph (SpawnGlyph).
+        && (mc.spawnedBy || '') === (existing.spawnedBy || '')
         && (mc.openBeadCount || 0) === (existing.openBeadCount || 0)
         && (mc.openWorkItemCount || 0) === (existing.openWorkItemCount || 0);
 }

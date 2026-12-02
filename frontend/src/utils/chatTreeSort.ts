@@ -6,7 +6,10 @@
  * full tree rebuild and the sort-only fast path.
  *
  * Ordering tiers (highest first):
- *   1. Pinned folders
+ *   1. Pinned items, within their group: folders always precede
+ *      conversations, so a pinned folder leads the folders and a pinned
+ *      conversation leads the conversations.  Folders carry `isPinned`
+ *      on the node; conversations are looked up in `pinnedConvIds`.
  *   2. Actively-processing conversations — currently streaming a response
  *      or running a task card.  An active conversation must never sort
  *      below an idle sibling regardless of timestamps: idle rows can
@@ -29,17 +32,23 @@ export function sortComparator(
   b: any,
   taskPlanBoost: Map<string, number>,
   activeIds?: Set<string>,
+  pinnedConvIds?: ReadonlySet<string>,
 ): number {
-  if (a.isPinned && !b.isPinned) return -1;
-  if (!a.isPinned && b.isPinned) return 1;
-
   // Folders before conversations at every level (design/visual-refresh.md,
   // Chats tab).  Interleaving by activity let a chat touched an hour ago
   // sit above every folder; filing is the behaviour to encourage, and the
   // "N unfiled" divider the sidebar draws needs a contiguous chat block.
-  // The active tier below still orders WITHIN each group.
+  // The pinned and active tiers below order WITHIN each group.
   if (a.folder && !b.folder) return -1;
   if (!a.folder && b.folder) return 1;
+
+  const isPinned = (item: any): boolean =>
+    !!item.isPinned
+    || !!(pinnedConvIds && !item.folder && item.conversation?.id && pinnedConvIds.has(item.conversation.id));
+  const aPinned = isPinned(a);
+  const bPinned = isPinned(b);
+  if (aPinned && !bPinned) return -1;
+  if (!aPinned && bPinned) return 1;
 
   // Active-processing tier: a conversation currently streaming or running
   // a task always outranks anything that isn't (except pinned folders).
