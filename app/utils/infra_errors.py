@@ -80,10 +80,26 @@ NETWORK_FAILURE_INDICATORS = (
 )
 
 
+# The identity provider answered, and refused.  ada wraps this in the same
+# "failed to initialize iibs client: Request to IDP URL ..." text it uses
+# for a dropped network, but an HTTP status proves the request got there:
+# "... did not redirect. Status code: 401.You may need to authenticate by
+# running mwinit."  Observed 2026-11-23 09:34: an expired Midway session
+# was shown as "Network connectivity issue" and paused memory as
+# ``connection_error``, because the two wrapper phrases are in
+# NETWORK_FAILURE_INDICATORS.  Keyed on the status code only: whether ada
+# appends "You may need to authenticate" to network failures as well is
+# not known.
+_IDP_REJECTED = re.compile(r"did not redirect\. status code: 40[13]\b", re.I)
+
+
 def is_network_failure_text(text: Optional[str]) -> bool:
     """True when ``text`` describes a dropped/unreachable network, whatever
-    else (credential words included) it also says."""
+    else (credential words included) it also says.  False when it shows the
+    identity provider answering with 401/403: that is a rejected session."""
     lowered = (text or "").lower()
+    if _IDP_REJECTED.search(lowered):
+        return False
     return any(ind in lowered for ind in NETWORK_FAILURE_INDICATORS)
 
 

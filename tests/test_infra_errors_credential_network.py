@@ -74,6 +74,50 @@ def test_expired_credential_still_auth():
     assert infra_kind(CredentialRetrievalError(EXPIRED)) == "authentication_error"
 
 
+# From the backend log, 2026-11-23 09:34 (nonce shortened, host names
+# replaced with the placeholders IIBS_NETWORK uses).  Same
+# ada wrapper as IIBS_NETWORK, but the IdP answered 401.
+IIBS_REJECTED = (
+    "Error when retrieving credentials from custom-process: 2026/11/23 09:34:15 "
+    "Failed to force refresh the credentials: failed to initialize iibs client: "
+    "Request to IDP URL https://sso-idp.example.com/SSO/redirect?redirect_uri="
+    "https%3A%2F%2Fbroker.example.com%2F&scope=openid&nonce=0b4c did not "
+    "redirect. Status code: 401.You may need to authenticate by running mwinit."
+)
+
+
+def test_idp_401_is_auth_not_network():
+    """An expired Midway session was shown as "Network connectivity issue"."""
+    prov = _EnterpriseLikeProvider()
+    exc = CredentialRetrievalError(IIBS_REJECTED)
+    assert is_network_failure_text(IIBS_REJECTED) is False
+    assert is_auth_failure(exc, prov) is True
+    assert infra_kind(exc) == "authentication_error"
+    assert ServiceInfraError(exc).infra_kind == "authentication_error"
+    # Control: the same wrapper without a status is still a network failure.
+    assert is_network_failure_text(IIBS_NETWORK) is True
+    assert is_auth_failure(CredentialRetrievalError(IIBS_NETWORK), prov) is False
+
+
+def test_idp_401_through_the_other_classifiers():
+    """The base provider, and the HTTP error handler's own list."""
+    from app.plugins.interfaces import AuthProvider
+    class P(AuthProvider):
+        pass
+    for name in getattr(AuthProvider, "__abstractmethods__", ()):
+        setattr(P, name, lambda self, *a, **k: None)
+    P.__abstractmethods__ = frozenset()
+    assert P().is_auth_error(IIBS_REJECTED) is True
+    assert P().is_auth_error(IIBS_NETWORK) is False
+
+    import inspect
+    from app.utils import error_handlers
+    src = inspect.getsource(error_handlers)
+    branch = src[src.index("'failed to initialize iibs client',"):]
+    branch = branch[:branch.index("status_code = 503")]
+    assert "did not redirect. status code: 401" in branch
+
+
 def test_known_credential_exception_is_auth_without_provider():
     from app.utils.custom_exceptions import KnownCredentialException
     exc = KnownCredentialException("Profile 'x' not found") \

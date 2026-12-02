@@ -113,7 +113,8 @@ async def handle_streaming_error(request: Request, exc: Exception) -> AsyncItera
             # ada/iibs client-init failure from a corp-network hiccup -- see
             # app/plugins/interfaces.py::AuthProvider.is_auth_error.
             'unsupported protocol scheme', 'failed to initialize iibs client',
-        ))):
+        )) and 'did not redirect. status code: 401' not in error_message.lower()
+          and 'did not redirect. status code: 403' not in error_message.lower()):
         # A network/DNS outage while a credential_process tried to reach its
         # endpoint (e.g. an SSO credential broker) -- transient, NOT expired
         # credentials. Do not send users to re-run mwinit.
