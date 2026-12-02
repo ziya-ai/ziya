@@ -396,6 +396,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
     const periodicSyncInFlightRef = useRef<boolean>(false);
     // Track which project has been server-synced to avoid duplicate syncs
     const serverSyncedForProject = useRef<string | null>(null);
+    // The project the project-switch effect last ran for.  Unlike
+    // serverSyncedForProject it changes on every switch, including one whose
+    // server sync was skipped (streaming, hidden tab, unreachable server), so
+    // returning to the last-synced project is still seen as a switch.
+    const listLoadedForProject = useRef<string | null>(null);
     // Conversations confirmed present on the server (used to distinguish imports from server-deletions)
     const knownServerConversationIds = useRef<Set<string>>(new Set());
     // Tab-scoped record of IDs we've already issued a server-side
@@ -2997,16 +3002,18 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // Detect whether this is an actual project switch (vs a periodic poll
         // or a dependency re-fire).  We need this flag below to decide whether
         // to relocate the active conversation.
-        const isActualProjectSwitch = serverSyncedForProject.current !== null
-            && serverSyncedForProject.current !== projectId;
+        const switchState = detectProjectSwitch(
+            listLoadedForProject.current, serverSyncedForProject.current, projectId);
+        listLoadedForProject.current = projectId;
+        const isActualProjectSwitch = switchState.isActualProjectSwitch;
 
         // Only show the switching spinner when the PROJECT actually changes,
         // not when isServerReachable or other deps change.
-        if (serverSyncedForProject.current !== projectId) {
+        if (switchState.needsListReset) {
             // Save the outgoing project's active conversation so we can
             // restore it if the user switches back later.
-            if (isActualProjectSwitch && currentConversationRef.current) {
-                saveProjectConversationId(serverSyncedForProject.current!, currentConversationRef.current);
+            if (switchState.outgoingProjectId && currentConversationRef.current) {
+                saveProjectConversationId(switchState.outgoingProjectId, currentConversationRef.current);
             }
 
             if (isActualProjectSwitch) {
@@ -3038,7 +3045,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // give for explicit project switches.
         // The server sync still runs in the background and will merge any
         // newer data from the server once it finishes.
-        const isInitialLoad = serverSyncedForProject.current === null;
+        const isInitialLoad = switchState.isInitialLoad;
         if (isActualProjectSwitch || isInitialLoad) {
             const preloadForSwitch = async () => {
                 try {
@@ -3297,6 +3304,13 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         allConversations = [];
                     }
                     console.log(`⏱️ SYNC[${projectId.substring(0, 8)}]: getConversationShells(${allConversations.length}) took ${(performance.now() - tShells).toFixed(0)}ms`);
+
+                    // A sync that was still waiting on the two reads above
+                    // when the user left this project stops here.  Recording
+                    // it below would overwrite the record the current
+                    // project's sync made, and every later poll would then be
+                    // treated as a project switch until it corrected it.
+                    if (isStale()) return;
 
                     // 2a. Migrate untagged conversations (only on first sync)
                     if (serverSyncedForProject.current !== projectId) {
