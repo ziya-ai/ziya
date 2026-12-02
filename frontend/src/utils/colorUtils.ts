@@ -503,6 +503,13 @@ export function findElementBackground(element: Element, defaultBg: string = '#ff
                 if (bgShape.tagName === 'rect' && !bgShape.getAttribute('width')) continue;
                 const fillAttr = bgShape.getAttribute('fill');
                 if (fillAttr === 'none') continue;
+                if (labelCentre) {
+                    let sr: DOMRect | null = null;
+                    try { sr = bgShape.getBoundingClientRect(); } catch { sr = null; }
+                    if (!sr || !(sr.width > 0 && sr.height > 0)
+                        || labelCentre.x < sr.left || labelCentre.x > sr.left + sr.width
+                        || labelCentre.y < sr.top || labelCentre.y > sr.top + sr.height) continue;
+                }
                 let fill: string | null = null;
                 try {
                     const computed = window.getComputedStyle(bgShape).fill;
