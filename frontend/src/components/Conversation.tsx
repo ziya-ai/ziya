@@ -52,6 +52,9 @@ import { getSharedScrollVelocityTracker } from '../utils/scrollVelocity';
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { RawMarkdownView } from "./RawMarkdownView";
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { isLiveServerCheckpoint } from '../utils/chatTurnReattach';
+import { continuesHeldTurn, heldTurnSeam } from '../utils/holdBoundary';
+import { hasRenderableBody, contentWithDocuments } from '../utils/messageBody';
 const TaskCardInlineTile = lazyWithRetry(() => import('./TaskCard/TaskCardInlineTile'));
 // --- Deferred markdown rendering ---------------------------------------------
 // Rendering MarkdownRenderer for a single large message (heavy diffs, syntax
@@ -1082,6 +1085,9 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                     // A 'drafted' handoff notice is redundant once the
                     // 'handed_off' notice exists: both link to the same place.
                     if (isSupersededHandoffNotice(msg, currentMessages)) return null;
+                    // The server's partial save of a turn streaming here: the
+                    // live stream below shows the same text.
+                    if (isLiveServerCheckpoint(msg, streamingConversations.has(currentConversationId))) return null;
                     // Convert display index to actual index for bottom-up mode
                     const windowOffset = currentMessages.length - windowedMessages.length;
                     const rawIndex = windowOffset + (isTopToBottom ? index : windowedMessages.length - 1 - index);
@@ -1125,6 +1131,7 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                     return <React.Fragment key={`msg-frag-${msg.id || actualIndex}`}><div
                         // Use message ID as key instead of index
                         data-message-index={actualIndex}
+                        style={continuesHeldTurn(currentMessages, actualIndex) ? heldTurnSeam(isTopToBottom) : undefined}
                         className={`message ${msg.role || ''}${msg.muted ? ' muted' : ''}${mutedCollapsed ? ' muted-collapsed' : ''}${needsResponse
                             ? ' needs-response' : ''
                             }`}

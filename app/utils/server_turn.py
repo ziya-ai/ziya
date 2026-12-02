@@ -387,10 +387,27 @@ def body_from_record(raw: Dict[str, Any], project_root: Optional[str],
             "modelOverrides": {},
             "preferredToolIds": [],
             "modelSelection": {"model": model_pin} if model_pin else {},
-            "hold_for_diff_apply": False,
+            # Resolved from the records, as the model pin is: no browser
+            # is sending this turn (design/research-modes.md).
+            "researchMode": research_mode or {},
+            "hold_for_diff_apply": viewer_gated_hold(),
             "server_started": True,
         },
     }
+
+
+def viewer_gated_hold() -> bool:
+    """Whether a server-started turn may ask for the diff-apply hold.
+
+    Only when the executor ends that hold for a turn nobody is attached to
+    (``StreamingToolExecutor.DIFF_HOLD_NEEDS_VIEWER``).  Without that, a
+    hold in an unwatched turn would never end.
+    """
+    try:
+        from app.streaming_tool_executor import StreamingToolExecutor
+        return bool(getattr(StreamingToolExecutor, "DIFF_HOLD_NEEDS_VIEWER", False))
+    except Exception:  # noqa: BLE001 -- unknown executor: keep the hold off
+        return False
 
 
 def model_pin_for(raw: Dict[str, Any], project: Any, project_id: str) -> Optional[str]:
@@ -435,6 +452,17 @@ def _resolve_model(pin: Optional[str]) -> Tuple[Optional[str], Dict[str, str]]:
 
 # ── writing the assistant message ─────────────────────────────────────────
 
+def _hold_segment(frame: Any) -> Optional[str]:
+    """The segment id of a ``diff_wait`` frame that says a hold is waiting."""
+    if not isinstance(frame, str) or '"diff_wait"' not in frame:
+        return None
+    ev = _parse(frame)
+    if not ev or ev.get("type") != "diff_wait" or ev.get("state") != "waiting":
+        return None
+    segment = ev.get("segment_id")
+    return segment if isinstance(segment, str) and segment else None
+
+
 class ServerTurnWriter:
     """Tees a turn's frames into the conversation record."""
 
@@ -455,10 +483,12 @@ class ServerTurnWriter:
         self._last_checkpoint = 0.0
         self._force_pending = False
         self._closing = False
+        self._held_segments: set = set()
 
     # -- disk (sync; runs in a worker thread) ------------------------------
 
-    def _persist(self, seq: int, content: str, status: str, error: Optional[str]) -> None:
+    def _persist(self, seq: int, content: str, status: str, error: Optional[str],
+                 held: bool = False) -> None:
         from app.storage.chats import ChatStorage
         from app.utils.chat_message_ops import SERVER_AUTHORED_FIELD, chat_record_lock
         from app.utils.paths import get_project_dir
@@ -491,16 +521,26 @@ class ServerTurnWriter:
                             "id": self.message_id, "role": "assistant", "content": content,
                             "timestamp": now, SERVER_AUTHORED_FIELD: True, "turnStatus": status,
                             "serverTurn": {"turnId": self.turn_id, **self.trigger},
+                            **({"heldForApply": True} if held else {}),
                         })
                     else:
                         msgs[at] = {**msgs[at], "content": content, "turnStatus": status}
                         msgs[at].setdefault("serverTurn", {})["turnId"] = self.turn_id
+                        if held:
+                            msgs[at]["heldForApply"] = True
                     if final and error:
                         msgs[at if at is not None else -1]["turnError"] = error
+                        # A refusal that produced nothing else is shown as the
+                        # refusal card (frontend RefusalCard), from its record.
+                        if only_error and self.asm.refusal:
+                            msgs[at if at is not None else -1]["refusal"] = self.asm.refusal
                     raw["lastActiveAt"] = now
                     raw["_version"] = max(now, int(raw.get("_version") or 0) + 1)
                     if final:
                         raw["hasUnreadResponse"] = True
+                        # How the turn ended decides the sidebar mark: a
+                        # check only for a turn that completed.
+                        raw["unreadOutcome"] = unread_outcome(status)
                     storage._write_json(path, raw)
                 self._written = True
         except Exception as exc:  # noqa: BLE001 -- persistence must never break the turn

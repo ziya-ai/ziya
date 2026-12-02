@@ -5690,7 +5690,8 @@ Please retry the tool call with valid JSON. Ensure:
                                 _dw_chip = _apply_ledger.chip_view(_dw_state)
                                 if _dw_chip != _dw_last:
                                     _dw_last = _dw_chip
-                                    yield {'type': 'diff_wait', 'state': 'waiting', **_dw_chip}
+                                    yield {'type': 'diff_wait', 'state': 'waiting',
+                                           'segment_id': _dw_segment, **_dw_chip}
                                 if _dw_state['failed']:
                                     _dw_outcome = 'failed'
                                     break
@@ -5710,7 +5711,8 @@ Please retry the tool call with valid JSON. Ensure:
                                 await asyncio.sleep(0.5)
                             logger.info("⧗ DIFF_WAIT: ended (%s)", _dw_outcome or 'cancelled')
                             yield {'type': 'diff_wait', 'state': 'done',
-                                   'outcome': _dw_outcome or 'cancelled', **_dw_chip}
+                                   'outcome': _dw_outcome or 'cancelled',
+                                   'segment_id': _dw_segment, **_dw_chip}
                             if _dw_outcome:
                                 # Handed to the model below (or with the feedback that
                                 # ended the wait); the next turn must not repeat them.

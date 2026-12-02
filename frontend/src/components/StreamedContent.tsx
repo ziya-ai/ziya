@@ -8,6 +8,8 @@ import { Space, Alert, Typography, Button } from 'antd';
 import { v4 as uuidv4 } from 'uuid';
 import StopStreamButton from './StopStreamButton';
 import { useDiffWait, clearDiffWait } from '../utils/diffWaitStore';
+import type { DiffWait } from '../utils/diffWaitStore';
+import { heldTurnSeam, streamContinuesHeldTurn } from '../utils/holdBoundary';
 import { RawMarkdownView } from './RawMarkdownView';
 import { RobotOutlined, LoadingOutlined } from '@ant-design/icons';
 import { useQuestionContext } from '../context/QuestionContext';
@@ -1023,7 +1025,8 @@ export const StreamedContent: React.FC<{}> = () => {
         }}>
 
             {hasStreamedContent && (
-                <div className="message assistant">
+                <div className="message assistant"
+                    style={streamContinuesHeldTurn(currentMessages) ? heldTurnSeam(isTopToBottom) : undefined}>
                     {connectionLost && (
                         <ConnectionLostAlert />
                     )}

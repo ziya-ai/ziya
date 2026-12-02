@@ -152,6 +152,95 @@ An apply whose key matches no fence in the conversation (no text recorded)
 counts by path, as before.  That keeps a hold from waiting forever on a
 normalisation mismatch.
 
+## A held turn must read as an ended one
+
+The hold keeps the stream open; nothing else should be able to tell.  The
+response of a held turn is finished, but it is in `streamedContentMap` and
+becomes a stored message only when the stream ends.  Code that copies or
+sends a conversation's messages therefore has to add it
+(`heldResponseMessage` in `frontend/src/utils/heldResponse.ts`):
+
+- Fork (`forkConversation`), since 2026-11-22.  Before, the fork ended on
+  the question and showed "This question got no response".
+- The handoff drafting turn (`useHandoffDraftRequest`), with its own copy
+  of the same check.
+
+Not covered, all for the same reason (the record has no answer until the
+turn ends, and the hold state exists only in the tab that owns the stream):
+a fork or draft from a tab mirroring the turn; `chat_fork` / `chat_spawn`
+of a conversation held in a browser; export and the info modal; other
+browsers.  Storing the response on the record when the hold starts, and
+replacing it on resume as a server-started turn's checkpoint is replaced,
+would cover all of them; not built.
+
+On the source, the "Forked here" notice is appended at once and so sits
+before the held response, which the fork does contain.
+
+## The hold is a message boundary
+
+Added 2026-11-22 for browser-started turns; supersedes the per-caller
+patch above for them.
+
+When a hold starts, the response so far is saved as an ordinary assistant
+message and the live buffer is emptied.  What the model says after the hold
+is a second message.  The record then reads as it would had the connection
+closed, so fork, export, the info modal, other tabs and `chat_fork` need no
+knowledge of holds.
+
+- The executor mints one `segment_id` per hold and sends it on every
+  `diff_wait` event of that hold (waiting and done).
+- `chatApi.ts`, on the first `waiting` event of a segment, calls
+  `holdBoundaryMessage` (`frontend/src/utils/holdBoundary.ts`), adds the
+  message under `id = segment_id` with `heldForApply: true`, and clears the
+  buffer in the same tick.  A reattach replays the stream and commits again
+  under the same id; the id check in `isDuplicateMessage` drops it.
+- A reply typed during the wait is stored after the saved response and
+  before the continuation, the order the model saw.  It is still delivered
+  as feedback into the open turn; nothing on screen says so beyond the
+  existing pending mark.
+- Display: an assistant message (or the live stream) that follows a
+  `heldForApply` message, with only system notices between, gets a dashed
+  line on the side facing it (`continuesHeldTurn`,
+  `streamContinuesHeldTurn`, `heldTurnSeam`).
+- The model's replay is unchanged: consecutive assistant messages are
+  merged before the provider call.
+
+### Server-started turns (2026-11-22)
+
+A spawned child, or a turn a post or a join started, is saved by
+`ServerTurnWriter`, not by a browser.  It was first left out of the
+boundary, and that was the reported failure: a child that held for its
+diffs showed only the chip when opened, and the response appeared on "Stop
+waiting".  The record held a `streaming` checkpoint (hidden while the turn
+runs, and up to five seconds behind), and the response was drawn only by
+the streaming renderer from the attached tab's live buffer.
+
+Both sides now split at the same `diff_wait` frame and agree on two ids:
+
+| | Saved under | By |
+|---|---|---|
+| The response before the hold | the turn's message id (`X-Ziya-Server-Message-Id`) | writer: at once, `turnStatus: complete`, `heldForApply`; browser: the same id |
+| What follows the hold | the hold's `segment_id` | writer rotates `message_id`; browser: `serverMessageIdAfterHold` |
+
+- `ServerTurnWriter._hold_boundary` (app/utils/server_turn.py) waits for a
+  checkpoint in flight, writes the finished message, then starts the next
+  one.  A hold before anything was said is not a boundary, on either side.
+- `holdBoundaryMessage` returns the message under the server's id for such
+  a turn; `chatApi.ts` then moves `serverMessageId` to the segment id, so
+  the end-of-stream message is stamped with it.
+- When the local record already holds the server's `streaming` checkpoint
+  under that id, `addMessageToConversation` replaces it and keeps
+  `heldForApply`.
+- A second hold in the turn splits again, under the second segment id.
+- Stopping during the hold leaves one finished message; no empty second
+  message is written.
+
+Not covered: a tab that attaches with a truncated replay
+(`relay_replay_truncated`) may not see the `waiting` frame.  It then saves
+its tail under the first id, which the id check drops; the continuation
+reaches it through sync.  A tab mirroring another tab's stream still shows
+the held response from the relayed live text.
+
 ## Known gaps
 
 - A partial or failed apply still ends the wait for every diff of the turn:

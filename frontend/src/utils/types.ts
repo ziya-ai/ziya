@@ -131,6 +131,9 @@ export type Message = {
     // messages, which render from `content` as before.
     parts?: MessagePart[];
     turnStatus?: TurnStatus;
+    // Saved when its turn started waiting for diffs to be applied; an
+    // assistant message that follows continues the same turn (holdBoundary.ts).
+    heldForApply?: boolean;
 };
 
 export interface Conversation {

@@ -7,6 +7,7 @@ import { renderToolPart, toolPartFromEvent } from '../utils/renderToolPart';
 import { handleToolStart, handleToolDisplay, ToolEventContext } from '../utils/mcpToolHandlers';
 import { Project } from '../types/project';
 import { applyDiffWaitEvent } from '../utils/diffWaitStore';
+import { holdBoundaryMessage, serverMessageIdAfterHold } from '../utils/holdBoundary';
 import { projectSync } from '../utils/projectSync';
 import { createStreamRelay } from '../utils/streamRelay';
 import { escapeHtml } from '../utils/htmlSanitize';
@@ -934,6 +935,8 @@ export const sendPayload = async (
     let toolInputsMap = new Map<string, any>(); // Store tool inputs by tool ID
     // Parallel batches whose container is open in this stream (utils/toolGroupDisplay.ts).
     const openedToolGroups = new Set<string>();
+    // Diff-apply holds whose response has been saved as a message (utils/holdBoundary.ts).
+    const committedHoldSegments = new Set<string>();
     // ── Batched streaming map update ──────────────────────────────────
     // Instead of calling setStreamedContentMap(prev => new Map(prev).set(…))
     // on every SSE chunk (which creates a new Map + triggers re-render each
@@ -1879,10 +1882,39 @@ export const sendPayload = async (
                     return;
                 }
 
+                // A refused turn held for the recovery card
+                // (design/context-overflow-recovery.md); never content.
+                if (unwrappedData.type === 'context_recovery') {
+                    applyRecoveryHoldEvent(conversationId, unwrappedData);
+                    return;
+                }
+
                 // Turn held until its diffs are applied (design/await-diff-apply.md).
                 // Out-of-band state for the awaiting-apply chip; never content.
                 if (unwrappedData.type === 'diff_wait') {
                     applyDiffWaitEvent(conversationId, unwrappedData);
+                    // The start of a hold is a message boundary: the response
+                    // so far becomes a stored message and the live buffer is
+                    // emptied, so the record reads as an ended turn while the
+                    // connection stays open.
+                    const boundary = holdBoundaryMessage(
+                        unwrappedData, currentContent, committedHoldSegments, serverMessageId);
+                    serverMessageId = serverMessageIdAfterHold(unwrappedData, boundary, serverMessageId);
+                    if (boundary) {
+                        // A finished message, as the server saves it
+                        // (ServerTurnWriter._hold_boundary).
+                        addMessageToConversation({ ...boundary, turnStatus: 'complete' }, conversationId, !isStreamingToCurrentConversation);
+                        currentContent = '';
+                        if (_streamFallbackId !== null) {
+                            clearTimeout(_streamFallbackId);
+                            _streamFallbackId = null;
+                        }
+                        setStreamedContentMap(prev => {
+                            const next = new Map(prev);
+                            next.set(conversationId, '');
+                            return next;
+                        });
+                    }
                     return;
                 }
 
