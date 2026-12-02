@@ -300,9 +300,27 @@ def _non_overlapping(blocks: List[ToolBlock]) -> List[ToolBlock]:
     return out
 
 
+# The frontend persists a file_write as the unified diff of what it changed
+# (renderToolPart.ts, renderAs='diff').  Replayed, that body is a
+# ``diff --git`` block inside an assistant message: the same shape as a
+# ```diff fence the model emits for a non-writable path.  The model then
+# counts its direct writes as diffs it produced, and a correction pass asked
+# for a missing fence answers that "both diffs were emitted"
+# (2026-11-30, twice in one conversation).  The note names what it is.
+_DIRECT_WRITE_TOOLS = frozenset({"file_write", "write_file"})
+DIRECT_WRITE_NOTE = (
+    "[Ziya: direct write by the file_write tool. The diff below is the "
+    "tool's record of what it changed on disk; it is not a ```diff fence "
+    "this response emitted, and there is nothing for the user to apply.]"
+)
+
+
 def render_envelope(block: ToolBlock, elision_note: Optional[str] = None) -> str:
     """Render one block.  With ``elision_note`` the body is replaced by it."""
     body = elision_note if elision_note is not None else _defang(block.body)
+    if (elision_note is None and _norm_tool(block.tool) in _DIRECT_WRITE_TOOLS
+            and body.lstrip().startswith("diff --git")):
+        body = DIRECT_WRITE_NOTE + "\n" + body
     return "\n".join([
         _OPEN_FMT.format(
             trust=classify_trust(block.tool),

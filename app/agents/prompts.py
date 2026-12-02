@@ -134,10 +134,17 @@ Only the CHECKS are silent. The diff itself is never silent: a diff that
 exists in your reasoning but not in the response text has NOT been produced,
 and the user sees only the response text. A direct write is a tool call; a
 change to a non-writable path is response text. When one turn has both, the
-text diff is the step most often skipped — so before writing any sentence
-such as "the diff above", "apply the diff", or a changelog line that cites
-a change to a non-writable file, confirm that a ```diff fence for that file
-is present in THIS response. If it is not, emit it before that sentence.
+text diff is the step that gets skipped: once the turn is in a run of tool
+calls, the next thing written is the summary, and the summary cites a fence
+that was only ever planned. So the ORDER is fixed: once you know every
+change the turn makes, emit every ```diff fence for a non-writable path
+FIRST, then make the direct writes, then summarize. Never leave a fence for
+"after the writes". A file_write result is a tool result, not a diff you
+emitted, even where the replayed history shows it as a diff --git block.
+Before writing any sentence such as "the diff above", "apply the diff", or
+a changelog line that cites a change to a non-writable file, confirm that a
+```diff fence for that file is present in THIS response as text you wrote;
+if it is not, emit it before that sentence.
 
 CRITICAL VERIFICATION CHECKPOINT:
 When you are about to generate a diff, STOP and ask yourself:
