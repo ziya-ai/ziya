@@ -151,7 +151,7 @@ const SpinningSync = styled(SyncIcon)(({ theme }) => ({
 // rotation than SpinningSync to read as "machinery" rather than
 // "thinking".
 const SpinningGear = styled(SettingsIcon)(({ theme }) => ({
-  animation: 'gear-spin 4s linear infinite',
+  animation: `gear-spin ${GEAR_SPIN_SECONDS}s linear infinite`,
   '@keyframes gear-spin': {
     '0%': { transform: 'rotate(0deg)' },
     '100%': { transform: 'rotate(360deg)' },
@@ -665,7 +665,7 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                 ) : isRunningTask ? (
                   <Tooltip title="Task starting…">
                     <Box sx={{ display: 'flex', alignItems: 'center', ml: 0.75, color: isDarkMode ? '#a78bfa' : '#7c3aed' }}>
-                      <SpinningGear sx={{ fontSize: '12px' }} />
+                      <SpinningGear sx={{ fontSize: gearFontSize(true) }} />
                       {!compact && <Typography variant="caption" sx={{ fontSize: '11px', ml: 0.25 }}>Task starting…</Typography>}
                     </Box>
                   </Tooltip>
