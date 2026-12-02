@@ -1601,6 +1601,16 @@ const MUIChatHistory = () => {
   useEffect(() => {
     try { localStorage.setItem(RECENCY_STORAGE_KEY, recencyWindow); } catch { /* storage unavailable */ }
   }, [recencyWindow]);
+  // Custom range: replaces the preset while set.  Kept for the tab's
+  // session only, so the saved preset above is left as it was and is what
+  // the next session opens with.
+  const [recencyCustom, setRecencyCustom] = useState<CustomRecency | null>(() => loadCustomRecency());
+  const [recencyCustomAnchor, setRecencyCustomAnchor] = useState<null | HTMLElement>(null);
+  useEffect(() => { saveCustomRecency(recencyCustom); }, [recencyCustom]);
+  const recencyActive = recencyCustom !== null || recencyWindow !== 'all';
+  const recencyLabel = recencyCustom
+    ? customRecencyLabel(recencyCustom, Date.now())
+    : RECENCY_WINDOW_LABELS[recencyWindow];
 
   const [isSearching, setIsSearching] = useState(false);
   const [searchAllProjects, setSearchAllProjects] = useState(false);
@@ -3429,8 +3439,12 @@ const MUIChatHistory = () => {
     // omitting it let a sync that corrected it leave the cached node holding
     // the stale conversation object (a fork vanished from the 24h/7d view
     // until an unrelated structural rebuild).
-    safeConversations.forEach(c => { oh.add(String(c.lastAccessedAt || 0)); oh.add(String((c as any).lastActiveAt || 0)); });
+    // createdAt likewise: the custom range's "first activity" and
+    // "lifetime" read it, and the sync merge fills it in after the row is
+    // first cached.
+    safeConversations.forEach(c => { oh.add(String(c.lastAccessedAt || 0)); oh.add(String((c as any).lastActiveAt || 0)); oh.add(String((c as any).createdAt || 0)); });
     pinnedFolders.forEach(id => oh.add(id));
+    pinnedConversations.forEach(id => oh.add('pinconv:' + id));
     // Active-processing membership (streaming / running task cards) is an
     // ordering input: active conversations sort above idle ones, so a
     // stream/task starting or stopping must invalidate the cached order
@@ -4574,15 +4588,15 @@ const MUIChatHistory = () => {
               sort and the filter does not apply to results. */}
           {!searchQuery && (
             <>
-              <Tooltip title={recencyWindow === 'all' ? 'Show recently active only' : RECENCY_WINDOW_LABELS[recencyWindow]}>
+              <Tooltip title={recencyActive ? recencyLabel : 'Show recently active only'}>
                 <IconButton
                   size="small"
                   data-testid="recency-filter-button"
-                  aria-pressed={recencyWindow !== 'all'}
+                  aria-pressed={recencyActive}
                   onClick={(e) => setRecencyMenuAnchor(e.currentTarget)}
                   sx={{
-                    color: recencyWindow !== 'all' ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
-                    border: `1px solid ${recencyWindow !== 'all' ? '#1890ff' : (isDarkMode ? '#555' : '#ccc')}`,
+                    color: recencyActive ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
+                    border: `1px solid ${recencyActive ? '#1890ff' : (isDarkMode ? '#555' : '#ccc')}`,
                     width: 32,
                     height: 32,
                     flexShrink: 0
@@ -4599,13 +4613,33 @@ const MUIChatHistory = () => {
                 {RECENCY_WINDOWS.map((w) => (
                   <MenuItem
                     key={w}
-                    selected={recencyWindow === w}
-                    onClick={() => { setRecencyWindow(w); setRecencyMenuAnchor(null); }}
+                    selected={!recencyCustom && recencyWindow === w}
+                    onClick={() => { setRecencyWindow(w); setRecencyCustom(null); setRecencyMenuAnchor(null); }}
                   >
                     {RECENCY_WINDOW_LABELS[w]}
                   </MenuItem>
                 ))}
+                <MenuItem
+                  data-testid="recency-custom-item"
+                  selected={recencyCustom !== null}
+                  onClick={() => { setRecencyCustomAnchor(recencyMenuAnchor); setRecencyMenuAnchor(null); }}
+                  sx={{
+                    borderTop: isDarkMode ? '1px solid #434343' : '1px solid #e8e8e8',
+                    display: 'flex', justifyContent: 'space-between', gap: 2,
+                  }}
+                >
+                  <span>Custom…</span>
+                  {recencyCustom && (
+                    <Box component="span" sx={{ fontSize: 11, opacity: 0.6 }}>{recencyLabel}</Box>
+                  )}
+                </MenuItem>
               </Menu>
+              <RecencyCustomPopover
+                anchorEl={recencyCustomAnchor}
+                initial={recencyCustom}
+                onApply={(c) => { setRecencyCustom(c); setRecencyCustomAnchor(null); }}
+                onClose={() => setRecencyCustomAnchor(null)}
+              />
             </>
           )}
           <Tooltip title="New folder">
@@ -4642,7 +4676,7 @@ const MUIChatHistory = () => {
 
         {/* Recency caption: hidden rows are never a mystery, and "show all"
             is one click away. */}
-        {recencyWindow !== 'all' && !searchQuery && (
+        {recencyActive && !searchQuery && (
           <Box
             data-testid="recency-filter-caption"
             sx={{
@@ -4652,10 +4686,10 @@ const MUIChatHistory = () => {
             }}
           >
             <span>
-              {RECENCY_WINDOW_LABELS[recencyWindow]}
+              {recencyLabel}
               {recencyFiltered.hiddenConversations > 0 ? ` · ${recencyFiltered.hiddenConversations} hidden` : ''}
             </span>
-            <Box component="span" onClick={() => setRecencyWindow('all')} sx={{ cursor: 'pointer', color: '#1890ff' }}>
+            <Box component="span" onClick={() => { setRecencyWindow('all'); setRecencyCustom(null); }} sx={{ cursor: 'pointer', color: '#1890ff' }}>
               show all
             </Box>
           </Box>
