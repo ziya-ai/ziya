@@ -272,6 +272,11 @@ def validate_tool_args_against_schema(tool_name: str, args: dict, schema: dict) 
     return "\n".join(error_lines)
 
 class StreamingToolExecutor:
+    # The diff-apply hold ends for a server-started turn nobody is attached
+    # to (chat_turn_relay.has_viewer): with no browser there is nobody to
+    # click Apply.  app/utils/server_turn.py asks for the hold only when
+    # this is set.
+    DIFF_HOLD_NEEDS_VIEWER = True
     def __init__(self, profile_name: Optional[str] = None, region: str = 'us-west-2', model_id: Optional[str] = None,
                  model_override: Optional[str] = None, endpoint_override: Optional[str] = None):
         """
@@ -5691,12 +5696,22 @@ Please retry the tool call with valid JSON. Ensure:
                                 and _apply_ledger.wait_state(
                                     conversation_id, _dw_expected, _dw_since, _dw_foreign)["complete"]):
                             _dw_expected = []
+                        # A server-started turn with no browser attached does
+                        # not wait: the diffs stay for whoever opens it.
+                        if _dw_expected:
+                            from app.agents import chat_turn_relay as _dw_relay
+                            if not _dw_relay.has_viewer(conversation_id):
+                                _dw_expected = []
                         if _dw_expected:
                             _dw_outcome = None
                             _dw_last = None
                             _dw_chip = {}
                             _dw_state = {}
                             _dw_beat = time.time()
+                            # One id per hold.  The browser saves the response
+                            # so far as a message under it when the hold starts.
+                            import uuid as _dw_uuid
+                            _dw_segment = str(_dw_uuid.uuid4())
                             logger.info(
                                 "⧗ DIFF_WAIT: holding turn for %d file(s): %s",
                                 len(_dw_expected), [e['path'] for e in _dw_expected])
@@ -5718,6 +5733,8 @@ Please retry the tool call with valid JSON. Ensure:
                                     _dw_outcome = 'feedback'
                                     break
                                 if cancel_event is not None and cancel_event.is_set():
+                                    break
+                                if not _dw_relay.has_viewer(conversation_id):
                                     break
                                 # Keeps the SSE connection observably alive so a
                                 # closed browser tab tears the generator down.
