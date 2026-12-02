@@ -785,6 +785,27 @@ class StreamingToolExecutor:
         "i need to read", "i need to check",
     )
 
+    def _refusal_chunk(self, *, category, explanation, iteration, started_at,
+                       first_content_at, thinking_seen, text_chars, tool_calls,
+                       usage, system_content, conversation, tool_count,
+                       retries=0) -> dict:
+        """The error chunk for a provider refusal, carrying the record of
+        where it landed and what was sent (app/utils/refusal_details.py)."""
+        from app.utils.refusal_details import refusal_chunk
+        _now = time.time()
+        _provider = getattr(self, 'provider', None)
+        return refusal_chunk(
+            category=category, explanation=explanation, iteration=iteration,
+            thinking_seen=thinking_seen, text_chars=text_chars, tool_calls=tool_calls,
+            usage=usage, elapsed_s=_now - started_at,
+            streamed_s=(_now - first_content_at) if first_content_at else None,
+            model=getattr(self, 'model_id', None),
+            provider=getattr(_provider, 'provider_name', None),
+            request_id=getattr(_provider, 'last_request_id', None),
+            system_content=system_content, conversation=conversation,
+            tool_count=tool_count, retries=retries,
+        )
+
     def _decide_no_tool_outcome(
         self, *, assistant_text: str, supports_prefill: bool,
         tools_executed: bool, last_stop_reason, iteration: int,
@@ -3319,6 +3340,9 @@ class StreamingToolExecutor:
         # dropped, 2 = older history compacted. Each rung retries once with a
         # smaller payload; see the refusal branch in the iteration loop.
         refusal_rungs_used = 0
+        # Reduced requests the ladder actually sent; the refusal record
+        # reports it (a rung that found nothing to remove sends none).
+        refusal_retries_sent = 0
         # One retry per turn for a request rejected with "Invalid signature
         # in thinking block": the echoed thinking is removed and the request
         # re-sent (app/utils/thinking_signature.py).
@@ -3569,6 +3593,7 @@ class StreamingToolExecutor:
             # Refusal detail for the recovery gate (app/utils/refusal_details.py).
             last_stop_category = None
             last_stop_explanation = None
+            _first_content_at = None  # When this iteration's first content event arrived
             non_retryable_error_surfaced = False  # Provider yielded a fatal ErrorEvent (e.g. CONTEXT_LIMIT)
             thinking_signature_retry_pending = False  # Signature 400: thinking stripped, re-send
             interrupted_resume_attempted = False  # At most one mid-stream resume per iteration
@@ -3813,6 +3838,12 @@ class StreamingToolExecutor:
                         })
                         continue
 
+                    # First event that is neither usage nor a heartbeat: the
+                    # response has begun.  A refusal reports how long it had
+                    # been streaming, not how long the first byte took.
+                    if _first_content_at is None:
+                        _first_content_at = time.time()
+
                     # Bridge: translate provider events into the chunk format
                     # the existing orchestration code expects.  This avoids
                     # rewriting 800 lines of battle-tested orchestration logic
@@ -3979,10 +4010,74 @@ class StreamingToolExecutor:
                                         stream_event.message[:200], _n_sig, iteration,
                                     )
                                     break
-                            # Non-retryable (e.g. CONTEXT_LIMIT) — surface to user
-                            non_retryable_error_surfaced = True
                             if stream_event.error_type == ErrorType.CONTEXT_LIMIT:
                                 self._record_overflow_pressure(conversation_id, stream_event.message)
+                                # Make room in place first: fold older tool
+                                # output, then (a person's turn) drop the
+                                # results this request added; send once more.
+                                from app.utils import overflow_resend
+                                _recovered = overflow_resend.recover(
+                                    conversation_id, conversation, iteration,
+                                    stream_event.message, system_content=system_content,
+                                    background=self._background_turn,
+                                    all_tools=all_tools, tools=bedrock_tools,
+                                    project_root=project_root,
+                                    allow_tool_move=not tool_allowlist)
+                                if _recovered:
+                                    if _recovered.get('retool'):
+                                        # Unused tools were moved within reach.
+                                        (all_tools, bedrock_tools, builtin_tool_names,
+                                         internal_tool_names, optional_only_tools) = await self._load_and_prepare_tools(
+                                            extra_tools, tool_allowlist=tool_allowlist,
+                                            messages=messages, project_root=project_root,
+                                            conversation_id=conversation_id,
+                                            tool_denylist=tool_denylist,
+                                            unattended=unattended,
+                                        )
+                                    yield track_yield({'type': 'text', 'content': _recovered['line']})
+                                    thinking_signature_retry_pending = True
+                                    break
+                                # An unattended turn decides for itself: the
+                                # planner's plan is applied (files to handles,
+                                # mute, shed, drop files) and the request sent
+                                # again; or a trimmed file set is left for the
+                                # handoff below; or, when nothing fits, the
+                                # parent is told and the turn ends.
+                                from app.utils import overflow_unattended
+                                _un = await overflow_unattended.recover(
+                                    conversation_id, conversation, iteration,
+                                    stream_event.message, system_content=system_content,
+                                    project_root=project_root,
+                                    all_tools=all_tools, tools=bedrock_tools,
+                                    background=self._background_turn)
+                                if _un and _un['action'] == 'resume':
+                                    system_content = _un['system_content']
+                                    if _un.get('retool'):
+                                        (all_tools, bedrock_tools, builtin_tool_names,
+                                         internal_tool_names, optional_only_tools) = await self._load_and_prepare_tools(
+                                            extra_tools, tool_allowlist=tool_allowlist,
+                                            messages=messages, project_root=project_root,
+                                            conversation_id=conversation_id,
+                                            tool_denylist=tool_denylist,
+                                            unattended=unattended,
+                                        )
+                                    yield track_yield({'type': 'text', 'content': _un['line']})
+                                    thinking_signature_retry_pending = True
+                                    break
+                                # An unattended turn the provider refuses cannot go
+                                # on.  The tool results this request added are
+                                # removed and the model is asked for its handoff
+                                # draft; the smaller request is sent once more.
+                                from app.utils import auto_handoff
+                                if (not (_un and _un['action'] == 'stop')
+                                        and await auto_handoff.on_rejection(
+                                        conversation_id, conversation, iteration,
+                                        stream_event.message,
+                                        background=self._background_turn)):
+                                    thinking_signature_retry_pending = True
+                                    break
+                            # Non-retryable (e.g. CONTEXT_LIMIT) — surface to user
+                            non_retryable_error_surfaced = True
                             if stream_event.error_type == ErrorType.AUTH:
                                 # Route through the same credential-help
                                 # template every other auth-error surface
@@ -4012,7 +4107,49 @@ class StreamingToolExecutor:
                                     # local server's memory ceiling) so the
                                     # frontend can show a specific banner instead
                                     # of the generic collapsed error block.
-                                    yield build_provider_error_chunk(stream_event.message)
+                                    # A refused prompt that could not be
+                                    # recovered: the error carries the recovery
+                                    # record, which the client shows as a card.
+                                    _ov_chunk = None
+                                    if (stream_event.error_type == ErrorType.CONTEXT_LIMIT
+                                            and not self._background_turn):
+                                        from app.utils import overflow_collect
+                                        _ov_chunk = overflow_collect.error_chunk(
+                                            conversation_id, conversation, system_content,
+                                            iteration, stream_event.message,
+                                            project_root=project_root,
+                                            all_tools=all_tools, tools=bedrock_tools)
+                                    elif stream_event.error_type == ErrorType.CONTEXT_LIMIT:
+                                        # A background turn (the handoff draft) is not
+                                        # recovered or held; the client falls back to a
+                                        # drafter conversation.  Tagged so it classifies
+                                        # on error_type, not on the provider's text.
+                                        from app.utils.provider_error_chunks import build_context_limit_chunk
+                                        _ov_chunk = build_context_limit_chunk(stream_event.message)
+                                    # Mid-turn, on a turn a person sent: keep
+                                    # the turn open while they choose on the
+                                    # card, then apply the choice and re-send.
+                                    _ov_resume = _ov_quiet = False
+                                    if (_ov_chunk and iteration > 0 and not unattended
+                                            and not is_delegate and not self._background_turn):
+                                        from app.utils import overflow_hold
+                                        async for _hev in overflow_hold.hold_turn(
+                                                conversation_id, conversation, system_content, _ov_chunk,
+                                                cancel_requested=lambda: bool(_pending_feedback) or (
+                                                    cancel_event is not None and cancel_event.is_set())):
+                                            if _hev.get('type') == overflow_hold.DECISION:
+                                                _ov_resume = _hev['resume']
+                                                _ov_quiet = _hev['quiet']
+                                                if _ov_resume:
+                                                    system_content = _hev['system_content']
+                                                    yield track_yield({'type': 'text', 'content': _hev['line']})
+                                            else:
+                                                yield _hev
+                                    if _ov_resume:
+                                        non_retryable_error_surfaced = False
+                                        thinking_signature_retry_pending = True
+                                    elif not _ov_quiet:
+                                        yield _ov_chunk or build_provider_error_chunk(stream_event.message)
                             break
                     elif isinstance(stream_event, StreamEnd):
                         chunk = {'type': 'message_stop',
@@ -4685,6 +4822,25 @@ Please retry the tool call with valid JSON. Ensure:
                         thinking_tag_opened = _ms_state.thinking_tag_opened
                         break
 
+                # A refusal after output has started (answer text streamed, or
+                # tool calls written).  What the provider sent before stopping
+                # is incomplete: its tool calls are not run and its text is not
+                # continued.  Before this check the text branch of the decider
+                # never looked at the stop reason, so a response cut mid-answer
+                # ended as if complete, with no error.  A refusal with nothing
+                # streamed is handled further down, where the ladder may retry.
+                _refused_mid_output = (last_stop_reason == 'refusal' and bool(
+                    assistant_text.strip() or pending_tool_ctxs
+                    or tools_executed_this_iteration))
+                if _refused_mid_output and pending_tool_ctxs:
+                    logger.warning(
+                        "🚫 REFUSAL: %d tool call(s) written before the provider "
+                        "stopped the response are not run (iteration=%s, category=%s).",
+                        len(pending_tool_ctxs), iteration, last_stop_category,
+                    )
+                    await _prestart.discard()
+                    pending_tool_ctxs = []
+
                 # Execute this iteration's collected tool calls as a batch:
                 # runs of consecutive read-only calls overlap; any other
                 # call is a barrier.  handle_message_stop consumes only text
@@ -4851,6 +5007,29 @@ Please retry the tool call with valid JSON. Ensure:
                             f"stop_reason={last_stop_reason!r} "
                             f"thinking={'adaptive' if (_thk and getattr(_thk,'mode',None)=='adaptive') else (_thk and getattr(_thk,'enabled',False))}"
                         )
+
+                if _refused_mid_output:
+                    logger.warning(
+                        "🚫 REFUSAL: provider stopped this response after output had "
+                        "started (model=%s, iteration=%s, category=%s, text_chars=%s, "
+                        "tool_calls=%s). Ending turn.",
+                        self.model_id, iteration, last_stop_category,
+                        len(assistant_text.strip()), len(active_tools),
+                    )
+                    yield self._refusal_chunk(
+                        category=last_stop_category, explanation=last_stop_explanation,
+                        iteration=iteration, started_at=iteration_start_time,
+                        first_content_at=_first_content_at,
+                        thinking_seen=bool(_td_state.native_thinking_seen
+                                           or completed_thinking_blocks),
+                        text_chars=len(assistant_text.strip()),
+                        tool_calls=len(active_tools), usage=iteration_usage,
+                        system_content=system_content, conversation=conversation,
+                        tool_count=len(bedrock_tools or []),
+                        retries=refusal_retries_sent,
+                    )
+                    yield {'type': 'stream_end'}
+                    break
 
                 # MCP servers within reach (design/mcp-on-demand.md): a
                 # successful load_server_tools in this iteration makes that
@@ -5904,6 +6083,23 @@ Please retry the tool call with valid JSON. Ensure:
                             # (cyber, ...) is not retried at all.
                             from app.utils.refusal_details import refusal_is_recoverable
                             _recoverable = refusal_is_recoverable(last_stop_category)
+                            # What the user is shown if this pass ends the turn:
+                            # where the refusal landed, what was sent, what it
+                            # costs and what can be done (the request is still
+                            # as sent here; a rung below changes it and retries).
+                            _refusal_err = self._refusal_chunk(
+                                category=last_stop_category,
+                                explanation=last_stop_explanation,
+                                iteration=iteration, started_at=iteration_start_time,
+                                first_content_at=_first_content_at,
+                                thinking_seen=bool(_td_state.native_thinking_seen
+                                                   or completed_thinking_blocks),
+                                text_chars=0, tool_calls=len(active_tools),
+                                usage=iteration_usage, system_content=system_content,
+                                conversation=conversation,
+                                tool_count=len(bedrock_tools or []),
+                                retries=refusal_retries_sent,
+                            )
                             if not _recoverable:
                                 logger.warning(
                                     "🚫 REFUSAL: provider declined this request "
@@ -5911,13 +6107,7 @@ Please retry the tool call with valid JSON. Ensure:
                                     "retrying: category is not size-dependent.",
                                     self.model_id, iteration, last_stop_category,
                                 )
-                                yield {'type': 'error', 'content': (
-                                    f'The model declined to respond (refusal '
-                                    f'category: {last_stop_category}). '
-                                    + (f'{last_stop_explanation} ' if last_stop_explanation else '')
-                                    + 'Ziya did not retry, because a smaller '
-                                    'request does not change this kind of refusal.'
-                                )}
+                                yield _refusal_err
                                 yield {'type': 'stream_end'}
                                 break
                             _cb_marker = 'Below is the current codebase of the user:'
@@ -5950,6 +6140,7 @@ Please retry the tool call with valid JSON. Ensure:
                                            'The model declined this request; '
                                            'retrying without injected file '
                                            'context.')}
+                                refusal_retries_sent += 1
                                 continue
                             if refusal_rungs_used <= 1:
                                 refusal_rungs_used = 2
@@ -5969,6 +6160,7 @@ Please retry the tool call with valid JSON. Ensure:
                                                'The model declined again; '
                                                'retrying with older history '
                                                'compacted.')}
+                                    refusal_retries_sent += 1
                                     continue
                             # Ladder exhausted (or nothing left to reduce).
                             logger.warning(
@@ -5979,14 +6171,7 @@ Please retry the tool call with valid JSON. Ensure:
                                 getattr(iteration_usage, 'input_tokens', '?'),
                                 refusal_rungs_used,
                             )
-                            yield {'type': 'error', 'content': (
-                                'The model declined to respond '
-                                f'(refusal category: {last_stop_category or "not given"}), '
-                                'including after '
-                                'automatic retries with reduced context. '
-                                'Try removing or muting recent large '
-                                'messages, or switch models.'
-                            )}
+                            yield _refusal_err
                             yield {'type': 'stream_end'}
                             break
                         # _verdict == 'end' (no_activity or max_iterations)
@@ -6061,6 +6246,30 @@ Please retry the tool call with valid JSON. Ensure:
                     # Providers that raise instead of yielding an ErrorEvent
                     # land here; same record as the ErrorEvent branch.
                     self._record_overflow_pressure(conversation_id, error_str)
+                    # And the same in-place recovery: fold (or, on a
+                    # person's turn, shed), then send again.
+                    from app.utils import overflow_resend
+                    _recovered = overflow_resend.recover(
+                        conversation_id, conversation, iteration, error_str,
+                        system_content=system_content,
+                        background=self._background_turn,
+                        all_tools=all_tools, tools=bedrock_tools,
+                        project_root=project_root,
+                        allow_tool_move=not tool_allowlist)
+                    if _recovered:
+                        if _recovered.get('retool'):
+                            # Unused tools were moved within reach.
+                            (all_tools, bedrock_tools, builtin_tool_names,
+                             internal_tool_names, optional_only_tools) = await self._load_and_prepare_tools(
+                                extra_tools, tool_allowlist=tool_allowlist,
+                                messages=messages, project_root=project_root,
+                                conversation_id=conversation_id,
+                                tool_denylist=tool_denylist,
+                                unattended=unattended,
+                            )
+                        yield track_yield({'type': 'text', 'content': _recovered['line']})
+                        self._cleanup_iteration_resources()
+                        continue
 
                 # Classify error and determine handling strategy
                 error_info = self._classify_and_handle_error(

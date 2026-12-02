@@ -18,8 +18,150 @@ import SwarmRecoveryPanel from './SwarmRecoveryPanel';
 import SwarmFlowGraph from './SwarmFlowGraph';
 import type { SwarmNode } from './SwarmFlowGraph';
 import ConsentPanel from './ConsentPanel';
+import ContextRecoveryCard from './ContextRecoveryCard';
+import { useRecoveryHold, clearRecoveryHold, refreshRecoveryHold } from '../utils/contextRecoveryHold';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 const MarkdownRenderer = lazyWithRetry(() => import("./MarkdownRenderer"));
+
+/**
+ * The in-flight indicator: the diff-apply chip, or the spinner with its
+ * processing-state label and, before any content has arrived, the Stop
+ * button.
+ *
+ * Declared at module level on purpose.  StreamedContent re-renders on every
+ * flush of streamedContentMap, for ANY conversation.  Declared inside its
+ * body, this was a new component type on every render, so React unmounted
+ * and remounted the spinner each time and its CSS animations (pulse, antd's
+ * spin, fadeInOut) restarted from zero.  With nothing else streaming that
+ * only happened when this conversation's own text changed; with background
+ * conversations streaming it happened on each of their chunks, and the
+ * spinner stuttered and reset instead of spinning.  ErrorDisplay and
+ * ConnectionLostAlert below are hoisted for the same reason: a remounted
+ * Alert also forgets that the user closed it.
+ */
+export interface LoadingIndicatorProps {
+    conversationId: string;
+    diffWait: DiffWait | undefined;
+    isStreaming: boolean;
+    hasStreamedContent: boolean;
+    processingState: ProcessingState;
+    isTopToBottom: boolean;
+    onStop: () => void;
+}
+
+const ACTIVE_STATES = [
+    'processing_tools', 'awaiting_tool_response', 'tool_throttling', 'tool_limit_reached',
+    'model_thinking', 'awaiting_model_response',
+];
+
+const stateColor = (processingState: ProcessingState): string =>
+    processingState === 'model_thinking' ? '#722ed1' :
+        processingState === 'processing_tools' ? '#faad14' :
+            processingState === 'awaiting_tool_response' ? '#faad14' :
+                processingState === 'tool_throttling' ? '#ff7a00' :
+                    processingState === 'tool_limit_reached' ? '#ff4d4f' :
+                        processingState === 'awaiting_model_response' ? '#1890ff' :
+                            '#1890ff';
+
+const stateLabel = (processingState: ProcessingState): string =>
+    processingState === 'model_thinking' ? '🧠 Deep thinking…' :
+        processingState === 'awaiting_model_response' ? '⏳ Waiting for model response…' :
+            processingState === 'processing_tools' ? 'Running tools…' :
+                processingState === 'awaiting_tool_response' ? 'Executing tool…' :
+                    processingState === 'tool_throttling' ? 'Waiting to prevent rate limiting…' :
+                        processingState === 'tool_limit_reached' ? 'Tool execution limit reached' :
+                            processingState === 'sending' ? 'Sending request…' :
+                                'Processing request…';
+
+export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
+    conversationId, diffWait, isStreaming, hasStreamedContent, processingState, isTopToBottom, onStop,
+}) => {
+    // Turn held for its diffs to be applied (design/await-diff-apply.md):
+    // a chip instead of the spinner, no Stop.
+    if (diffWait && isStreaming) {
+        const names = diffWait.remainingPaths.map(p => p.split('/').pop());
+        const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3} more` : '');
+        return (
+            <div className="diff-wait-chip" style={{ padding: '10px 20px' }}>
+                <span
+                    data-testid="diff-wait-chip"
+                    title={diffWait.remainingPaths.join('\n')}
+                    style={{
+                        display: 'inline-flex', alignItems: 'center', gap: 6,
+                        border: '1px dashed #d97706', color: '#b45309',
+                        borderRadius: 12, padding: '3px 10px', fontSize: 12,
+                    }}
+                >
+                    ⧗ Waiting for {diffWait.remaining} of {diffWait.total} diff
+                    {diffWait.total === 1 ? '' : 's'} to be applied{shown ? `: ${shown}` : ''}; continues when done
+                </span>
+            </div>
+        );
+    }
+    const active = ACTIVE_STATES.includes(processingState);
+    const visible = active || (!hasStreamedContent && isStreaming) || (isStreaming && processingState !== 'idle');
+    const color = stateColor(processingState);
+    return (
+        <Space direction="vertical" style={{ width: '100%' }}>
+            <div style={{
+                visibility: visible ? 'visible' : 'hidden',
+                opacity: active ? 1 : 0.8,
+                transition: 'opacity 0.3s ease',
+                padding: '10px 20px',
+                textAlign: 'left',
+                color: 'var(--loading-color, #1890ff)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                order: isTopToBottom ? 0 : -1  // Place at top if bottom-up view
+            }} className="loading-indicator" data-testid="loading-indicator">
+                <Space align="center">
+                    <RobotOutlined style={{ fontSize: '20px', animation: 'pulse 2s infinite' }} />
+                    <LoadingOutlined spin style={{ color }} />
+                    <span style={{
+                        color,
+                        animation: 'fadeInOut 2s infinite',
+                        verticalAlign: 'middle',
+                        marginLeft: '4px',
+                        display: 'inline-block'
+                    }}>
+                        {stateLabel(processingState)}
+                    </span>
+                </Space>
+                {/* Only show stop button here if we don't have content yet */}
+                {!hasStreamedContent && (
+                    <div style={{ marginLeft: 'auto' }}>
+                        <StopStreamButton conversationId={conversationId} onStop={onStop} />
+                    </div>
+                )}
+            </div>
+        </Space>
+    );
+};
+
+const ErrorDisplay: React.FC<{ message: string }> = ({ message }) => (
+    <Alert
+        message="Error"
+        description={message}
+        type="error"
+        showIcon
+        className="stream-error"
+        style={{ margin: '20px 0', maxWidth: '100%', wordBreak: 'break-word', overflow: 'hidden' }}
+        closable
+    />
+);
+
+const ConnectionLostAlert: React.FC = () => (
+    <Alert
+        message="Connection Lost"
+        description="Your internet connection was lost while receiving the response. The stream has been stopped."
+        type="warning"
+        showIcon
+        className="connection-lost"
+        style={{ margin: '20px 0', maxWidth: '100%', wordBreak: 'break-word', overflow: 'hidden' }}
+        closable
+    />
+);
 
 export const StreamedContent: React.FC<{}> = () => {
     const [error, setError] = useState<string | null>(null);
@@ -427,134 +569,22 @@ export const StreamedContent: React.FC<{}> = () => {
     // a chip instead of the spinner, no Stop.  Cleared when the stream ends.
     const diffWait = useDiffWait(currentConversationId);
     const isWaitingForApply = !!diffWait && streamingConversations.has(currentConversationId);
+    // A refused turn held for the recovery card; cleared with the stream.
+    const recoveryHold = useRecoveryHold(currentConversationId);
     useEffect(() => {
         if (currentConversationId && !streamingConversations.has(currentConversationId)) {
             clearDiffWait(currentConversationId);
+            clearRecoveryHold(currentConversationId);
         }
     }, [streamingConversations, currentConversationId]);
-
-    const LoadingIndicator = () => isWaitingForApply ? (() => {
-        const names = diffWait!.remainingPaths.map(p => p.split('/').pop());
-        const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3} more` : '');
-        return (
-            <div className="diff-wait-chip" style={{ padding: '10px 20px' }}>
-                <span
-                    data-testid="diff-wait-chip"
-                    title={diffWait!.remainingPaths.join('\n')}
-                    style={{
-                        display: 'inline-flex', alignItems: 'center', gap: 6,
-                        border: '1px dashed #d97706', color: '#b45309',
-                        borderRadius: 12, padding: '3px 10px', fontSize: 12,
-                    }}
-                >
-                    ⧗ Waiting for {diffWait!.remaining} of {diffWait!.total} diff
-                    {diffWait!.total === 1 ? '' : 's'} to be applied{shown ? `: ${shown}` : ''}; continues when done
-                </span>
-            </div>
-        );
-    })() : (
-        <Space direction="vertical" style={{ width: '100%' }}>
-            <div style={{
-                visibility: ['processing_tools', 'awaiting_tool_response', 'tool_throttling', 'tool_limit_reached', 'model_thinking', 'awaiting_model_response'].includes(processingState) ||
-                    (!hasStreamedContent && streamingConversations.has(currentConversationId)) ||
-
-                    (streamingConversations.has(currentConversationId) && processingState !== 'idle')
-                    ? 'visible' : 'hidden',
-                opacity: ['processing_tools', 'awaiting_tool_response', 'tool_throttling', 'tool_limit_reached', 'model_thinking', 'awaiting_model_response'].includes(processingState) ? 1 : 0.8,
-                transition: 'opacity 0.3s ease',
-                padding: '10px 20px',
-                textAlign: 'left',
-                color: 'var(--loading-color, #1890ff)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                order: isTopToBottom ? 0 : -1  // Place at top if bottom-up view
-            }} className="loading-indicator">
-                <Space align="center">
-                    <RobotOutlined style={{ fontSize: '20px', animation: 'pulse 2s infinite' }} />
-                    <LoadingOutlined
-                        spin
-                        style={{
-                            color: processingState === 'model_thinking' ? '#722ed1' :
-                                processingState === 'processing_tools' ? '#faad14' :
-                                    processingState === 'awaiting_tool_response' ? '#faad14' :
-                                        processingState === 'tool_throttling' ? '#ff7a00' :
-                                            processingState === 'tool_limit_reached' ? '#ff4d4f' :
-                                                processingState === 'awaiting_model_response' ? '#1890ff' :
-                                                    '#1890ff'
-                        }}
-                    />
-                    <span style={{
-                        color: processingState === 'processing_tools' ? '#faad14' :
-                            processingState === 'awaiting_tool_response' ? '#faad14' :
-                                processingState === 'tool_throttling' ? '#ff7a00' :
-                                    processingState === 'tool_limit_reached' ? '#ff4d4f' :
-                                        processingState === 'model_thinking' ? '#722ed1' :
-                                            processingState === 'awaiting_model_response' ? '#1890ff' :
-                                                '#1890ff',
-                        animation: 'fadeInOut 2s infinite',
-                        verticalAlign: 'middle',
-                        marginLeft: '4px',
-                        display: 'inline-block'
-                    }}>
-                        {processingState === 'model_thinking' ? '🧠 Deep thinking…' :
-                            processingState === 'awaiting_model_response' ? '⏳ Waiting for model response…' :
-                                processingState === 'processing_tools' ? 'Running tools…' :
-                                    processingState === 'awaiting_tool_response' ? 'Executing tool…' :
-                                        processingState === 'tool_throttling' ? 'Waiting to prevent rate limiting…' :
-                                            processingState === 'tool_limit_reached' ? 'Tool execution limit reached' :
-                                                processingState === 'sending' ? 'Sending request…' :
-                                                    'Processing request…'}
-                    </span>
-
-                </Space>
-                {/* Only show stop button here if we don't have content yet */}
-                {!hasStreamedContent && (
-                    <div style={{ marginLeft: 'auto' }}>
-                        <StopStreamButton
-                            conversationId={currentConversationId}
-                            // Pass direct stop function as a prop
-                            onStop={stopStreaming}
-                        />
-                    </div>
-                )}
-            </div>
-        </Space>
-    );
-
-    const ErrorDisplay = ({ message }: { message: string }) => (
-        <Alert
-            message="Error"
-            description={message}
-            type="error"
-            showIcon
-            className="stream-error"
-            style={{
-                margin: '20px 0',
-                maxWidth: '100%',
-                wordBreak: 'break-word',
-                overflow: 'hidden'
-            }}
-            closable
-        />
-    );
-
-    const ConnectionLostAlert = () => (
-        <Alert
-            message="Connection Lost"
-            description="Your internet connection was lost while receiving the response. The stream has been stopped."
-            type="warning"
-            showIcon
-            className="connection-lost"
-            style={{
-                margin: '20px 0',
-                maxWidth: '100%',
-                wordBreak: 'break-word',
-                overflow: 'hidden'
-            }}
-            closable
-        />
-    );
+    // A reload or a second window loses the hold frame: ask the server for
+    // the open hold whenever a streaming conversation has none known.
+    const isStreamingHere = streamingConversations.has(currentConversationId);
+    useEffect(() => {
+        if (currentConversationId && isStreamingHere && !recoveryHold) {
+            void refreshRecoveryHold(currentConversationId);
+        }
+    }, [currentConversationId, isStreamingHere, recoveryHold]);
 
     // Listen for preserved content events from streaming errors
     useEffect(() => {
@@ -1047,6 +1077,16 @@ export const StreamedContent: React.FC<{}> = () => {
                     </Suspense>
                 </div>
             )}
+            {/* A refused turn held for the recovery card.  Outside the
+                streamed-content block: after a reload there is no response
+                text yet, and the card must still show. */}
+            {recoveryHold && (
+                <div className="message assistant">
+                    <ContextRecoveryCard record={recoveryHold.record}
+                        holdId={recoveryHold.holdId}
+                        conversationId={currentConversationId} messages={currentMessages} />
+                </div>
+            )}
             {/* Loading indicator - shown during active processing states
             Visible in two scenarios:
             1. Before first content arrives (initial loading)
@@ -1065,7 +1105,10 @@ export const StreamedContent: React.FC<{}> = () => {
                     // Scenario 2: Content exists but we're in an active processing state
                     (hasStreamedContent && processingState !== 'idle' && processingState !== 'sending')
                 ))) && (
-                    <LoadingIndicator />
+                    <LoadingIndicator conversationId={currentConversationId} diffWait={diffWait}
+                        isStreaming={streamingConversations.has(currentConversationId)}
+                        hasStreamedContent={hasStreamedContent} processingState={processingState}
+                        isTopToBottom={isTopToBottom} onStop={stopStreaming} />
                 )}
             {/* Continue button after preserved-content error recovery.
                 Rendered as a proper React component instead of imperative DOM

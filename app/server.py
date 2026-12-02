@@ -75,6 +75,7 @@ from app.api import handoff as handoff_api
 from app.api import backlog as backlog_api
 from app.api import commands as commands_api
 from app.api import consent as consent_api
+from app.api import context_recovery as context_recovery_api
 from app.api import ledger as ledger_api
 from app.api import extras as extras_api
 from app.api import schedules as schedules_api
@@ -1883,6 +1884,7 @@ app.include_router(beads_api.router)
 app.include_router(handoff_api.router)
 app.include_router(backlog_api.router)
 app.include_router(consent_api.router)
+app.include_router(context_recovery_api.router)
 app.include_router(ledger_api.router)
 app.include_router(task_cards.router)
 app.include_router(task_runs.router)
@@ -2353,22 +2355,27 @@ async def stream_chunks(body):
                     elif chunk.get('type') == 'tool_execution':  # Legacy support
                         logger.debug(f"🔍 TOOL_EXECUTION (legacy): {chunk.get('tool_name')} completed")
                     elif chunk.get('type') == 'stream_end':
+                        # A reason (max_iterations, no_activity) means the
+                        # turn ended without a closing answer.  Passed on so
+                        # the client does not record it as complete.
+                        if chunk.get('reason'):
+                            yield f"data: {json.dumps({'type': 'stream_end', 'reason': chunk.get('reason')})}\n\n"
                         break
                     elif chunk.get('type') == 'error':
                         logger.info(f"🔐 ERROR_CHUNK: Received error chunk: {chunk}")
-                        yield f"data: {json.dumps({'error': chunk.get('content', 'Unknown error'), 'error_type': chunk.get('error', 'unknown'), 'can_retry': chunk.get('can_retry', False), 'retry_message': chunk.get('retry_message', '')})}\n\n"
+                        from app.utils.overflow_collect import relay_fields
+                        yield f"data: {json.dumps({'error': chunk.get('content', 'Unknown error'), 'error_type': chunk.get('error', 'unknown'), 'can_retry': chunk.get('can_retry', False), 'retry_message': chunk.get('retry_message', ''), **relay_fields(chunk)})}\n\n"
                     elif chunk.get('type') == 'continuation_rewind':
                         # Keep server-side validation content aligned with the
                         # frontend-visible content before relaying the rewind.
-                        rewind_line = chunk.get('rewind_line')
-                        accumulated_lines = accumulated_content.split('\n')
-                        if (isinstance(rewind_line, int) and
-                                0 <= rewind_line <= len(accumulated_lines)):
-                            accumulated_content = '\n'.join(accumulated_lines[:rewind_line])
-                        else:
+                        # accumulated_content spans every iteration of the
+                        # turn; the event's line number does not.
+                        from app.utils.continuation_rewind import apply_rewind
+                        accumulated_content, _rewound = apply_rewind(accumulated_content, chunk)
+                        if not _rewound:
                             logger.warning(
-                                "Invalid continuation rewind offset %r for %d lines",
-                                rewind_line, len(accumulated_lines),
+                                "Continuation rewind not applied (rewind_line=%r)",
+                                chunk.get('rewind_line'),
                             )
                         yield f"data: {json.dumps(chunk)}\n\n"
                     elif chunk.get('type') == 'continuation_failed':
@@ -2381,9 +2388,11 @@ async def stream_chunks(body):
                         # it the group is never closed and the renderer draws the
                         # rest of the message inside it.
                         yield f"data: {json.dumps(chunk)}\n\n"
-                    elif chunk.get('type') in ('consent_opened', 'consent_answered'):
+                    elif chunk.get('type') in ('consent_opened', 'consent_answered', 'context_recovery'):
                         # Consent runtime: the frontend renders a ConsentPanel
                         # at the tool block and answers via /api/consent.
+                        # context_recovery: a refused turn held for the
+                        # recovery card (app/utils/overflow_hold.py).
                         yield f"data: {json.dumps(chunk)}\n\n"
                     elif chunk.get('type') == 'heartbeat':
                         # Pass through heartbeat messages
@@ -2554,12 +2563,14 @@ async def stream_chunks(body):
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
                             elif retry_chunk.get('type') in ('continuation_rewind', 'continuation_failed', 'tool_group_end'):
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
-                            elif retry_chunk.get('type') in ('consent_opened', 'consent_answered'):
+                            elif retry_chunk.get('type') in ('consent_opened', 'consent_answered', 'context_recovery'):
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
                             elif retry_chunk.get('type') == 'feedback_delivered':
                                 # Same confirmation contract as the main loop above.
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
                             elif retry_chunk.get('type') == 'stream_end':
+                                if retry_chunk.get('reason'):
+                                    yield f"data: {json.dumps({'type': 'stream_end', 'reason': retry_chunk.get('reason')})}\n\n"
                                 break
                     else:
                         # Only log success banner if diffs were actually validated

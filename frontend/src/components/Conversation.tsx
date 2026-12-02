@@ -15,6 +15,8 @@ import PeerPostNotice from './PeerPostNotice';
 import LineageBar from './LineageBar';
 import HandoffBanner from './HandoffBanner';
 import HandoffNotice, { isSupersededHandoffNotice } from './HandoffNotice';
+import ContextRecoveryCard from './ContextRecoveryCard';
+import RefusalCard from './RefusalCard';
 import { AgentSeam } from './AgentSeam';
 import SeamRibbon from './SeamRibbon';
 import { getSeamHighlight, SEAM_HIGHLIGHT_EVENT, SeamHighlight } from '../utils/seamHighlight';
@@ -395,7 +397,7 @@ const MessageActions = memo<MessageActionsProps>(({
         }
         addStreamingConversation(currentConversationId);
         try {
-            await send({ question: message.content, images: message.images });
+            await send({ question: contentWithDocuments(message), images: message.images });
         } catch (error) {
             console.error('Error retrying message:', error);
         }
@@ -429,7 +431,7 @@ const MessageActions = memo<MessageActionsProps>(({
                 }
                 await send({
                     messages: messagesToSend,
-                    question: message.content,
+                    question: contentWithDocuments(message),
                     images: message.images,
                 });
             } catch (error) {
@@ -1159,9 +1161,20 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                         ) : msg.role === 'system' && msg.agentNotice ? (
                             // Local-only seam: an agent was turned on or off here.
                             <AgentSeam notice={msg.agentNotice} />
+                        ) : msg.refusal ? (
+                            // The provider's safety classifier declined or stopped
+                            // this turn: the refusal card, from the record.
+                            <RefusalCard record={msg.refusal as any} muted={!!msg.muted}
+                                conversationId={currentConversationId} messages={currentMessages}
+                                index={actualIndex} />
+                        ) : msg.contextRecovery ? (
+                            // A refused prompt that could not be recovered:
+                            // the recovery card, in place of the error text.
+                            <ContextRecoveryCard record={msg.contextRecovery as any}
+                                conversationId={currentConversationId} messages={currentMessages} />
                         ) : (
                             // Skip rendering empty messages entirely
-                            msg.content ? (
+                            hasRenderableBody(msg) ? (
                                 // Regular message rendering for messages with content
                                 <>
                                     {msg.role === 'human' && (

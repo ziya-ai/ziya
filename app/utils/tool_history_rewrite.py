@@ -95,7 +95,7 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.mcp.tool_result_demarcation import classify_trust
@@ -175,6 +175,8 @@ def elide_inline_images(text: str) -> str:
 # same way ("2 iterations remaining" in a reply from three turns ago), so
 # they are stripped too.  Each is a single paragraph on one line.
 _NOTICE_HEADERS = (
+    # Written by app/utils/overflow_resend.py for the user; never replayed.
+    "Context Recovery",
     "Context Size Notice", "Iteration Budget", "Iteration Limit Notice",
     "Iteration Limit Warning", "FINAL ITERATION",
 )
@@ -480,7 +482,8 @@ def _note_duplicate(n: int) -> str:
 
 
 def plan_elisions(history: List[Any],
-                  folds: Optional[Dict[Tuple[int, int], "FoldSpan"]] = None
+                  folds: Optional[Dict[Tuple[int, int], "FoldSpan"]] = None,
+                  standins: Optional[set] = None,
                   ) -> Dict[Tuple[int, int], Dict[int, str]]:
     """Decide which tool bodies are redundant with a later one.
 
@@ -519,9 +522,13 @@ def plan_elisions(history: List[Any],
                 continue  # only a LATER message can stand in for this one
             if path and path_j == path and payload in payload_j:
                 note = _note_contained(path, len(payload))
-                break
-            if tool_j == tool and payload_j == payload:
+            elif tool_j == tool and payload_j == payload:
                 note = _note_duplicate(len(payload))
+            if note:
+                # The segment whose body the note points at: folding it later
+                # would take the content out of view (see fold_alternates).
+                if standins is not None:
+                    standins.add((mj, _sj))
                 break
         if note:
             plan.setdefault((mi, si), {})[oi] = note
@@ -790,6 +797,44 @@ def plan_folds(history: List[Any],
     return chosen
 
 
+def fold_alternates(history: List[Any], settings: FoldSettings,
+                    folds: Dict[Tuple[int, int], FoldSpan],
+                    elisions: Dict[Tuple[int, int], Dict[int, str]],
+                    standins: Optional[set] = None) -> List[Tuple[str, str, str]]:
+    """Spans this replay left unfolded that a later fold may take, oldest
+    first, as ``(rendered span, placeholder, handle)``.
+
+    For overflow recovery (app/utils/overflow_resend.py): when the provider
+    refuses a request, the rendered span is found in the live message list
+    and replaced by the placeholder.  Eligibility is the structural rule and
+    the grace period, without the pressure gate.  A span holding a body that
+    an elided earlier result points at (``standins``) is left out: folding
+    it would remove the only copy in view.  Pure."""
+    if not settings.enabled:
+        return []
+    every = plan_folds(history, replace(settings, pressure_ratio=0.0), None)
+    out: List[Tuple[str, str, str]] = []
+    for (mi, si), span in every.items():
+        if (mi, si) in folds or (standins and (mi, si) in standins):
+            continue
+        segs = _text_segments(history[mi].get("content"))
+        if si >= len(segs):
+            continue
+        plain = rewrite_assistant_text(segs[si], elisions.get((mi, si)), None)
+        folded = rewrite_assistant_text(segs[si], None, span)
+        at = folded.find(span.placeholder)
+        if at < 0:
+            continue
+        head, tail = folded[:at], folded[at + len(span.placeholder):]
+        if (len(plain) < len(head) + len(tail) or not plain.startswith(head)
+                or not plain.endswith(tail)):
+            continue
+        middle = plain[len(head):len(plain) - len(tail)]
+        if len(middle) > len(span.placeholder):
+            out.append((middle, span.placeholder, span.handle))
+    return out
+
+
 # conversation_id -> chars the most recent replay's folds removed.  Read
 # together with the handoff pressure cache (the assembled, i.e. folded,
 # size) to reconstruct the UNFOLDED size the gate compares against.
@@ -1009,10 +1054,19 @@ def rewrite_tool_history(history: List[Any],
     if pressure is None:
         pressure = fold_pressure_for(conversation_id)
     folds = plan_folds(history, fold_settings, pressure)
-    if conversation_id:
+    if conversation_id and record_savings:
         record_fold_savings(conversation_id,
                             sum(fold_saving_chars(s) for s in folds.values()))
-    plan = plan_elisions(history, folds) if elide_redundant else {}
+    standins: set = set()
+    plan = plan_elisions(history, folds, standins) if elide_redundant else {}
+    if conversation_id and record_savings:
+        # What a refused request may still fold this turn.
+        try:
+            from app.utils import overflow_resend
+            overflow_resend.stash(conversation_id, fold_alternates(
+                history, fold_settings, folds, plan, standins))
+        except Exception as e:  # noqa: BLE001 -- never fail a turn on this
+            logger.debug(f"fold alternates not stashed: {e}")
 
     out: List[Any] = []
     rewritten = 0
@@ -1048,6 +1102,7 @@ __all__ = [
     "FOLD_HANDLE_PREFIX",
     "FOLD_PRESSURE_HYSTERESIS",
     "fold_saving_chars",
+    "fold_alternates",
     "fold_pressure_for",
     "record_fold_savings",
     "clear_fold_savings",

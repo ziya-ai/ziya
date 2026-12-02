@@ -568,6 +568,40 @@ async function handleStreamError(response: Response): Promise<Error> {
      * Show error message inline if it's long, otherwise as popup
      */
 function showError(errorDetail: string, conversationId: string, addMessageToConversation: (message: Message, conversationId: string, isNonCurrentConversation?: boolean) => void, messageType: 'error' | 'warning' = 'error', errorType?: string) {
+    // Every message this adds reports a failure, so it is saved as one and
+    // the sidebar marks the conversation red rather than with a check.
+    const addRawMessage = addMessageToConversation;
+    addMessageToConversation = (m: Message, id: string) =>
+        addRawMessage({ ...m, turnStatus: 'error' }, id);
+    // A refused prompt whose error frame carried a recovery record: the
+    // transcript shows the recovery card instead of a banner.
+    const recovery = takeRecovery(conversationId);
+    if (recovery) {
+        addMessageToConversation({
+            role: 'assistant',
+            content: recoveryMessageContent(),
+            contextRecovery: recovery,
+            _timestamp: Date.now(),
+        } as Message, conversationId);
+        return;
+    }
+    // A provider refusal whose error frame carried its record: the
+    // transcript shows the refusal card (design/refusal-diagnostics.md).
+    const refusal = takeRefusal(conversationId);
+    if (refusal) {
+        addMessageToConversation({
+            role: 'assistant',
+            content: refusalMessageContent(refusal),
+            refusal,
+            _timestamp: Date.now(),
+        } as Message, conversationId);
+        return;
+    }
+    // The model endpoint could not be reached: the question is sent again
+    // without the user, a bounded number of times (utils/turnAutoResume.ts).
+    if (isTransientTurnError(errorDetail, errorType)) {
+        announceTurnFailed({ conversationId, cause: 'connection_error' });
+    }
 
     if (errorDetail.length > 100) {
         // Sanitize server-supplied error text to prevent XSS
@@ -1433,9 +1467,23 @@ export const sendPayload = async (
             if (!(containsCodeBlock || containsDiff || containsToolExecution) && !errorAlreadyDisplayed) {
                 if (jsonData && (jsonData.error || jsonData.error_type || jsonData.type === 'error')) {
                     const errorText = jsonData.error || jsonData.content || jsonData.detail || '';
+                    if (jsonData.recovery) stashRecovery(conversationId, jsonData.recovery);
+                    // A provider refusal carries its record.  The reasoning this
+                    // turn streamed goes with it, unless a partial response is
+                    // kept: then the reasoning stays where it is, in that message.
+                    if (jsonData.refusal) {
+                        stashRefusal(conversationId, jsonData.refusal,
+                            visibleText(currentContent) ? undefined
+                                : { turnId: thinkingTurnId, blocks: thinkingLocal.length });
+                    }
 
-                    // ValidationException handling (context too large)
-                    if (errorText.includes('ValidationException') && errorText.includes('Input is too long')) {
+                    if (jsonData.error_type === 'refusal') {
+                        // Routed by type, ahead of the keyword checks below: the
+                        // provider's explanation is free text and must not select
+                        // the credentials or context-size banner by a word in it.
+                        errorResponse = { error: 'refusal', detail: errorText, status_code: 200 };
+                    } else if (errorText.includes('ValidationException') && errorText.includes('Input is too long')) {
+                        // ValidationException handling (context too large)
                         errorResponse = {
                             error: 'context_size_error',
                             detail: 'The selected content is too large for this model. Please reduce the number of files or use a model with a larger context window.',
@@ -1602,10 +1650,21 @@ export const sendPayload = async (
                     const authPartialMessage: Message = {
                         role: 'assistant',
                         content: '<!-- ziya-auth-interrupted -->\n' + currentContent + '\n\n*[Interrupted by authentication error]*',
+                        turnStatus: 'error',
                         _timestamp: Date.now()
                     };
                     addMessageToConversation(authPartialMessage, targetConversationId, targetConversationId !== conversationId);
                     console.log('Preserved partial turn content before auth banner:', currentContent.length, 'characters');
+                }
+
+                // A refusal: what streamed before the stop is kept ahead of the
+                // card, as its own message (muted when it is the refused
+                // response's own partial answer).  Reasoning markers alone are
+                // not a partial response; the card shows the reasoning.
+                const isRefusal = errorResponse.error === 'refusal' && hasRefusal(targetConversationId);
+                if (isRefusal) {
+                    const partial = refusalPartial(targetConversationId, currentContent);
+                    if (partial) addMessageToConversation(partial, targetConversationId, targetConversationId !== conversationId);
                 }
 
                 showError(errorMessage, targetConversationId, addMessageToConversation, currentContent.length > 0 ? 'warning' : 'error', errorResponse.error);
@@ -1626,10 +1685,11 @@ export const sendPayload = async (
                 // Don't return here - let the stream finish naturally but prevent further content processing
 
                 // If we have accumulated content, add it to the conversation before removing the stream
-                if (currentContent && currentContent.trim()) {
+                if (!isRefusal && currentContent && currentContent.trim()) {
                     const partialMessage: Message = {
                         role: 'assistant',
                         content: currentContent + '\n\n[Response interrupted: ' + (errorResponse.detail || 'An error occurred') + ']',
+                        turnStatus: 'error',
                         _timestamp: Date.now()
                     };
                     addMessageToConversation(partialMessage, targetConversationId, targetConversationId !== conversationId);

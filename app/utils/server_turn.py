@@ -160,6 +160,9 @@ class TurnAssembler:
             return "tool"
         if "error" in ev and ev.get("error"):
             self.error = str(ev["error"])[:500]
+            # A provider refusal carries its record (app/utils/refusal_details.py).
+            if isinstance(ev.get("refusal"), dict):
+                self.refusal = ev["refusal"]
             return None
         if kind == "validation_retry":
             return "text" if self._append_text(ev.get("content")) else None

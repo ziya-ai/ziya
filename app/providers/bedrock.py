@@ -975,6 +975,12 @@ class BedrockProvider(LLMProvider):
         a wrapper, so the parser's 370-line loop body is not re-indented.
         """
         stream_body = response["body"]
+        # The request this stream answers.  A refusal's record names it, for
+        # a report to the provider (app/utils/refusal_details.py).
+        try:
+            self.last_request_id = (response.get("ResponseMetadata") or {}).get("RequestId")
+        except AttributeError:
+            self.last_request_id = None
         inner = self._parse_stream_events(response, config)
         try:
             async for event in inner:

@@ -80,6 +80,14 @@ export type Message = {
     // (design/agent-overlay.md).  Authored with role 'system' AND muted:
     // true, like handoffNotice, so no send path includes it.
     agentNotice?: { kind: 'started' | 'ended'; name: string };
+    // A prompt refused as larger than the context window that could not be
+    // recovered: the recovery record (utils/contextRecovery.ts), rendered
+    // as ContextRecoveryCard in place of `content`.
+    contextRecovery?: Record<string, any>;
+    // The provider's safety classifier declined or stopped the turn: the
+    // refusal record (utils/refusalRecord.ts), rendered as RefusalCard in
+    // place of `content`, which holds the record's plain summary.
+    refusal?: Record<string, any>;
     // Server-authored: the conversation was moved to another project, or its
     // global flag flipped, here (app/utils/project_change_note.py).  NOT
     // muted: `content` tells the model the working directory changed.  The
