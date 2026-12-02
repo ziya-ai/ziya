@@ -1,8 +1,8 @@
 """
 Seam tests for the tool-history rewrite: the module is only useful if
 (a) build_messages_for_streaming actually applies it to assistant history
-and (b) the providers place a sticky cross-turn cache breakpoint on the
-resulting stable prefix.  These assert on the outermost surfaces —
+and (b) the providers place the history cache breakpoint on the resulting
+stable prefix, on the first call of a turn as well as inside a tool loop.  These assert on the outermost surfaces —
 the message list the model receives, and the cache_control stamps the
 provider emits — not on the helper functions.
 """
@@ -35,16 +35,18 @@ class TestServerHook:
 
     def test_build_messages_rewrites_assistant_tool_blocks(self):
         from app.server import build_messages_for_streaming
-        body = "\n".join(f"l{i}" for i in range(80))
-        blk = _fence("mcp_file_read", "🔐 file read: x.py", "python", body)
+        # A different body per message: an identical body recurring later is
+        # elided as redundant (plan_elisions), which is not what this checks.
+        bodies = ["\n".join(f"m{i}l{k}" for k in range(80)) for i in range(5)]
         hist = []
         for i in range(5):
+            blk = _fence("mcp_file_read", "🔐 file read: x.py", "python", bodies[i])
             hist.append({"type": "human", "content": f"q{i}"})
             hist.append({"type": "ai", "content": f"a{i}\n\n{blk}\n\nend{i}"})
         msgs = build_messages_for_streaming("new question", hist, [], "conv-seam-1")
         assistant = [m for m in msgs if m.get("role") == "assistant"]
         assert len(assistant) == 5
-        for m in assistant:
+        for m, body in zip(assistant, bodies):
             txt = _text_of(m["content"])
             assert not FENCE_RE.search(txt), "rendered tool fence reached the model"
             assert 'tool="mcp_file_read"' in txt
@@ -61,7 +63,7 @@ class TestServerHook:
 
 
 # ---------------------------------------------------------------------------
-# Provider sticky breakpoint
+# Provider history breakpoint
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -109,52 +111,49 @@ def _stamped(messages):
 
 
 PROVIDERS = ["anthropic_provider", "bedrock_provider"]
+# (fixture, breakpoint distance from the end, turns below the length floor,
+#  turns at or just above it).  _turns(n) is 2n-1 messages.
+BOUNDARY = [("anthropic_provider", 2, 1, 2), ("bedrock_provider", 4, 3, 4)]
 
 
-class TestProviderStickyBreakpoint:
+class TestProviderHistoryBreakpoint:
+    """One conversation breakpoint, a fixed distance from the end, on every
+    call.  (A second, sticky breakpoint every N turns was specified here on
+    2026-09-16 and never built; f7a343cb shipped this design instead, see
+    design/tool-result-aging.md "Prompt-cache effect".)"""
 
-    @pytest.mark.parametrize("prov", PROVIDERS)
-    def test_iteration_zero_stamps_sticky_user_message(self, prov, request, monkeypatch):
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "4")
+    @pytest.mark.parametrize("prov,from_end,_below,_at", BOUNDARY)
+    @pytest.mark.parametrize("iteration", [0, 2])
+    def test_one_stamp_at_the_boundary_on_the_first_call_and_in_a_tool_loop(
+            self, prov, from_end, _below, _at, iteration, request):
         p = request.getfixturevalue(prov)
-        msgs = _turns(6)                   # prior user turns 1..5; q4 at index 6
-        out = p.prepare_cache_control(msgs, iteration=0)
-        assert _stamped(out) == [6]
-        assert out[6]["content"][0]["text"] == "q4"
+        msgs = _turns(6)
+        out = p.prepare_cache_control(msgs, iteration=iteration)
+        assert _stamped(out) == [len(msgs) - from_end]
 
-    @pytest.mark.parametrize("prov", PROVIDERS)
-    def test_sticky_position_unchanged_across_consecutive_turns(self, prov, request, monkeypatch):
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "4")
+    @pytest.mark.parametrize("prov,from_end,_below,_at", BOUNDARY)
+    def test_boundary_follows_the_end_of_history_across_turns(
+            self, prov, from_end, _below, _at, request):
         p = request.getfixturevalue(prov)
         picks = [_stamped(p.prepare_cache_control(_turns(n), iteration=0)) for n in (5, 6, 7, 8)]
-        assert picks == [[6], [6], [6], [6]]
-        assert _stamped(p.prepare_cache_control(_turns(9), iteration=0)) == [14]
+        assert picks == [[2 * n - 1 - from_end] for n in (5, 6, 7, 8)]
 
-    @pytest.mark.parametrize("prov", PROVIDERS)
-    def test_too_few_turns_leaves_iteration_zero_unchanged(self, prov, request, monkeypatch):
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "4")
+    @pytest.mark.parametrize("prov,from_end,below,at", BOUNDARY)
+    def test_too_few_messages_are_left_unchanged(self, prov, from_end, below, at, request):
         p = request.getfixturevalue(prov)
-        msgs = _turns(3)
+        msgs = _turns(below)
         assert p.prepare_cache_control(msgs, iteration=0) == msgs
-
-    @pytest.mark.parametrize("prov,tail_from_end", [("anthropic_provider", 2), ("bedrock_provider", 4)])
-    def test_tool_loop_has_sticky_plus_sliding_boundary(self, prov, tail_from_end, request, monkeypatch):
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "4")
-        p = request.getfixturevalue(prov)
-        msgs = _turns(8)                   # 15 messages; sticky at q4 = index 6
-        out = p.prepare_cache_control(msgs, iteration=2)
-        assert _stamped(out) == [6, len(msgs) - tail_from_end]
+        # Positive control: one turn more is stamped.
+        assert _stamped(p.prepare_cache_control(_turns(at), iteration=0)) == [2 * at - 1 - from_end]
 
     @pytest.mark.parametrize("prov", PROVIDERS)
-    def test_sticky_skipped_when_it_would_duplicate_tail_boundary(self, prov, request, monkeypatch):
-        # every=1 makes the sticky pick the last prior user message, which
-        # sits at or after the sliding boundary; one stamp, not two.
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "1")
+    def test_a_marker_already_in_history_is_replaced_not_added_to(self, prov, request):
         p = request.getfixturevalue(prov)
         msgs = _turns(8)
+        msgs[2] = {"role": "user", "content": [
+            {"type": "text", "text": "q2", "cache_control": {"type": "ephemeral"}}]}
         out = p.prepare_cache_control(msgs, iteration=2)
-        assert len(_stamped(out)) <= 2
-        assert len(set(_stamped(out))) == len(_stamped(out))
+        assert len(_stamped(out)) == 1 and 2 not in _stamped(out)
 
     @pytest.mark.parametrize("prov", PROVIDERS)
     def test_kill_switch_disables_everything(self, prov, request, monkeypatch):
@@ -165,9 +164,8 @@ class TestProviderStickyBreakpoint:
         assert p.prepare_cache_control(msgs, iteration=3) == msgs
 
     @pytest.mark.parametrize("prov", PROVIDERS)
-    def test_input_not_mutated(self, prov, request, monkeypatch):
-        monkeypatch.setenv("ZIYA_STICKY_CACHE_EVERY_TURNS", "4")
+    def test_input_not_mutated(self, prov, request):
         p = request.getfixturevalue(prov)
         msgs = _turns(6)
-        p.prepare_cache_control(msgs, iteration=0)
-        assert isinstance(msgs[6]["content"], str)
+        assert _stamped(p.prepare_cache_control(msgs, iteration=0))
+        assert all(isinstance(m["content"], str) for m in msgs)
