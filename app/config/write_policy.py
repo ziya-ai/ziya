@@ -132,6 +132,11 @@ class WritePolicyManager:
         # repeated on every policy check, since _project_root is only set on
         # a successful match.
         self._unresolved_roots: set = set()
+        # Overrides given through merge_env_overrides (the shell subprocess's
+        # spawn env). load_for_project rebuilds the policy from the defaults,
+        # so they are merged again after every load; otherwise the first
+        # write check for a readable project.json would drop them.
+        self._env_overrides: List[Dict[str, Any]] = []
 
     @property
     def policy(self) -> Dict[str, Any]:
@@ -155,6 +160,9 @@ class WritePolicyManager:
                 wp = data.get("settings", {}).get("writePolicy", {})
                 if wp:
                     self._merge(wp)
+
+        for env_overrides in self._env_overrides:
+            self._merge(copy.deepcopy(env_overrides))
 
     # Paths already reported as unreadable.  The read helper is a
     # staticmethod invoked once per candidate project file on every policy
