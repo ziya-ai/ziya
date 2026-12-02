@@ -270,7 +270,7 @@ def _records_from_json_object(obj: Any, record_path: Optional[str], label: str):
 
 
 def _read_path(path: Path, sheet: Optional[str] = None,
-               record_path: Optional[str] = None) -> Any:
+               record_path: Optional[str] = None, format: Optional[str] = None) -> Any:
     """Load a tabular file into a DataFrame.  Raises DatasetError.
 
     Returns ``(df, sheet, record_path)``: the sheet actually read (Excel)
@@ -278,11 +278,14 @@ def _read_path(path: Path, sheet: Optional[str] = None,
     """
     import pandas as pd
 
-    ext = path.suffix.lower()
+    if format is not None and format not in ("csv", "tsv", "json", "jsonl", "parquet"):
+        raise DatasetError(f"Unsupported explicit dataset format: {format!r}")
+    ext = "." + format if format is not None else path.suffix.lower()
     if ext not in TABULAR_EXTENSIONS:
         raise DatasetError(
             f"Unsupported dataset file type {ext!r}. Supported: "
             + ", ".join(sorted(TABULAR_EXTENSIONS))
+            + ". For a known tabular format, pass format explicitly."
         )
     try:
         if ext == ".parquet":
@@ -364,6 +367,7 @@ def register_dataset(
     name: Optional[str] = None,
     sheet: Optional[str] = None,
     record_path: Optional[str] = None,
+    format: Optional[str] = None,
     project_root: Optional[str] = None,
     conversation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -375,12 +379,16 @@ def register_dataset(
     sources = [s for s in (path, records, csv_text) if s is not None]
     if len(sources) != 1:
         raise DatasetError("Provide exactly one of path, records, csv_text")
+    if format is not None and path is None:
+        raise DatasetError("format requires a file path")
 
     source: Dict[str, Any]
     if path is not None:
         path = Path(path)  # accept str or Path from any caller
-        df, used_sheet, used_member = _read_path(path, sheet, record_path)
+        df, used_sheet, used_member = _read_path(path, sheet, record_path, format)
         source = {"kind": "file", "path": str(path)}
+        if format is not None:
+            source["format"] = format
         if used_sheet is not None:
             source["sheet"] = used_sheet
         if used_member is not None:

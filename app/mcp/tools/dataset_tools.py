@@ -12,7 +12,7 @@ enter the prompt.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -50,6 +50,14 @@ class DatasetRegisterInput(BaseModel):
     csv_text: Optional[str] = Field(None, description="Inline CSV/TSV text (delimiter sniffed).")
     name: Optional[str] = Field(None, description="Display name (defaults to file name).")
     sheet: Optional[str] = Field(None, description="Workbook sheet name; required when the workbook has several.")
+    format: Optional[Literal["csv", "tsv", "json", "jsonl", "parquet"]] = Field(
+        None,
+        description="Explicit file format, overriding the filename extension. Requires path; useful for .out or extensionless files.",
+    )
+    record_path: Optional[str] = Field(
+        None,
+        description="For a JSON file, select its table member using dotted keys (e.g. 'run.items'). Required when several tables are present.",
+    )
 
 
 class DatasetRegisterTool(BaseMCPTool):
@@ -91,6 +99,8 @@ class DatasetRegisterTool(BaseMCPTool):
                 csv_text=csv_text,
                 name=kwargs.get("name"),
                 sheet=kwargs.get("sheet"),
+                record_path=kwargs.get("record_path"),
+                format=kwargs.get("format"),
                 project_root=project_root,
                 conversation_id=_conversation_id(),
             )

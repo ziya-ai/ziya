@@ -136,6 +136,10 @@ The model has access to tools it can call autonomously when they would help answ
 
 ### Builtin Tools (no setup required)
 
+For tabular output with an unknown or misleading filename extension, use `dataset_register(path="result.out", format="csv")`. Supported overrides are `csv`, `tsv`, `json`, `jsonl` and `parquet`; the selected format is recorded in provenance. Query the returned dataset ID with `analyze`. Without an override, existing extension-based parsing remains unchanged; no new content guessing is performed.
+
+For JSON files containing several tables, `dataset_register(path="report.json", record_path="run.items")` selects a member using dotted keys and records that selection in dataset provenance. Omitting the selector preserves automatic selection when unambiguous; ambiguous files are refused rather than guessed.
+
 | Tool | What it does |
 |---|---|
 | `file_read` | Read files from your project |
