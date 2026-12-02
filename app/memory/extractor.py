@@ -31,6 +31,21 @@ from app.config.env_registry import ziya_env
 # as an archived row (see the UPDATE branch below).
 UPDATE_LOG_FILENAME = "updates.jsonl"
 
+def _update_refusal(target_mem, candidate_layer) -> Optional[str]:
+    """Reason a comparator UPDATE must not be applied, or None.
+
+    The comparator prompt already says a memory with a different layer label
+    is never the same claim, but the model does not always hold to it: 2 of
+    the 5 destructive live UPDATEs between 2026-11-09 and 11-18 replaced a
+    domain_context memory with a decision (cosine 0.60 and 0.66).  A rule the
+    prompt states and the model breaks is enforced here instead.
+    """
+    old_layer = getattr(target_mem, "layer", None)
+    if old_layer and candidate_layer and old_layer != candidate_layer:
+        return f"cross-layer {old_layer}->{candidate_layer}"
+    return None
+
+
 # Memory.corroborated_by is a display list capped to the last N ids.
 _CORROBORATED_BY_CAP = 5
 
@@ -2054,6 +2069,14 @@ async def run_post_conversation_extraction(
                     target_id = decision.get("target_id")
                     if target_id:
                         target_mem = store.get(target_id)
+                        refusal = _update_refusal(target_mem, layer) if target_mem else None
+                        if refusal:
+                            # The candidate is kept: it falls through to the
+                            # ADD path as a probationary proposal, and the
+                            # target memory is left untouched and uncredited.
+                            logger.info(f"🧠 UPDATE refused ({refusal}): {target_id} kept; "
+                                        f"candidate proposed instead: {content[:60]}")
+                            target_mem = None
                         if target_mem:
                             # Keep the superseded text: archive a copy under a
                             # fresh id.  The live id stays on the new content so
