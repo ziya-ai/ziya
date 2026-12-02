@@ -10,6 +10,7 @@ The tool uses the Bedrock Converse API with the nova_grounding
 systemTool under the hood.  Results include inline citations.
 """
 
+import asyncio
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
@@ -61,6 +62,18 @@ class NovaWebSearchTool(BaseMCPTool):
     # Pydantic schema for input validation
     InputSchema = NovaWebSearchInput
 
+    @staticmethod
+    def _search(query: str, system_prompt: Optional[str]):
+        """Run the grounded query and return its GroundingResult.
+
+        Synchronous: builds the boto3 client on first use and makes a
+        blocking ``converse`` call that lasts as long as the web search.
+        ``execute`` runs it through ``asyncio.to_thread``.
+        """
+        from app.services import grounding
+        return grounding.get_grounding_service().query(
+            query, system_prompt=system_prompt)
+
     async def execute(self, **kwargs) -> Any:
         """Execute a web search via Nova grounding."""
         # Pop workspace path injected by the streaming executor
@@ -75,10 +88,9 @@ class NovaWebSearchTool(BaseMCPTool):
         logger.info(f"🌐 NovaWebSearch: Searching for: {query[:100]}")
 
         try:
-            from app.services.grounding import get_grounding_service
-
-            service = get_grounding_service()
-            result = service.query(query.strip(), system_prompt=system_prompt)
+            # Off the event loop: a blocking Bedrock call.
+            result = await asyncio.to_thread(
+                self._search, query.strip(), system_prompt)
 
             formatted = result.format_for_tool_result()
 
