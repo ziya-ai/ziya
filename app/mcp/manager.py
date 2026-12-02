@@ -634,8 +634,12 @@ class MCPManager:
         return self._lifecycle_lock
 
     async def initialize(self) -> bool:
-        """Acquire the lifecycle lock, then run initialization. PenPal #131."""
+        """Initialize once under the lifecycle lock; shutdown permits a reload."""
         async with self._get_lifecycle_lock():
+            # Other callers may have queued while startup was connecting.
+            # Serialization alone must not let each replace the live clients.
+            if self.is_initialized:
+                return True
             return await self._initialize_locked()
 
     async def _initialize_locked(self) -> bool:

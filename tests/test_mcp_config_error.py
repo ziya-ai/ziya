@@ -98,7 +98,8 @@ class TestMCPConfigError:
         await _initialize_with_fixed_path(manager)
         assert manager.config_error is not None
 
-        # Now point to the good config and reinitialize
+        # Deliberate reload follows the same shutdown/init path as the API.
+        await manager.shutdown()
         manager.config_path = good_config_file
         await _initialize_with_fixed_path(manager)
 

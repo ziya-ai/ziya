@@ -155,6 +155,8 @@ Also known as: web search, web grounding, integrated web search with citations (
 
 Connect any MCP-compatible server to give the model additional capabilities — shell access, internal APIs, databases, and more.
 
+Repeated startup requests reuse the initialized MCP manager and its clients. An explicit reinitialization shuts down existing connections before loading the configuration again.
+
 <!-- cap: mcp-server-config-loading -->
 MCP servers are configured in `mcp_config.json`. Ziya uses the **first existing** `mcp_config.json` among these three locations (there is no cross-file merge):
 
