@@ -2953,26 +2953,17 @@ export const sendPayload = async (
                         console.error('Error stack:', (error as any)?.stack);
                         console.error('Last chunk before error:', chunk?.substring(0, 200));
 
-                        // Save partial content so the user doesn't lose work, then
-                        // auto-retry.  The retry handler in StreamedContent strips this
-                        // sentinel message and re-issues the request transparently.
-                        if (currentContent && currentContent.trim() && !isAborted) {
-                            const partialMessage: Message = {
-                                role: 'assistant',
-                                content: currentContent + '\n\n<span class="stream-interruption-sentinel"></span>',
-                                _timestamp: Date.now()
-                            };
-                            addMessageToConversation(partialMessage, conversationId, !isStreamingToCurrentConversation);
-                            console.log('💾 Saved partial content on abort:', currentContent.length, 'characters');
-                            // Fire auto-retry after a short delay so state settles.
-                            setTimeout(() => {
-                                window.dispatchEvent(new CustomEvent('retryStreamInterruption', {
-                                    detail: { conversationId }
-                                }));
-                            }, 800);
-                        } else {
-                            message.error('Stream reading error. Check JS console for details.');
-                        }
+                        // The turn is a server-side task and this connection was
+                        // one subscriber to it, so nothing is saved or re-sent
+                        // here.  ChatTurnReattachWatcher rejoins the turn (the
+                        // replay starts from its first frame) and saves this
+                        // partial only if the server no longer has the turn
+                        // (utils/streamBreakRecovery.ts).
+                        announceStreamBroken({
+                            conversationId,
+                            partialContent: currentContent,
+                            serverMessageId,
+                        });
 
                         errorOccurred = true;
                         removeStreamingConversation(conversationId);
@@ -3071,6 +3062,13 @@ export const sendPayload = async (
             } else {
                 // Fallback for browsers without Web Locks API
                 result = await readStream();
+            }
+
+            // The relay ended this turn itself (a restart, nobody attached).
+            // The watcher asks the server why and sends the question again
+            // when it was nobody's decision (utils/turnAutoResume.ts).
+            if (streamEndReason && !isAborted && !errorOccurred) {
+                announceTurnFailed({ conversationId, cause: 'stream_end', reason: streamEndReason });
             }
 
             // After successful streaming, update with final content

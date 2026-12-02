@@ -1937,6 +1937,9 @@ app.include_router(commands_api.router)
 app.include_router(extras_api.router)
 app.include_router(schedules_api.router)
 app.include_router(schedules_api.status_router)
+# Background turn streams over one connection (design/chat-turn-mux.md).
+from app.agents.chat_turn_mux import router as chat_turn_mux_router
+app.include_router(chat_turn_mux_router)
 app_logger.info("Session management API routes loaded")
 
 # Import and include model routes

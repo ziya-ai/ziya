@@ -35,9 +35,12 @@ describe('readStream inner catch', () => {
         expect(head).toMatch(/return isAborted \? 'Response generation stopped by user\.' : ''/);
     });
 
-    it('a genuine read error still logs and toasts', () => {
+    it('a genuine read error still logs, and is announced for recovery', () => {
+        // The toast moved: ChatTurnReattachWatcher rejoins the turn and
+        // reports only when that fails (utils/streamBreakRecovery.ts).
         const logAt = SRC.indexOf("console.error('❌ Error reading stream:'");
-        const after = SRC.slice(logAt, logAt + 3000);
-        expect(after).toContain("message.error('Stream reading error. Check JS console for details.')");
+        expect(logAt).toBeGreaterThan(-1);
+        const after = SRC.slice(logAt, SRC.indexOf('break;', logAt));
+        expect(after).toContain('announceStreamBroken({');
     });
 });
