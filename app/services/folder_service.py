@@ -535,19 +535,28 @@ def collect_documentation_file_keys(dir_path: str, is_inside_workspace: bool, us
     a large project root auto-includes the root README without pulling in every
     nested README.md in the tree.
     """
+    from app.utils.gitignore_parser import parse_gitignore_patterns
+
+    # Match the project file tree's rules. Explicit external imports keep
+    # their existing behavior rather than inheriting another project's rules.
+    should_ignore = parse_gitignore_patterns(
+        get_ignored_patterns(user_codebase_dir) if is_inside_workspace else [])
     keys: list = []
     for root, dirs, files in os.walk(dir_path):
         depth = root[len(dir_path):].count(os.sep)
         if depth >= max_depth:
             dirs[:] = []
             continue
-        dirs[:] = [d for d in dirs if not d.startswith('.')]
+        dirs[:] = [d for d in dirs if not d.startswith('.')
+                   and not should_ignore(os.path.join(root, d) + os.sep)]
         doc_files = {'AGENTS.md', 'README.md'}
         if readme_root_only and depth > 0:
             doc_files = {'AGENTS.md'}
         for fname in files:
             if fname in doc_files:
                 full = os.path.join(root, fname)
+                if should_ignore(full):
+                    continue
                 if is_inside_workspace:
                     key = os.path.relpath(full, user_codebase_dir).replace(os.sep, '/')
                 else:
