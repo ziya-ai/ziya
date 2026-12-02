@@ -5019,6 +5019,12 @@ export function ChatProvider({ children }: ChatProviderProps) {
             return null;
         }
 
+        // A turn held for its diffs to be applied has a finished response
+        // that is not a stored message until the turn ends.  Taken before
+        // the first await: if the hold ends meanwhile, `source` (captured
+        // above) still lacks the message and this copy stands in for it.
+        const held = heldResponseMessage(conversationId, streamedContentMapRef.current);
+
         // Resolve the source's FULL message history (local → IDB → server) via
         // the shared hydration helper.  Sidebar rows are shells (bodies
         // stripped), and a never-opened conversation lives only on the server.
@@ -5048,6 +5054,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 return null;
             }
             source = { ...source, messages: res.messages } as typeof source;
+            if (held) {
+                source = { ...source, messages: [...source.messages, { ...held, id: uuidv4() }] } as typeof source;
+            }
         }
 
         const newId = uuidv4();
