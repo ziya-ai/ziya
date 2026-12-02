@@ -7,13 +7,23 @@ import { StreamedContentProvider } from './StreamedContentContext';
 import { Conversation, Message, ConversationFolder } from "../utils/types";
 import type { TaskBinding } from '../types/task_binding';
 import { v4 as uuidv4 } from "uuid";
-import { isDuplicateMessage } from '../utils/messageDedup';
+import { isDuplicateMessage, serverCheckpointIndex } from '../utils/messageDedup';
 import { db } from '../utils/db';
 import { buildSearchPattern } from '../utils/searchPattern';
 import * as syncMerge from '../utils/syncMerge';
 import { readConversationsByIds } from '../utils/idbTargetedRead';
+import { detectProjectSwitch } from '../utils/projectSwitchDetect';
+import {
+    addMissingConversations, conversationFromServerChat,
+    createdConversationIds, createdConversationsProject,
+    answerLanded, applyOrganizedMetadata, refreshSettledConversation,
+    settledCreatedIds, startedChildIds,
+    listedInProject, unknownServerTurnIds,
+} from '../utils/backendCreatedConversations';
 import { forkLineageFields } from '../utils/lineage';
+import { heldResponseMessage } from '../utils/heldResponse';
 import { detectIncompleteResponse } from '../utils/responseUtils';
+import { outcomeOfTurnStatus } from '../utils/unreadOutcome';
 import { importWithRetry } from '../utils/lazyWithRetry';
 // `uiMessage` alias for scopes where a local `message` parameter shadows the
 // antd export (addMessageToConversation takes a Message argument named
@@ -22,13 +32,17 @@ import { message, message as uiMessage } from 'antd';
 import { recoverShellMessages, isKnownCompleteShell, partitionHeldMessages, composerTextFromHeld } from '../utils/shellRecovery';
 import { loadHeldMessages, saveHeldMessages, clearHeldMessages, heldMessagesKey } from '../utils/heldMessageStore';
 import { dispatchComposerInject } from '../utils/composerInject';
+import { foreignHomeProject, appendToHomeProject } from '../utils/foreignConversation';
 import { useTheme } from './ThemeContext';
 import { useConfig } from './ConfigContext';
 import { useProject, readLastProjectId } from './ProjectContext';
 import { projectSync } from '../utils/projectSync';
 import { isInstanceHalted, onInstanceHalt } from '../utils/instanceIdentity';
 import { selectDirtyConversations, flushPendingDirtyOnPagehide } from '../utils/pagehideFlush';
-import { CHAT_TURN_ORPHANED_EVENT, ownedStreamIds } from '../utils/chatTurnReattach';
+import { registerFlightGauge } from '../utils/flightRecorder';
+import {
+    ACTIVE_CHAT_TURNS_EVENT, CHAT_TURN_ORPHANED_EVENT, ownedStreamIds,
+} from '../utils/chatTurnReattach';
 import { getTabState, setTabState } from '../utils/tabState';
 import * as syncApi from '../api/conversationSyncApi';
 import { useServerStatus } from './ServerStatusContext';
@@ -1882,6 +1896,28 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 }
             } catch (e) {
                 console.error('Failed to persist conversation ID during switch:', e);
+            }
+
+            // A conversation this tab does not hold: a ziya:// link to one
+            // the server created (a spawned child) before any sync listed
+            // it.  Every branch below starts from the list entry, so
+            // without this the view stays empty and the running turn is
+            // never attached.  bulk-get resolves the id across projects.
+            if (!convEntry && currentProject?.id) {
+                try {
+                    const fetched = await syncApi.bulkGetChats(currentProject.id, [conversationId]);
+                    const full = fetched?.chats.find(c => c.id === conversationId);
+                    if (full) {
+                        const record = conversationFromServerChat(full, currentProject.id);
+                        setConversations(prev => addMissingConversations(prev, [record]));
+                        knownServerConversationIds.current.add(record.id);
+                        db.saveConversations([record]).catch(err =>
+                            console.warn('📡 BACKEND_CREATED: IndexedDB save failed (non-fatal):', err));
+                        console.log(`📡 BACKEND_CREATED: loaded ${conversationId.substring(0, 8)} from the server on open`);
+                    }
+                } catch (err) {
+                    console.warn('📡 BACKEND_CREATED: fetch on open failed:', err);
+                }
             }
 
             // Lazy-load messages for conversations that only have summary
@@ -4652,18 +4688,164 @@ export function ChatProvider({ children }: ChatProviderProps) {
         projectSync.on('streaming-probe', handleStreamingProbe);
         projectSync.on('streaming-orphaned', handleStreamingOrphaned);
 
+        // Children this tab added whose first turn it may never attach to
+        // (a turn shorter than the attach poll).  ChatTurnReattachWatcher
+        // publishes each result of its running-turn poll; once a child is
+        // neither running on the server nor streaming here, its saved
+        // record is fetched and applied.  refreshSettledConversation
+        // refuses unless the answer has landed and the local copy is
+        // neither newer nor longer, so this cannot regress a conversation.
+        const SETTLE_MAX_TRIES = 5;
+        const unsettled = new Map<string, { owner: string; tries: number }>();
+        let settling = false;
+        const settleCreated = async (statuses: Array<{ conversation_id?: string }>) => {
+            if (settling || unsettled.size === 0) return;
+            settling = true;
+            try {
+                const active = new Set(statuses.map(s => s?.conversation_id || ''));
+                const due = settledCreatedIds(
+                    Array.from(unsettled.keys()), active, streamingConversationsRef.current);
+                const byOwner = new Map<string, string[]>();
+                for (const id of due) {
+                    const owner = unsettled.get(id)?.owner;
+                    if (owner) byOwner.set(owner, [...(byOwner.get(owner) || []), id]);
+                }
+                for (const [owner, ids] of Array.from(byOwner.entries())) {
+                    const fetched = await syncApi.bulkGetChats(owner, ids);
+                    if (!fetched) continue;
+                    for (const id of ids) {
+                        const entry = unsettled.get(id);
+                        if (!entry) continue;   // the effect was torn down meanwhile
+                        entry.tries += 1;
+                        const full = fetched.chats.find(c => c.id === id);
+                        if (full && answerLanded(full)) {
+                            unsettled.delete(id);
+                            setConversations(prev => refreshSettledConversation(prev, full, owner, {
+                                streamingHere: streamingConversationsRef.current.has(id),
+                                viewed: currentConversationRef.current === id,
+                            }));
+                        } else if (entry.tries >= SETTLE_MAX_TRIES) {
+                            unsettled.delete(id);
+                        }
+                    }
+                }
+            } finally {
+                settling = false;
+            }
+        };
+        const onActiveTurns = (e: Event) => {
+            const statuses = (e as CustomEvent).detail?.statuses;
+            if (!Array.isArray(statuses)) return;
+            settleCreated(statuses).catch(err => console.warn('📡 BACKEND_CREATED: settle failed:', err));
+            pullUnknownServerTurns(statuses).catch(err =>
+                console.warn('📡 BACKEND_CREATED: unknown-turn pull failed:', err));
+        };
+        window.addEventListener(ACTIVE_CHAT_TURNS_EVENT, onActiveTurns);
+
+        // Conversations the tool created (chat_spawn, chat_fork) are fetched
+        // by id and added here.  The full sync below cannot do it: it
+        // returns at once while a conversation in this tab is streaming, and
+        // the one that called the tool is.  This only adds conversations the
+        // list does not hold, so it is safe mid-stream.
+        const pullBackendCreated = async (result: any) => {
+            const pid = currentProject?.id;
+            if (!isInitialized || !pid) return;
+            const known = new Set(conversationsRef.current.map(c => c.id));
+            const ids = createdConversationIds(result, known);
+            if (ids.length === 0) return;
+            const owner = createdConversationsProject(result, pid);
+            const fetched = await syncApi.bulkGetChats(owner, ids);
+            if (!fetched || fetched.chats.length === 0) return;
+            if (currentProjectIdRef.current !== pid) return;
+            const records = fetched.chats.map(c => conversationFromServerChat(c, owner));
+            setConversations(prev => addMissingConversations(prev, records));
+            records.forEach(r => knownServerConversationIds.current.add(r.id));
+            startedChildIds(result).filter(id => records.some(r => r.id === id))
+                .forEach(id => unsettled.set(id, { owner, tries: 0 }));
+            console.log(`📡 BACKEND_CREATED: added ${records.length} conversation(s) to the sidebar`);
+            try {
+                await db.saveConversations(records);
+                projectSync.post('conversations-changed', { ids: records.map(r => r.id) });
+            } catch (err) {
+                console.warn('📡 BACKEND_CREATED: IndexedDB save failed (non-fatal):', err);
+            }
+        };
+
         // A conversation_organize tool changed folders or chat metadata on
         // the server mid-turn (chatApi.ts raises this from tool_display).
-        // Pull both now so the sidebar — and the in-memory copy that the
-        // post-turn save will push back — reflect the server's version.
-        const handleOrganizedFromBackend = () => {
+        // Folders, newly created conversations, and a rename or move of a
+        // conversation already in the list are applied now.  The full sync
+        // is requested as well, but while this tab is streaming it is
+        // skipped and runs when streaming ends.
+        const handleOrganizedFromBackend = (e: Event) => {
+            const detail = (e as CustomEvent).detail;
             handleFoldersChanged();
+            setConversations(prev => applyOrganizedMetadata(prev, detail?.tool, detail?.result));
+            pullBackendCreated(detail?.result).catch(err =>
+                console.warn('📡 BACKEND_CREATED: pull failed:', err));
             syncWithServerRef.current?.()?.catch(err =>
                 console.warn('📡 SERVER_SYNC: organize-triggered sync failed:', err));
         };
+
+        // A running server-started turn in a conversation this tab does not
+        // hold.  pullBackendCreated is one attempt, made only in the tab
+        // that streamed the tool result: a fetch that failed or timed out,
+        // a second tab, or another browser left the conversation off the
+        // list until the full sync, which does not run while anything
+        // streams here.  The watcher's poll names every running turn, so
+        // each result is checked and the missing conversations fetched.
+        const UNKNOWN_TURN_MAX_TRIES = 5;
+        const unknownTurnTries = new Map<string, number>();
+        let pullingUnknown = false;
+        const pullUnknownServerTurns = async (statuses: any[]) => {
+            const pid = currentProject?.id;
+            if (pullingUnknown || !isInitialized || !pid) return;
+            const known = new Set(conversationsRef.current.map(c => c.id));
+            const givenUp = new Set<string>();
+            unknownTurnTries.forEach((n, id) => { if (n >= UNKNOWN_TURN_MAX_TRIES) givenUp.add(id); });
+            const ids = unknownServerTurnIds(statuses, known, givenUp);
+            if (ids.length === 0) return;
+            pullingUnknown = true;
+            try {
+                const fetched = await syncApi.bulkGetChats(pid, ids);
+                // A failed fetch is retried on the next poll and not counted.
+                if (!fetched || currentProjectIdRef.current !== pid) return;
+                const mine = fetched.chats.filter(c => listedInProject(c, pid));
+                const mineIds = new Set(mine.map(c => c.id));
+                const answered = new Set(fetched.chats.map(c => c.id));
+                for (const id of ids) {
+                    if (mineIds.has(id)) continue;
+                    // Another project's: not asked again.  Not found: the
+                    // record may not be indexed yet, so a few more tries.
+                    unknownTurnTries.set(id, answered.has(id)
+                        ? UNKNOWN_TURN_MAX_TRIES
+                        : (unknownTurnTries.get(id) || 0) + 1);
+                }
+                if (mine.length === 0) return;
+                const records = mine.map(c => conversationFromServerChat(c, pid));
+                setConversations(prev => addMissingConversations(prev, records));
+                records.forEach(r => {
+                    knownServerConversationIds.current.add(r.id);
+                    unsettled.set(r.id, { owner: pid, tries: 0 });
+                });
+                console.log(`📡 BACKEND_CREATED: added ${records.length} conversation(s) with a running server turn`);
+                try {
+                    await db.saveConversations(records);
+                    projectSync.post('conversations-changed', { ids: records.map(r => r.id) });
+                } catch (err) {
+                    console.warn('📡 BACKEND_CREATED: IndexedDB save failed (non-fatal):', err);
+                }
+            } finally {
+                pullingUnknown = false;
+            }
+        };
+
         window.addEventListener('conversationOrganizedFromBackend', handleOrganizedFromBackend);
 
         return () => {
+            unsettled.clear();
+            unknownTurnTries.clear();
+            window.removeEventListener(ACTIVE_CHAT_TURNS_EVENT, onActiveTurns);
             // Cancel any pending rAF to prevent setState after unmount
             if (chunkRafId !== null) {
                 cancelAnimationFrame(chunkRafId);
