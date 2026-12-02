@@ -47,6 +47,15 @@ jest.mock('../../context/QuestionContext', () => ({
     ),
 }));
 
+// AppProviders mounts ZiyaLinkNavigator inside the chat-side stack (since
+// 2026-10-01).  It reads Project / ActiveChat / ConversationList, which the
+// stubs above do not provide, so it is a marker here as well; its own
+// behaviour is covered by ziyaLinkNavigator.test.tsx.
+jest.mock('../ZiyaLinkNavigator', () => ({
+    __esModule: true,
+    default: () => <div data-testid="ziya-link-navigator" />,
+}));
+
 import { AppProviders, isHeadlessDiagramPath } from '../AppProviders';
 
 const CHAT_PROVIDERS = [
@@ -66,6 +75,19 @@ describe('AppProviders — headless diagram route', () => {
         for (const id of CHAT_PROVIDERS) {
             expect(screen.queryByTestId(id)).toBeNull();
         }
+        // The link navigator needs the chat-side contexts; it must not be
+        // mounted where they are absent.
+        expect(screen.queryByTestId('ziya-link-navigator')).toBeNull();
+    });
+
+    it('mounts the ziya:// link navigator inside the chat provider', () => {
+        render(
+            <AppProviders pathname="/">
+                <div data-testid="child">app</div>
+            </AppProviders>
+        );
+        const navigator = screen.getByTestId('ziya-link-navigator');
+        expect(screen.getByTestId('chat-provider')).toContainElement(navigator);
     });
 
     it('mounts the full chat-side stack on the app root', () => {
