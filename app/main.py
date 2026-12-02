@@ -16,7 +16,7 @@ import subprocess
 import warnings
 from typing import Optional
 
-from app.utils.logging_utils import logger
+from app.utils.logging_utils import logger, uvicorn_log_config
 from app.utils.process_utils import configure_stdio, env_hint
 from app.utils.version_util import get_current_version, get_latest_version
 from app.utils import install_lock
@@ -674,7 +674,11 @@ def start_server(args):
             # to happen here, once the server has returned: on the main
             # thread, after lifespan shutdown, with the listening socket closed.
             from app.utils import update_watch
-            server = uvicorn.Server(uvicorn.Config(app, host=bind_host, port=args.port))
+            # uvicorn's own loggers (access log on stdout, `uvicorn` on
+            # stderr) do not propagate to ours; without this they keep plain
+            # StreamHandlers that write on the event loop.
+            server = uvicorn.Server(uvicorn.Config(app, host=bind_host, port=args.port,
+                                                   log_config=uvicorn_log_config()))
             update_watch.set_server(server)
             try:
                 server.run()
