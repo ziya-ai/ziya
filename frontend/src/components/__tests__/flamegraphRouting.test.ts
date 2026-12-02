@@ -73,7 +73,10 @@ describe('flamegraph fence routing crosses every seam', () => {
 
     it('the model is taught the vocabulary (prompt line + built-in skill)', () => {
         // Without these, both ends work but nothing ever emits the fence.
-        expect(read('app/agents/prompts.py')).toMatch(/\(flamegraph\)/);
+        // The prompt names the renderer on a trigger line ("<request> -> <renderer>").
+        // The older "(<renderer>)" capability list was removed to keep the
+        // always-on block under its token budget (commit 60d8a53e).
+        expect(read('app/agents/prompts.py')).toMatch(/^- .*-> flamegraph\b/m);
         expect(read('app/data/built_in_skills.py')).toMatch(/'flame_graphs'/);
     });
 });
