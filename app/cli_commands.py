@@ -9,7 +9,8 @@ subparsers).  Keep this module free of any non-stdlib import.
 import difflib
 from typing import Optional, Sequence
 
-TOP_LEVEL_COMMANDS = frozenset({"chat", "ask", "review", "explain", "task", "shadow", "schedule"})
+TOP_LEVEL_COMMANDS = frozenset({"chat", "ask", "review", "explain", "task", "shadow", "schedule",
+                                "jobs", "ledger"})
 
 
 def unknown_command_message(extra_args: Sequence[str]) -> Optional[str]:
