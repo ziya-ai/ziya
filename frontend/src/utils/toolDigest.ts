@@ -116,6 +116,18 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+/** Collection keys whose singular is not the key minus a trailing "s". */
+const IRREGULAR_PLURALS: Record<string, string> = { children: 'child', people: 'person' };
+
+/** Singular and plural of a collection key ("issues", "children", "result"). */
+function nounForms(key: string): { one: string; many: string } {
+    const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+    const m = /^(.*?)([a-z]+)$/.exec(words);
+    const last = m ? m[2] : words;
+    if (IRREGULAR_PLURALS[last]) return { one: (m ? m[1] : '') + IRREGULAR_PLURALS[last], many: words };
+    return /s$/.test(words) ? { one: words.replace(/s$/, ''), many: words } : { one: words, many: `${words}s` };
+}
+
 function parseJsonish(raw: string): { value: unknown; ok: boolean; looksJson: boolean } {
     const t = raw.trim();
     const looksJson = t.startsWith('{') || t.startsWith('[');
@@ -126,10 +138,10 @@ function parseJsonish(raw: string): { value: unknown; ok: boolean; looksJson: bo
 }
 
 /** The largest array of objects reachable at depth 1, with its wrapper count. */
-function findCollection(value: unknown): { items: Record<string, unknown>[]; total: number; noun: string } | null {
+function findCollection(value: unknown): { items: Record<string, unknown>[]; total: number; noun: { one: string; many: string } } | null {
     const objects = (a: unknown): a is Record<string, unknown>[] =>
         Array.isArray(a) && a.length > 0 && a.every(isRecord);
-    if (objects(value)) return { items: value, total: value.length, noun: 'item' };
+    if (objects(value)) return { items: value, total: value.length, noun: nounForms('items') };
     if (!isRecord(value)) return null;
     let best: { key: string; items: Record<string, unknown>[] } | null = null;
     for (const [k, v] of Object.entries(value)) {
@@ -141,8 +153,7 @@ function findCollection(value: unknown): { items: Record<string, unknown>[]; tot
         const c = value[ck];
         if (typeof c === 'number' && c >= best.items.length) { total = c; break; }
     }
-    const noun = best.key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/s$/, '');
-    return { items: best.items, total, noun };
+    return { items: best.items, total, noun: nounForms(best.key) };
 }
 
 function idField(items: Record<string, unknown>[]): string | null {
@@ -209,8 +220,8 @@ function digestCollection(value: unknown, raw: string, truncated = false): ToolD
     const id = idField(c.items);
     const shown = c.items.length;
     const headline = c.total > shown
-        ? `${c.total} ${c.noun}s matched, showing ${shown}`
-        : plural(shown, c.noun);
+        ? `${c.total} ${c.noun.many} matched, showing ${shown}`
+        : `${shown} ${shown === 1 ? c.noun.one : c.noun.many}`;
     const chips = enumChips(c.items);
     if (truncated) chips.unshift({ label: 'output truncated', tone: 'warn' });
     const d: ToolDigest = {
