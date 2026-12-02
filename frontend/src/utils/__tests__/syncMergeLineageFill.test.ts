@@ -23,7 +23,10 @@ const sc = (over: Partial<ServerChatSummary> = {}): ServerChatSummary => ({
 });
 const local = (over: Partial<LocalShell> = {}): LocalShell => ({
     id: 'cont-1', title: 'Cont', messages: [{}],
-    lastAccessedAt: NOW - 30_000, _version: NOW - 30_000, ...over,
+    lastAccessedAt: NOW - 30_000, _version: NOW - 30_000,
+    // Same as sc()'s, so the forward-only lastActiveAt fill
+    // (syncMergeLastActiveAt.test.ts) is not what makes a case 'set'.
+    lastActiveAt: NOW - 60_000, ...over,
 });
 
 describe('mergeServerChat: lineage fill on the local-newer branch', () => {
@@ -51,5 +54,26 @@ describe('mergeServerChat: lineage fill on the local-newer branch', () => {
 
     test('no lineage on either side stays keep-local (no per-cycle churn)', () => {
         expect(mergeServerChat(sc(), local(), ctx).action).toBe('keep-local');
+    });
+
+    test('spawnedBy absent locally is filled from the summary', () => {
+        const d = mergeServerChat(
+            sc({ branchedFrom: 'p', lineageKind: 'handoff', spawnedBy: 'p' }),
+            local({ branchedFrom: 'p', lineageKind: 'handoff' }), ctx,
+        );
+        expect(d.action).toBe('set');
+        if (d.action !== 'set') return;
+        expect(d.record.spawnedBy).toBe('p');
+        expect(d.record._version).toBe(NOW - 30_000);
+    });
+
+    test('a server-newer summary carries spawnedBy onto the record', () => {
+        const d = mergeServerChat(
+            sc({ spawnedBy: 'p', _version: NOW - 10_000, lastActiveAt: NOW - 10_000 }),
+            local(), ctx,
+        );
+        expect(d.action).toBe('set');
+        if (d.action !== 'set') return;
+        expect(d.record.spawnedBy).toBe('p');
     });
 });

@@ -48,6 +48,10 @@ const local = (over: Partial<LocalShell> = {}): LocalShell => ({
     title: 'Hello',
     messages: [{}, {}, {}, {}],
     lastAccessedAt: NOW - 30_000,
+    // Same as sc()'s.  A local record with no lastActiveAt adopts the
+    // server's even when local wins on _version (syncMergeLastActiveAt.test.ts),
+    // which would turn every "keep-local" case below into a 'set'.
+    lastActiveAt: NOW - 60_000,
     _version: NOW - 30_000,
     ...over,
 });

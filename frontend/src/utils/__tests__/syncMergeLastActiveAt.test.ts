@@ -43,6 +43,13 @@ describe('mergeServerChat: lastActiveAt on the keep-local side', () => {
         expect(d.record._version).toBe(500);
     });
 
+    it('a local record with none adopts it once, then stops (no per-cycle churn)', () => {
+        const d = mergeServerChat(server() as any, local({ lastActiveAt: undefined }) as any, ctx) as any;
+        expect(d.action).toBe('set');
+        expect(d.record.lastActiveAt).toBe(480);
+        expect(mergeServerChat(server() as any, d.record, ctx).action).toBe('keep-local');
+    });
+
     it('never moves lastActiveAt backwards', () => {
         const d = mergeServerChat(server({ lastActiveAt: 5 }) as any, local() as any, ctx) as any;
         expect(d.action).toBe('keep-local');
