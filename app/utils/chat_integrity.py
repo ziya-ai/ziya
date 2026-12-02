@@ -74,6 +74,9 @@ class ChatCopy:
     is_global: Optional[bool]
     last_active: int
     message_count: int
+    # One signature per message (role + normalized text), in order.  What
+    # decides whether a copy is a disposable clone of the canonical one.
+    msg_sigs: tuple = ()
 
     @property
     def owner_matches_dir(self) -> bool:
@@ -90,12 +93,41 @@ class DuplicateSet:
     chat_id: str
     copies: List[ChatCopy]
     canonical: ChatCopy
+    # Copies whose messages are all in the canonical one (identical, a prefix
+    # of it, or empty): removing them loses nothing.
     shadows: List[ChatCopy] = field(default_factory=list)
+    # Copies holding messages the canonical one lacks -- a branch that
+    # diverged, a longer tail, or a different conversation under the same id.
+    # Reconcile never deletes these; they are reported for a person to sort.
+    conflicts: List[ChatCopy] = field(default_factory=list)
     # A group id present on a shadow but missing from the canonical copy —
     # salvageable metadata that reconciliation restores before deleting the
     # shadow, so no grouping is lost.
     salvageable_group_id: Optional[str] = None
     salvageable_is_global: Optional[bool] = None
+
+
+def _message_sig(msg: object) -> str:
+    """Content signature of one message: role plus whitespace-normalized text.
+
+    Message ids are not used: clones made by the old bulk-sync path carry
+    regenerated ids for the same content."""
+    import hashlib
+    if not isinstance(msg, dict):
+        return hashlib.sha1(repr(msg).encode()).hexdigest()
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = " ".join(
+            str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content)
+    text = " ".join(str(content or "").split())
+    return hashlib.sha1(f"{msg.get('role')}\0{text}".encode()).hexdigest()
+
+
+def is_contained_in(copy: ChatCopy, canonical: ChatCopy) -> bool:
+    """True when deleting ``copy`` loses no message: it is empty, identical
+    to ``canonical``, or a prefix of it."""
+    n = len(copy.msg_sigs)
+    return n == 0 or copy.msg_sigs == canonical.msg_sigs[:n]
 
 
 def _choose_canonical(copies: List[ChatCopy]) -> ChatCopy:
@@ -145,6 +177,7 @@ def scan_chat_integrity(ziya_home: Path) -> List[DuplicateSet]:
                 is_global=data.get("isGlobal"),
                 last_active=data.get("lastActiveAt") or 0,
                 message_count=len(msgs) if isinstance(msgs, list) else 0,
+                msg_sigs=tuple(_message_sig(m) for m in msgs) if isinstance(msgs, list) else (),
             )
             by_id.setdefault(chat_file.stem, []).append(copy)
 
@@ -153,10 +186,13 @@ def scan_chat_integrity(ziya_home: Path) -> List[DuplicateSet]:
         if len(copies) < 2:
             continue
         canonical = _choose_canonical(copies)
-        shadows = [c for c in copies if c is not canonical]
+        others = [c for c in copies if c is not canonical]
+        shadows = [c for c in others if is_contained_in(c, canonical)]
+        conflicts = [c for c in others if not is_contained_in(c, canonical)]
 
         # Salvage grouping/global metadata: if the canonical copy lost its
         # group (demoted to None) but a shadow still carries one, restore it.
+        # Only from true clones: a conflict may be another conversation.
         salv_group = None
         salv_global = None
         if canonical.group_id is None:
@@ -175,6 +211,7 @@ def scan_chat_integrity(ziya_home: Path) -> List[DuplicateSet]:
             copies=copies,
             canonical=canonical,
             shadows=shadows,
+            conflicts=conflicts,
             salvageable_group_id=salv_group,
             salvageable_is_global=salv_global,
         ))
@@ -218,12 +255,25 @@ def report_dict(dup_sets: List[DuplicateSet]) -> Dict[str, object]:
                 }
                 for s in d.shadows
             ],
+            # Never removed by reconcile: content the canonical copy lacks.
+            "conflicts": [
+                {
+                    "project": s.dir_project_id,
+                    "stated_project_id": s.stated_project_id,
+                    "group_id": s.group_id,
+                    "is_global": s.is_global,
+                    "last_active": s.last_active,
+                    "message_count": s.message_count,
+                }
+                for s in d.conflicts
+            ],
             "salvageable_group_id": d.salvageable_group_id,
             "salvageable_is_global": d.salvageable_is_global,
         })
     return {
         "duplicate_sets": len(dup_sets),
         "shadow_copies": total_shadows,
+        "conflicting_copies": sum(len(d.conflicts) for d in dup_sets),
         "sets_with_salvageable_metadata": salvageable,
         "sets": sets,
     }
@@ -243,6 +293,7 @@ def format_report(dup_sets: List[DuplicateSet]) -> str:
             f"  {d.chat_id}: canonical in {d.canonical.dir_project_id[:8]} "
             f"(group={d.canonical.group_id}, global={d.canonical.is_global}); "
             f"{len(d.shadows)} shadow(s)"
+            + (f"; {len(d.conflicts)} conflicting copy(ies) kept" if d.conflicts else "")
             + (f"; salvage group={d.salvageable_group_id}" if d.salvageable_group_id else "")
             + ("; salvage isGlobal" if d.salvageable_is_global else "")
         )
@@ -302,6 +353,7 @@ def reconcile_chat_integrity(
             "salvaged_group_id": d.salvageable_group_id,
             "salvaged_is_global": d.salvageable_is_global,
             "shadows_removed": removed_paths,
+            "conflicts_kept": [str(c.path) for c in d.conflicts],
         })
 
     result = {
@@ -309,6 +361,7 @@ def reconcile_chat_integrity(
         "duplicate_sets": len(dup_sets),
         "shadows_removed": shadows_removed,
         "metadata_salvaged": metadata_salvaged,
+        "conflicts_kept": sum(len(d.conflicts) for d in dup_sets),
         "dry_run": dry_run,
         "details": details,
     }
@@ -374,6 +427,16 @@ def run_startup_check(ziya_home: Path, auto_reconcile: Optional[bool] = None) ->
                 "metadata_salvaged": 0, "dry_run": not auto_reconcile, "details": []}
 
     total_shadows = sum(len(d.shadows) for d in dup_sets)
+    total_conflicts = sum(len(d.conflicts) for d in dup_sets)
+    if total_conflicts:
+        logger.warning(
+            "chat_integrity: %d copy(ies) share a chat id with another project's "
+            "copy but hold messages it lacks (diverged, or a different "
+            "conversation); reconcile keeps them. Listed under 'conflicts' in "
+            "GET /api/v1/chat-integrity.", total_conflicts,
+        )
+    if not total_shadows:
+        return reconcile_chat_integrity(ziya_home, dry_run=True)
     if auto_reconcile:
         logger.warning(
             "chat_integrity: %d duplicated chat id(s) / %d shadow copy(ies) "
