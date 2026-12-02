@@ -1419,6 +1419,13 @@ const MUIChatHistory = () => {
     conversationTaskBindings,
     getProcessingActivityAt,
   } = useActiveChat();
+  // Assigned during render.  Nothing nested in this component may read
+  // `conversations` or the tree built from it directly: memoised callbacks
+  // keep older renders' closure scopes alive, and a scope that holds one of
+  // these pins that render's copy of every conversation.  Read the refs.
+  // Enforced by context/__tests__/renderScopeCapture.test.ts.
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
 
   const { isDarkMode } = useTheme();
   const rowHeight = useChatRowHeight();
@@ -1653,7 +1660,7 @@ const MUIChatHistory = () => {
   useEffect(() => {
     if (!currentConversationId) return;
 
-    const conversation = conversations.find(c => c.id === currentConversationId);
+    const conversation = conversationsRef.current.find(c => c.id === currentConversationId);
     if (!conversation?.folderId) return;
 
     // Collect this folder and all its ancestors
@@ -1705,14 +1712,45 @@ const MUIChatHistory = () => {
     return () => window.removeEventListener('keydown', handleKeyPress);
   }, []);
 
-  // Save pinned folders to localStorage when they change
+  // Save the remaining browser-local folder pins when they change
   useEffect(() => {
     // Always persist — including the empty case.  Previous "size > 0"
     // guard combined with the mount-only loader above meant unpinning
     // every folder wouldn't save, so reopening the app restored the
     // last non-empty snapshot.
-    localStorage.setItem('ZIYA_PINNED_FOLDERS', JSON.stringify([...pinnedFolders]));
-  }, [pinnedFolders]);
+    localStorage.setItem('ZIYA_PINNED_FOLDERS', JSON.stringify([...legacyPinnedFolders]));
+  }, [legacyPinnedFolders]);
+
+  // Move browser-local folder pins onto the folder record so they sync.
+  // Only folders loaded here can be moved; ids belonging to other
+  // projects stay in the legacy set until that project is open.
+  const migratingPinsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (legacyPinnedFolders.size === 0) return;
+    const due = (folders || []).filter(
+      f => legacyPinnedFolders.has(f.id) && !migratingPinsRef.current.has(f.id));
+    if (due.length === 0) return;
+    due.forEach(f => migratingPinsRef.current.add(f.id));
+    (async () => {
+      const done: string[] = [];
+      for (const f of due) {
+        try {
+          if (!f.pinned) await updateFolder({ ...f, pinned: true });
+          done.push(f.id);
+        } catch (e) {
+          // Leave it in the legacy set; the next folders change retries.
+          migratingPinsRef.current.delete(f.id);
+          console.warn('Folder pin migration failed:', f.id, e);
+        }
+      }
+      if (done.length === 0) return;
+      setLegacyPinnedFolders(prev => {
+        const next = new Set(prev);
+        done.forEach(id => next.delete(id));
+        return next;
+      });
+    })();
+  }, [folders, legacyPinnedFolders, updateFolder]);
 
   // Custom drag implementation
   const createDragGhost = useCallback((text: string): HTMLElement => {
@@ -1758,7 +1796,7 @@ const MUIChatHistory = () => {
       // render-time snapshot, unaffected by the await) so the toast direction
       // matches the menu label, which is also effective-global driven.
       const wasGlobal = conversationIsEffectivelyGlobal(
-        conversations.find(c => c.id === cleanId), folders);
+        conversationsRef.current.find(c => c.id === cleanId), folders);
       await toggleConversationGlobal(cleanId);
       message.success(!wasGlobal ? 'Shared across all projects' : 'Restricted to current project');
     } else {
@@ -1774,7 +1812,7 @@ const MUIChatHistory = () => {
   const handleToggleFlag = useCallback(async (nodeId: string, flagId: string) => {
     if (!nodeId.startsWith('conv-')) return;
     const conversationId = nodeId.substring(5);
-    const conv = conversations.find(c => c.id === conversationId);
+    const conv = conversationsRef.current.find(c => c.id === conversationId);
     const current = conv?.flags || [];
     const next = current.includes(flagId)
       ? current.filter(f => f !== flagId)
@@ -1804,7 +1842,7 @@ const MUIChatHistory = () => {
   const handleSetFlagColor = useCallback(async (nodeId: string, colorId: string | null) => {
     if (!nodeId.startsWith('conv-')) return;
     const conversationId = nodeId.substring(5);
-    const conv = conversations.find(c => c.id === conversationId);
+    const conv = conversationsRef.current.find(c => c.id === conversationId);
     try {
       const { mutateConversationMeta } = await import('../utils/conversationMutations');
       const result = await mutateConversationMeta(
@@ -1878,7 +1916,7 @@ const MUIChatHistory = () => {
     }
 
     // Get the current folder ID before the move to compare
-    const conversationBeforeMove = conversations.find(c => c.id === cleanConversationId);
+    const conversationBeforeMove = conversationsRef.current.find(c => c.id === cleanConversationId);
     const currentFolderId = conversationBeforeMove?.folderId ?? null;
     console.log('🔧 Current folder ID before move:', currentFolderId, 'Target folder ID:', folderId);
 
@@ -1891,7 +1929,7 @@ const MUIChatHistory = () => {
 
       // Defensive check: ensure conversation is active before moving
       // This prevents corrupting conversations that somehow had isActive set to false
-      const conversationToMove = conversations.find(c => c.id === cleanConversationId);
+      const conversationToMove = conversationsRef.current.find(c => c.id === cleanConversationId);
       if (conversationToMove && conversationToMove.isActive === false) {
         console.warn('🔧 DEFENSIVE: Conversation was marked inactive, restoring to active before move');
         // Unified mutation path: hydrates the full record (the sidebar
@@ -1910,7 +1948,7 @@ const MUIChatHistory = () => {
 
       // Force a re-render by checking if the state actually changed
       setTimeout(() => {
-        const updatedConv = conversations.find(c => c.id === cleanConversationId);
+        const updatedConv = conversationsRef.current.find(c => c.id === cleanConversationId);
         console.log('📊 Conversation state after move:', {
           id: cleanConversationId,
           folderId: updatedConv?.folderId,
@@ -2381,7 +2419,7 @@ const MUIChatHistory = () => {
             // For other cases (folder reorder, conv-to-conv), resolve to parent level
             if (targetNodeId?.startsWith('conv-')) {
               const convId = targetNodeId.substring(5);
-              const conv = conversations.find(c => c.id === convId);
+              const conv = conversationsRef.current.find(c => c.id === convId);
               targetNodeId = conv?.folderId || undefined;
             } else {
               const folder = folders.find(f => f.id === targetNodeId);
@@ -2580,7 +2618,7 @@ const MUIChatHistory = () => {
             projectId: currentProject?.id,
             // Brand-new conversations may not be in IDB yet — fall back
             // to the in-memory record only if it isn't a stripped shell.
-            fallback: conversations.find(
+            fallback: conversationsRef.current.find(
               c => c.id === conversationId && !(c as any)._isShell
             ),
           }
@@ -2590,7 +2628,7 @@ const MUIChatHistory = () => {
         // Reflect the rename in sidebar state.  Keep the existing shell
         // entries — only overlay the patched metadata; don't inject the
         // hydrated full record (sidebar state holds shells by design).
-        setConversations(conversations.map(conv =>
+        setConversations(conversationsRef.current.map(conv =>
           conv.id === conversationId
             ? { ...conv, title: newValue, _version: result.conversation?._version }
             : conv
@@ -2655,16 +2693,16 @@ const MUIChatHistory = () => {
         const performDelete = async () => {
             try {
               console.debug('Deleting conversation:', {
-                folderId: conversations.find(c => c.id === conversationId)?.folderId,
+                folderId: conversationsRef.current.find(c => c.id === conversationId)?.folderId,
                 id: conversationId,
-                currentActive: conversations.filter(c => c.isActive).length,
+                currentActive: conversationsRef.current.filter(c => c.isActive).length,
                 isCurrentConversation: conversationId === currentConversationId
               });
 
               // Delete from server first (cross-port sync)
-              const projectId = conversations.find(c => c.id === conversationId)?.projectId;
+              const projectId = conversationsRef.current.find(c => c.id === conversationId)?.projectId;
               // Track the folder this conversation belonged to so we can touch its timestamp
-              const parentFolderId = conversations.find(c => c.id === conversationId)?.folderId;
+              const parentFolderId = conversationsRef.current.find(c => c.id === conversationId)?.folderId;
 
               if (projectId) {
                 const { deleteChat } = await import('../api/conversationSyncApi');
@@ -2674,7 +2712,7 @@ const MUIChatHistory = () => {
 
               // Remove from IndexedDB entirely so no sync path re-pushes it
               await db.deleteConversation(conversationId);
-              const updatedConversations = conversations.filter(
+              const updatedConversations = conversationsRef.current.filter(
                 (conv: any) => conv.id !== conversationId
               );
               // Apply the filter to React state — without this the sidebar
@@ -2716,7 +2754,7 @@ const MUIChatHistory = () => {
         // An empty conversation (no messages yet) has nothing to lose —
         // delete it immediately without asking for confirmation, mirroring
         // the empty-folder fast path below.
-        const targetConversation = conversations.find(c => c.id === conversationId);
+        const targetConversation = conversationsRef.current.find(c => c.id === conversationId);
         const isEmptyConversation = !targetConversation?.messages || targetConversation.messages.length === 0;
 
         if (isEmptyConversation) {
@@ -2742,7 +2780,7 @@ const MUIChatHistory = () => {
     if (!folder) return;
 
     // Count conversations in this folder
-    const conversationsInFolder = conversations.filter(c => c.folderId === nodeId && c.isActive !== false);
+    const conversationsInFolder = conversationsRef.current.filter(c => c.folderId === nodeId && c.isActive !== false);
     const isEmpty = conversationsInFolder.length === 0;
 
     // If folder is empty, delete without confirmation
@@ -2774,10 +2812,10 @@ const MUIChatHistory = () => {
           collectFolderIds(nodeId);
 
           // Remove all conversations belonging to these folders
-          const updatedConversations = conversations.filter(
+          const updatedConversations = conversationsRef.current.filter(
             c => !c.folderId || !allFolderIds.has(c.folderId)
           );
-          const toDelete = conversations.filter(c => c.folderId && allFolderIds.has(c.folderId));
+          const toDelete = conversationsRef.current.filter(c => c.folderId && allFolderIds.has(c.folderId));
           await Promise.all(toDelete.map(c => db.deleteConversation(c.id)));
           setConversations(updatedConversations);
 
@@ -2841,7 +2879,7 @@ const MUIChatHistory = () => {
   // Delegate-level recovery actions (retry / skip) directly from context menu
   const handleDelegateRetry = useCallback(async (nodeId: string) => {
     const convId = nodeId.startsWith('conv-') ? nodeId.substring(5) : nodeId;
-    const conv = conversations.find(c => c.id === convId);
+    const conv = conversationsRef.current.find(c => c.id === convId);
     if (!conv?.delegateMeta) return;
 
     const delegateId = conv.delegateMeta.delegate_id;
@@ -2873,7 +2911,7 @@ const MUIChatHistory = () => {
 
   const handleDelegateSkip = useCallback(async (nodeId: string) => {
     const convId = nodeId.startsWith('conv-') ? nodeId.substring(5) : nodeId;
-    const conv = conversations.find(c => c.id === convId);
+    const conv = conversationsRef.current.find(c => c.id === convId);
     if (!conv?.delegateMeta) return;
 
     const delegateId = conv.delegateMeta.delegate_id;
@@ -3101,7 +3139,7 @@ const MUIChatHistory = () => {
     try {
       localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
         timestamp: new Date().toISOString(),
-        conversationCount: conversations.length,
+        conversationCount: conversationsRef.current.length,
         folderCount: folders.length,
         phase: 'start',
       }));
@@ -3113,7 +3151,7 @@ const MUIChatHistory = () => {
     try {
       localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
         timestamp: new Date().toISOString(),
-        conversationCount: conversations.length,
+        conversationCount: conversationsRef.current.length,
         folderCount: folders.length,
         phase: 'start',
       }));
@@ -3144,7 +3182,7 @@ const MUIChatHistory = () => {
     // a TypeError that kills the React tree (useMemo runs during render,
     // errors propagate above all error boundaries).
     const safeFolders = folders.filter(Boolean);
-    const safeConversations = conversations.filter(Boolean);
+    const safeConversations = conversationsRef.current.filter(Boolean);
 
     // Guard against building a tree before folders have synced. If we have
     // conversations but zero folders, the server/IDB load is still in flight:
@@ -3305,16 +3343,16 @@ const MUIChatHistory = () => {
       try {
         localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
           timestamp: new Date().toISOString(), phase: 'sort-only-start',
-          conversationCount: conversations.length, folderCount: folders.length,
+          conversationCount: conversationsRef.current.length, folderCount: folders.length,
         }));
       } catch {}
       try {
         localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
           timestamp: new Date().toISOString(), phase: 'sort-only-start',
-          conversationCount: conversations.length, folderCount: folders.length,
+          conversationCount: conversationsRef.current.length, folderCount: folders.length,
         }));
       } catch {}
-      const convMap = new Map(conversations.map(c => [c.id, c]));
+      const convMap = new Map(conversationsRef.current.map(c => [c.id, c]));
       const anchoredFolderIds = lastAnchoredIdsRef.current;
       const folderMap = lastFolderMapRef.current;
 
@@ -3819,7 +3857,7 @@ const MUIChatHistory = () => {
     try {
       localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
         timestamp: new Date().toISOString(),
-        conversationCount: conversations.length,
+        conversationCount: conversationsRef.current.length,
         folderCount: folders.length,
         phase: 'complete',
         nodeCount: result.length,
@@ -3884,8 +3922,8 @@ const MUIChatHistory = () => {
     // flatNodes changes due to user expanding/collapsing a folder.
     if (lastScrolledConvIdRef.current === currentConversationId) return;
     const targetNodeId = `conv-${currentConversationId}`;
-    const rowIndex = flatNodes.findIndex(n => n.id === targetNodeId);
-    console.log('🔍 SCROLL_EFFECT:', { hasRef: !!virtualListRef.current, targetNodeId, rowIndex, flatNodesLen: flatNodes.length });
+    const rowIndex = flatNodesRef.current.findIndex(n => n.id === targetNodeId);
+    console.log('🔍 SCROLL_EFFECT:', { hasRef: !!virtualListRef.current, targetNodeId, rowIndex, flatNodesLen: flatNodesRef.current.length });
     if (rowIndex === -1) return;
     virtualListRef.current.scrollToItem(rowIndex, 'smart');
     lastScrolledConvIdRef.current = currentConversationId;
@@ -3904,7 +3942,7 @@ const MUIChatHistory = () => {
     const timer = setTimeout(() => {
       if (!virtualListRef.current) return;
       const targetNodeId = `conv-${currentConversationId}`;
-      const rowIndex = flatNodes.findIndex(n => n.id === targetNodeId);
+      const rowIndex = flatNodesRef.current.findIndex(n => n.id === targetNodeId);
       if (rowIndex !== -1) { virtualListRef.current.scrollToItem(rowIndex, 'smart'); lastScrolledConvIdRef.current = currentConversationId; }
     }, 150);
     return () => clearTimeout(timer);
@@ -3914,13 +3952,13 @@ const MUIChatHistory = () => {
   // guides[i][d] === true means "a sibling at depth d exists below row i",
   // so a vertical guide line should be drawn at that indent level.
   const indentGuides = useMemo(() => {
-    const n = flatNodes.length;
+    const n = flatNodesRef.current.length;
     if (n === 0) return [] as boolean[][];
-    const maxDepth = flatNodes.reduce((m, f) => Math.max(m, f.depth), 0);
+    const maxDepth = flatNodesRef.current.reduce((m, f) => Math.max(m, f.depth), 0);
     const hasNext: boolean[] = new Array(maxDepth + 1).fill(false);
     const guides: boolean[][] = new Array(n);
     for (let i = n - 1; i >= 0; i--) {
-      const depth = flatNodes[i].depth;
+      const depth = flatNodesRef.current[i].depth;
       const flags: boolean[] = [];
       for (let d = 0; d < depth; d++) flags.push(hasNext[d]);
       guides[i] = flags;
@@ -3970,7 +4008,7 @@ const MUIChatHistory = () => {
   // and a pending scroll-to-node.
   useLayoutEffect(() => {
     const cid = currentConversationId || null;
-    const index = cid ? flatNodes.findIndex(n => n.id === `conv-${cid}`) : -1;
+    const index = cid ? flatNodesRef.current.findIndex(n => n.id === `conv-${cid}`) : -1;
     const prev = selectedAnchorRef.current;
     selectedAnchorRef.current = { convId: cid, index, expanded: expandedSet };
     if (!prev || !cid || prev.convId !== cid || prev.expanded !== expandedSet) return;
@@ -4620,15 +4658,15 @@ const MUIChatHistory = () => {
                 listScrollOffsetRef.current = scrollOffset;
                 setListScrollOffset(scrollOffset);
               }}
-              itemKey={(index) => isChatListFooterRow(index, flatNodes.length)
+              itemKey={(index) => isChatListFooterRow(index, flatNodesRef.current.length)
                 ? '__chat-list-footer__'
-                : flatNodes[index].id}
+                : flatNodesRef.current[index].id}
               itemData={{
                 renderRow: (index: number, rowStyle: React.CSSProperties) => {
                 // Footer row. Checked before indexing flatNodes — this index is
                 // past the end of that array.
-                if (isChatListFooterRow(index, flatNodes.length)) {
-                  const box = chatListFooterBox(flatNodes.length, rowHeight, treeContainerHeight);
+                if (isChatListFooterRow(index, flatNodesRef.current.length)) {
+                  const box = chatListFooterBox(flatNodesRef.current.length, rowHeight, treeContainerHeight);
                   return (
                     <div data-testid="chat-list-footer" style={{
                       ...rowStyle,
@@ -4966,7 +5004,7 @@ const MUIChatHistory = () => {
             planName={swarmRecoveryFolder.taskPlan?.name || swarmRecoveryFolder.name || ''}
             delegates={(() => {
               // Build delegate info from conversations in this folder
-              const folderConvs = conversations.filter(c => c.folderId === swarmRecoveryFolder.id);
+              const folderConvs = conversationsRef.current.filter(c => c.folderId === swarmRecoveryFolder.id);
               return folderConvs
                 .filter(c => c.delegateMeta?.role === 'delegate')
                 .map(c => ({

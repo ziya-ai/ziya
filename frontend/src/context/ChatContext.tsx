@@ -270,8 +270,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // the placeholder (it is in the list) it is real and is kept.
         const holdsPlaceholder = !!currentConversationId
             && currentConversationId === placeholderConversationIdRef.current
-            && !conversations.some(c => c.id === currentConversationId);
-        if (!isEphemeralMode && isInitialized && conversations.length > 0 && !conversationIdRestored.current && (!currentConversationId || holdsPlaceholder)) {
+            && !conversationsRef.current.some(c => c.id === currentConversationId);
+        if (!isEphemeralMode && isInitialized && conversationsRef.current.length > 0 && !conversationIdRestored.current && (!currentConversationId || holdsPlaceholder)) {
             conversationIdRestored.current = true; // Mark as restored to prevent re-running
             // loadConversation, not a bare setCurrentConversationId: the
             // restored entry is often a shell the first sync deferred, and
@@ -281,21 +281,21 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 const savedCurrentId = getTabState('ZIYA_CURRENT_CONVERSATION_ID');
                 if (savedCurrentId) {
                     // CRITICAL: Only restore if the conversation actually exists
-                    const conversationExists = conversations.some(c => c.id === savedCurrentId);
+                    const conversationExists = conversationsRef.current.some(c => c.id === savedCurrentId);
                     if (conversationExists) {
                         console.log('🔄 RESTORED: Last active conversation ID:', savedCurrentId);
                         void loadConversation(savedCurrentId);
                     } else {
                         console.warn('⚠️ Saved conversation ID not found in loaded conversations:', savedCurrentId);
                         // Use the most recent conversation instead
-                        const mostRecent = conversations.reduce((a, b) =>
+                        const mostRecent = conversationsRef.current.reduce((a, b) =>
                             (b.lastAccessedAt || 0) > (a.lastAccessedAt || 0) ? b : a
                         );
                         void loadConversation(mostRecent.id);
                     }
-                } else if (conversations.length > 0) {
+                } else if (conversationsRef.current.length > 0) {
                     // No saved ID, use most recent
-                    const mostRecent = conversations.reduce((a, b) =>
+                    const mostRecent = conversationsRef.current.reduce((a, b) =>
                         (b.lastAccessedAt || 0) > (a.lastAccessedAt || 0) ? b : a
                     );
                     void loadConversation(mostRecent.id);
@@ -340,8 +340,24 @@ export function ChatProvider({ children }: ChatProviderProps) {
     const consecutiveRecoveries = useRef<number>(0);
     const MAX_CONSECUTIVE_RECOVERIES = 3;
     const messageUpdateCount = useRef(0);
+    // Assigned during render.  Nothing nested in this component may read
+    // `conversations` (or `currentMessages`) directly: memoised callbacks
+    // keep older renders' closure scopes alive, and a scope that holds the
+    // list pins that render's copy of every conversation.  Read the refs.
+    // Enforced by context/__tests__/renderScopeCapture.test.ts.
     const conversationsRef = useRef(conversations);
+    conversationsRef.current = conversations;
     const streamingConversationsRef = useRef(streamingConversations);
+    // Home project of every conversation that has been open or streaming,
+    // kept across project switches (PROJECT_CLEAR empties `conversations`),
+    // so a message arriving for one after a switch goes home
+    // (utils/foreignConversation.ts).
+    const conversationHomeRef = useRef<Map<string, string>>(new Map());
+    const routedToHomeRef = useRef<Set<string>>(new Set());
+    // The viewed project, read by addMessageToConversation (foreign routing)
+    // and the pagehide flush, neither of which re-binds on a switch.
+    const currentProjectIdRef = useRef<string | null>(currentProject?.id ?? null);
+    currentProjectIdRef.current = currentProject?.id ?? null;
     // Read by the streaming-probe reply, which lives in an effect that must
     // not re-subscribe on every flush.
     const streamedContentMapRef = useRef(streamedContentMap);
@@ -514,7 +530,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
 
     // Clean up scroll state when conversations are deleted
     useEffect(() => {
-        const activeIds = new Set(conversations.map(c => c.id));
+        const activeIds = new Set(conversationsRef.current.map(c => c.id));
         conversationScrollStates.current.forEach((_, id) => {
             if (!activeIds.has(id)) {
                 conversationScrollStates.current.delete(id);
@@ -523,9 +539,17 @@ export function ChatProvider({ children }: ChatProviderProps) {
     }, [conversations]);
 
     useEffect(() => {
-        conversationsRef.current = conversations;
         streamingConversationsRef.current = streamingConversations;
     }, [conversations, streamingConversations]);
+
+    useEffect(() => {
+        const ids = new Set<string>(streamingConversations);
+        if (currentConversationId) ids.add(currentConversationId);
+        ids.forEach(id => {
+            const c = conversationsRef.current.find(x => x.id === id);
+            if (c?.projectId) conversationHomeRef.current.set(id, c.projectId);
+        });
+    }, [conversations, streamingConversations, currentConversationId]);
 
     const updateProcessingState = useCallback((conversationId: string, state: ProcessingState) => {
         setProcessingStates(prev => {
@@ -1473,7 +1497,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
             console.log('Adding model change system message:', modelChangeMessage);
 
             // Add the message to the conversation
-            const existingConversation = conversations.find(c => c.id === currentConversationId);
+            const existingConversation = conversationsRef.current.find(c => c.id === currentConversationId);
             console.log('Current conversation state:', {
                 conversationId: currentConversationId,
                 hasConversation: !!existingConversation,
@@ -1519,7 +1543,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         const shouldSkipRecovery = (
             recoveryInProgress.current ||
             timeSinceLastRecovery < RECOVERY_COOLDOWN ||
-            (conversations.length > 0 && conversations.length === conversationsRef.current.length)
+            conversationsRef.current.length > 0
         );
 
         try {
@@ -1578,7 +1602,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
             };
 
             // Clear unread flag from current conversation before creating new one
-            const updatedConversations = conversations.map(conv =>
+            const updatedConversations = conversationsRef.current.map(conv =>
                 conv.id === currentConversationId
                     ? { ...conv, hasUnreadResponse: false }
                     : conv
@@ -1733,11 +1757,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
             // Memory state is project-filtered and should NOT be used for recovery
             // If we used the filtered state, we'd delete other projects' conversations!
             console.log('🔄 RECOVERY: Using database as source of truth, not filtered memory state');
-            console.log(`📊 RECOVERY: Current project has ${conversations.length} conversations (filtered view)`);
+            console.log(`📊 RECOVERY: Current project has ${conversationsRef.current.length} conversations (filtered view)`);
             console.log(`📊 RECOVERY: Database has ${dbConversations.length} total conversations (all projects)`);
 
             // Recovery should not use filtered memory state - skip recovery during project view
-            const memoryActive = conversations.filter(c => c.isActive !== false).length;
+            const memoryActive = conversationsRef.current.filter(c => c.isActive !== false).length;
             const dbActive = dbConversations.filter(c => c.isActive !== false).length;
 
             // Only recover if there's a significant difference AND we can identify the cause
@@ -1760,7 +1784,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
 
                     // CRITICAL FIX: Check if current conversation is in DB before nuking memory
                     const currentConvInDB = dbConversations.find(c => c.id === currentConversationId);
-                    const currentConvInMemory = conversations.find(c => c.id === currentConversationId);
+                    const currentConvInMemory = conversationsRef.current.find(c => c.id === currentConversationId);
 
                     if (!currentConvInDB && currentConvInMemory && currentConvInMemory.messages.length > 0) {
                         console.error(`🚨 RECOVERY BLOCKED: Current conversation ${currentConversationId.substring(0, 8)} not in DB but has ${currentConvInMemory.messages.length} messages!`);
@@ -2398,14 +2422,14 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // conversation leak.
         const refIsForeign = currentMessagesOwnerRef.current !== '' &&
             currentMessagesOwnerRef.current !== currentConversationId;
-        if (!currentConversationId || conversations.length === 0) {
+        if (!currentConversationId || conversationsRef.current.length === 0) {
             if (refIsForeign) {
                 currentMessagesRef.current = [];
                 currentMessagesOwnerRef.current = '';
             }
             return currentMessagesRef.current;
         }
-        const conv = conversations.find(c => c.id === currentConversationId);
+        const conv = conversationsRef.current.find(c => c.id === currentConversationId);
         if (!conv) {
             // Conversation is not present in state — filtered/purged by sync,
             // a lazy-load race, or stranded after a server-side empty-shell
@@ -2467,6 +2491,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
         currentMessagesRef.current = messages;
         return messages;
     }, [conversations, currentConversationId]);
+    const currentMessagesValueRef = useRef(currentMessages);
+    currentMessagesValueRef.current = currentMessages;
 
     // Enhanced initialization with corruption detection and recovery
     const initializeWithRecovery = useCallback(async () => {
@@ -2589,7 +2615,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 }
             }
 
-            if (savedConversations.length > 0 && conversations.length === 0) {
+            if (savedConversations.length > 0 && conversationsRef.current.length === 0) {
                 console.log('🔄 FORCE LOAD: shells loaded, state was empty');
                 setConversations(scopedShells);
             }
@@ -2733,8 +2759,6 @@ export function ChatProvider({ children }: ChatProviderProps) {
     // backgrounding and bfcache entry, and cannot be cancelled.  Reads the
     // same refs the timers read, so nothing here can push a record the
     // debounce would not have pushed two seconds later.
-    const currentProjectIdRef = useRef<string | null>(null);
-    currentProjectIdRef.current = currentProject?.id ?? null;
     useEffect(() => {
         const onPageHide = () => {
             if (dualWriteTimerRef.current) { clearTimeout(dualWriteTimerRef.current); dualWriteTimerRef.current = null; }
@@ -4674,7 +4698,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // Only set a placeholder ID if we're initialized and still don't have one.
         // No conversation record is created; the restore effect replaces the
         // placeholder if a saved conversation turns up in the list later.
-        if (!currentConversationId && isInitialized && conversations.length === 0) {
+        if (!currentConversationId && isInitialized && conversationsRef.current.length === 0) {
             console.log('📝 No conversations loaded, creating initial conversation');
             const placeholderId = uuidv4();
             placeholderConversationIdRef.current = placeholderId;
@@ -4704,9 +4728,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
     useEffect(() => {
         if (!isInitialized || !currentConversationId) return;
         if (isProjectSwitching || isLoadingConversation) return;
-        if (conversations.length === 0) return;
+        if (conversationsRef.current.length === 0) return;
         if (streamingConversationsRef.current.has(currentConversationId)) return;
-        if (conversations.some(c => c.id === currentConversationId)) return;
+        if (conversationsRef.current.some(c => c.id === currentConversationId)) return;
 
         // Grace period: don't switch away from a conversation that was set as
         // active very recently (within 60s).  This covers the race where a
@@ -4725,7 +4749,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // Active conversation has gone missing.  Pick a replacement from
         // the current project (or globals), preferring most-recently-accessed.
         const pid = currentProject?.id;
-        const candidates = conversations.filter(c =>
+        const candidates = conversationsRef.current.filter(c =>
             c.isActive !== false &&
             (!pid || c.projectId === pid || conversationIsEffectivelyGlobal(c, folders))
         );
@@ -5298,7 +5322,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         await updateFolder(updatedFolder);
 
         // 2. Move all conversations in this folder to the target project
-        const conversationsInFolder = conversations.filter(c => c.folderId === folderId);
+        const conversationsInFolder = conversationsRef.current.filter(c => c.folderId === folderId);
         console.log(`📁 Moving ${conversationsInFolder.length} conversations with folder`);
 
         const movedIds: string[] = [];
@@ -5374,9 +5398,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
         setConversationTaskBindings,
         setConversations,
         setIsStreaming,
-        conversations,
+        conversations: conversationsRef.current,
         currentConversationId,
-        currentMessages,
+        currentMessages: currentMessagesValueRef.current,
         setCurrentConversationId,
         addMessageToConversation,
         loadConversationAndScrollToMessage,
@@ -5516,11 +5540,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
         (window as any).debugChatContext = () => {
             console.info('=== CHAT CONTEXT DEBUG ===');
             console.info('Current Conversation ID:', currentConversationId);
-            console.info('Total conversations in memory:', conversations.length);
-            console.info('Active conversations in memory:', conversations.filter(c => c.isActive !== false).length);
-            console.info('Inactive conversations in memory:', conversations.filter(c => c.isActive === false).length);
+            console.info('Total conversations in memory:', conversationsRef.current.length);
+            console.info('Active conversations in memory:', conversationsRef.current.filter(c => c.isActive !== false).length);
+            console.info('Inactive conversations in memory:', conversationsRef.current.filter(c => c.isActive === false).length);
 
-            const currentConv = conversations.find(c => c.id === currentConversationId);
+            const currentConv = conversationsRef.current.find(c => c.id === currentConversationId);
             console.info('Current conversation in memory:', currentConv ? {
                 id: currentConv.id,
                 title: currentConv.title,
@@ -5530,11 +5554,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
             } : 'NOT FOUND IN MEMORY');
 
             console.info('\n=== CONVERSATION LIST ===');
-            conversations.forEach((conv, idx) => {
+            conversationsRef.current.forEach((conv, idx) => {
                 console.info(`${idx + 1}. ${conv.id.substring(0, 8)} - "${conv.title.substring(0, 30)}" - isActive: ${conv.isActive}, messages: ${conv.messages.length}`);
             });
 
-            return { conversations, currentConversationId, currentConv };
+            return { conversations: conversationsRef.current, currentConversationId, currentConv };
         };
 
         // Debug helper to check IndexedDB directly
