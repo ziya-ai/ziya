@@ -1,5 +1,6 @@
 import { Conversation, ConversationFolder, SearchResult, MessageMatch, SearchOptions } from './types';
 import { stripToShell } from './conversationShell';
+import { withUnreadCleared, clearUnreadInShellSnapshot } from './unreadState';
 import { v4 as uuidv4 } from 'uuid';
 import { purgeExpiredConversations } from './retentionPurge';
 import { message } from 'antd';
@@ -78,6 +79,7 @@ interface DB {
     saveConversations(conversations: Conversation[]): Promise<void>;
     saveConversation(conversation: Conversation): Promise<void>;
     getConversation(id: string): Promise<Conversation | null>;
+    markConversationRead(id: string): Promise<boolean>;
     deleteConversation(id: string): Promise<void>;
     getConversations(): Promise<Conversation[]>;
     getConversationShells(): Promise<Conversation[]>;
@@ -139,6 +141,20 @@ class ConversationDB implements DB {
     private markShellsDirty(ids: string[]): void {
         if (ids.length > ConversationDB.SHELL_CACHE_DIRTY_LIMIT) { this.invalidateShellCache(); return; }
         for (const id of ids) this.shellCacheDirtyIds.add(id);
+    }
+    // Mark ids dirty around a write.  The mark on entry covers a read that
+    // starts while the write is pending.  It is not enough alone: a
+    // getConversationShells call landing before the transaction commits
+    // clears the mark, re-reads the pre-write record and caches it, and
+    // nothing marks the id again until the TTL.  The second mark, made once
+    // the write has settled, makes the next read pick up what was written.
+    private async withShellsDirty<T>(ids: string[], write: () => Promise<T>): Promise<T> {
+        this.markShellsDirty(ids);
+        try {
+            return await write();
+        } finally {
+            this.markShellsDirty(ids);
+        }
     }
 
     // localStorage key for the persisted shell cache.  Keyed by DB name so
@@ -612,7 +628,11 @@ class ConversationDB implements DB {
     }
 
     async saveConversations(conversations: Conversation[]): Promise<void> {
-        this.markShellsDirty(conversations.map(c => c.id).filter(Boolean) as string[]);
+        const ids = conversations.map(c => c.id).filter(Boolean) as string[];
+        return this.withShellsDirty(ids, () => this._saveConversationsUnmarked(conversations));
+    }
+
+    private async _saveConversationsUnmarked(conversations: Conversation[]): Promise<void> {
         if (!this.db || !this.db.objectStoreNames.contains(STORE_NAME)) {
             try {
                 await this.init();
@@ -993,7 +1013,12 @@ class ConversationDB implements DB {
      * guard to prevent regressions.
      */
     async saveConversation(conversation: Conversation): Promise<void> {
-        if (conversation?.id) this.markShellDirty(conversation.id);
+        return this.withShellsDirty(
+            conversation?.id ? [conversation.id] : [],
+            () => this._saveConversationUnmarked(conversation));
+    }
+
+    private async _saveConversationUnmarked(conversation: Conversation): Promise<void> {
         if (!this.db || !this.db.objectStoreNames.contains(STORE_NAME)) {
             try { await this.init(); } catch { throw new Error('Database not initialized'); }
             if (!this.db) throw new Error('Database not initialized');
@@ -1063,6 +1088,65 @@ class ConversationDB implements DB {
     }
 
     /**
+     * Persist that a conversation has been read (hasUnreadResponse = false).
+     *
+     * loadConversation clears the flag in React state only, and queueSave
+     * writes just the ids it is given, so without this the cleared flag
+     * reached IDB only when that conversation was next saved for some other
+     * reason, and the checkmark came back on reload.  Patches the one IDB
+     * record, the in-memory shell cache and the localStorage shell snapshot
+     * (what a reload within five minutes seeds from).  The version stamp and
+     * access time are left alone; see utils/unreadState.ts.
+     * Returns true if the IDB record was changed.
+     */
+    async markConversationRead(id: string): Promise<boolean> {
+        if (this.shellCache) {
+            const cached = withUnreadCleared(this.shellCache.get(id));
+            if (cached) this.shellCache.set(id, cached);
+        }
+        try {
+            const patched = clearUnreadInShellSnapshot(
+                localStorage.getItem(this.shellCacheLSKey), id);
+            if (patched) localStorage.setItem(this.shellCacheLSKey, patched);
+        } catch {
+            // localStorage may be full or blocked; not fatal.
+        }
+
+        if (!this.db || !this.db.objectStoreNames.contains(STORE_NAME)) {
+            try { await this.init(); } catch { return false; }
+            if (!this.db) return false;
+        }
+
+        const writeFn = (): Promise<boolean> => new Promise<boolean>((resolve) => {
+            let wrote = false;
+            const tx = this.db!.transaction([STORE_NAME], 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const req = store.get(id);
+            req.onsuccess = () => {
+                const existing = req.result;
+                // Same validity check getConversation applies.
+                if (!existing?.id || !Array.isArray(existing.messages)) return;
+                const next = withUnreadCleared(existing);
+                if (!next) return;
+                try {
+                    store.put(next, id);
+                    wrote = true;
+                } catch (e) {
+                    console.debug('markConversationRead put skipped (tx inactive):', e);
+                }
+            };
+            tx.oncomplete = () => resolve(wrote);
+            tx.onerror = () => resolve(false);
+            tx.onabort = () => resolve(false);
+        });
+
+        if (navigator.locks) {
+            return navigator.locks.request(LOCK.write, () => writeFn());
+        }
+        return writeFn();
+    }
+
+    /**
      * Delete a single conversation by ID.
      */
     async deleteConversation(id: string): Promise<void> {
@@ -1077,7 +1161,7 @@ class ConversationDB implements DB {
         store.delete(id);
 
         return new Promise<void>((resolve, reject) => {
-            tx.oncomplete = () => resolve();
+            tx.oncomplete = () => { this.markShellDirty(id); resolve(); };
             tx.onerror = () => reject(tx.error);
         });
     }
@@ -1285,12 +1369,15 @@ class ConversationDB implements DB {
             });
         };
 
+        // Ids marked while the scan runs belong to writes it may not have
+        // seen, so only the ids that were dirty before it are cleared.
+        const dirtyBeforeScan = Array.from(this.shellCacheDirtyIds);
         const shells = navigator.locks
             ? await navigator.locks.request(LOCK.read, { mode: 'shared' }, () => readFn())
             : await readFn();
         this.shellCache = new Map(shells.map(s => [s.id, s]));
         this.shellCacheTs = Date.now();
-        this.shellCacheDirtyIds.clear();
+        for (const id of dirtyBeforeScan) this.shellCacheDirtyIds.delete(id);
         this._persistShellCacheToLS();
         // Return a clone so caller mutations don't affect the cached copy.
         return shells.map(c => ({ ...c }));
@@ -1695,7 +1782,7 @@ class ConversationDB implements DB {
                     { ...conv, folderId, lastAccessedAt: Date.now(), _version: Date.now() },
                     conversationId
                 );
-                putRequest.onsuccess = () => resolve(true);
+                putRequest.onsuccess = () => { this.markShellDirty(conversationId); resolve(true); };
                 putRequest.onerror = () => reject(putRequest.error);
             };
 
