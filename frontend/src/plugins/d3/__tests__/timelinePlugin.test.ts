@@ -69,6 +69,20 @@ describe('timeline plugin — spec routing', () => {
     });
 });
 
+describe('timeline plugin — registration (the other seam)', () => {
+    it('the lazy plugin registry loads this wrapper under the same name', () => {
+        // A wrapper nothing loads renders nothing: D3Renderer finds plugins
+        // through registry.ts only.
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const fs = require('fs'), path = require('path');
+        const registry = fs.readFileSync(path.join(__dirname, '..', 'registry.ts'), 'utf8');
+        expect(registry).toContain(`name: '${timelinePlugin.name}'`);
+        expect(registry).toMatch(/import\('\.\/timelinePlugin'\)\)\.timelinePlugin/);
+        // Control: the sibling entry this one sits beside is found the same way.
+        expect(registry).toMatch(/import\('\.\/railroadPlugin'\)\)\.railroadPlugin/);
+    });
+});
+
 describe('timeline plugin — the d3 hand-off (the seam)', () => {
     it('renders an SVG when given a real d3, proving the instance reaches the engine', () => {
         const c = renderWith(SPEC);
@@ -176,14 +190,24 @@ describe('timeline plugin — mounting', () => {
         // The engine draws the title INSIDE the svg, where it participates in
         // the vertical frame. The sibling railroad wrapper does add HTML
         // headings, so copying that shape here would show the title twice.
+        //
+        // The Source toggle (addDiagramActions, added to every d3 wrapper
+        // after this test was written) keeps the raw definition in a hidden
+        // <pre>; that is the spec text, not a heading, so it and the button
+        // row are left out of "outside the svg".
         const c = renderWith(SPEC);
         const outside = [...c.children]
+            .filter(el => !el.matches('.diagram-source-view, .diagram-actions'))
             .flatMap(el => [...el.childNodes])
             .filter(n => n.nodeName !== 'svg' && n.nodeName !== 'SVG')
             .map(n => n.textContent || '')
             .join(' ');
         expect(outside).not.toContain('Interwar Europe');
         expect(c.querySelector('svg')!.textContent).toContain('Interwar Europe');
+        // The view that holds the svg was inspected (the filter above did not
+        // remove everything), and the wrapper mounted the shared actions.
+        expect(c.firstElementChild!.querySelector('svg')).not.toBeNull();
+        expect(c.querySelector('.diagram-source-view')!.textContent).toContain('Interwar Europe');
     });
 
     it('replaces prior content instead of appending on a re-render', () => {

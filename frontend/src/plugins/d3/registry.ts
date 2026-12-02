@@ -96,6 +96,11 @@ const pluginMetadata: PluginMetadata[] = [
     loader: async () => (await import('./flamegraphPlugin')).flamegraphPlugin
   },
   {
+    name: 'timeline-renderer',
+    priority: 6,
+    loader: async () => (await import('./timelinePlugin')).timelinePlugin
+  },
+  {
     // Satellites, orbits, coverage and beams on a 3D globe (globe.gl/three.js,
     // satellite.js).  WebGL; the chunk is ~1.2 MB and loads on first use.
     name: 'orbit-renderer',
