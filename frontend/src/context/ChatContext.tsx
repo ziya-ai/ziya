@@ -430,7 +430,10 @@ export function ChatProvider({ children }: ChatProviderProps) {
         }
 
         // STEP 2: Check for actual content (not just spinner)
-        const streamedContent = streamedContentMap.get(currentConversationId) || '';
+        // Through the ref: naming streamedContentMap here puts it in every
+        // render's scope, and chained old scopes then each pin one
+        // generation of every streaming conversation's text.
+        const streamedContent = streamedContentMapRef.current.get(currentConversationId) || '';
         const hasContent = streamedContent.trim().length > 0;
 
         if (!hasContent) {

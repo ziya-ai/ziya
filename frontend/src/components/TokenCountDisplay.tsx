@@ -113,6 +113,12 @@ export const TokenCountDisplay = memo(() => {
     const tokenCalculationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     const { folders, checkedKeys, getFolderTokenCount, accurateTokenCounts } = useFolderContext();
     const { currentMessages, currentConversationId, isStreaming } = useActiveChat();
+    // Closures below read the messages through this ref and never name the
+    // variable.  Every closure of one render shares one scope, and memoised
+    // callbacks kept from older renders chain those scopes together, so a
+    // captured message array is held once per link, for the life of the tab.
+    const messagesRef = useRef(currentMessages);
+    messagesRef.current = currentMessages;
     const { currentFolderId, folders: chatFolders, folderFileSelections } = useConversationList();
     const [totalTokenCount, setTotalTokenCount] = useState(0);
     // Server-side context pressure: the fraction of the limit the provider
@@ -835,7 +841,8 @@ export const TokenCountDisplay = memo(() => {
     }, [previousMessagesRef, currentConversationId]);
 
     const updateChatTokens = useCallback(async () => {
-        if (!currentMessages || currentMessages.length === 0) {
+        const messages = messagesRef.current;
+        if (!messages || messages.length === 0) {
             setChatTokenCount(0);
             lastMessageCount.current = 0;
             lastMessageContent.current = '';
@@ -848,11 +855,11 @@ export const TokenCountDisplay = memo(() => {
         setIsLoading(true);
         try {
             // Only count tokens for non-muted messages
-            const activeMessages = currentMessages.filter(msg => msg.muted !== true);
-            console.debug('Token count calculation:', { totalMessages: currentMessages.length, activeMessages: activeMessages.length });
-            const tokens = await getTokenCountForMessages(currentMessages);
+            const activeMessages = messages.filter(msg => msg.muted !== true);
+            console.debug('Token count calculation:', { totalMessages: messages.length, activeMessages: activeMessages.length });
+            const tokens = await getTokenCountForMessages(messages);
             setChatTokenCount(tokens);
-            lastMessageCount.current = currentMessages.length;
+            lastMessageCount.current = messages.length;
             // Track a lightweight signature for change detection; images/docs
             // counted server-side so we don't need full text fidelity here.
             lastMessageContent.current = activeMessages.map(m => m.content).join('\n');
@@ -866,15 +873,16 @@ export const TokenCountDisplay = memo(() => {
 
     // update chat tokens only when messages or conversation change
     useEffect(() => {
+        const messages = messagesRef.current;
         // Only log in development mode and not for routine checks
         if (process.env.NODE_ENV === 'development' &&
-            (currentMessages.length > 0 || hasMessagesChanged(currentMessages))) {
+            (messages.length > 0 || hasMessagesChanged(messages))) {
             console.debug('Conversation or messages changed:', {
                 conversationId: currentConversationId
             });
         }
 
-        if (!currentConversationId || currentMessages.length === 0) {
+        if (!currentConversationId || messages.length === 0) {
             // Silently reset token count without logging
             setChatTokenCount(0);
 
@@ -885,7 +893,7 @@ export const TokenCountDisplay = memo(() => {
         }
 
         // Only update tokens if we have messages
-        if (hasMessagesChanged(currentMessages)) {
+        if (hasMessagesChanged(messages)) {
             console.debug('Updating chat tokens for conversation:', currentConversationId);
             // Debounce token updates to avoid blocking UI during conversation switch
             const timeoutId = setTimeout(() => {
@@ -913,7 +921,7 @@ export const TokenCountDisplay = memo(() => {
     // Listen for conversation updates (including mute changes)
     useEffect(() => {
         const handleConversationUpdate = () => {
-            if (currentMessages && currentMessages.length > 0) {
+            if (messagesRef.current && messagesRef.current.length > 0) {
                 updateChatTokens();
             }
         };
@@ -925,11 +933,12 @@ export const TokenCountDisplay = memo(() => {
     // Instead of listening to events, just recalculate whenever messages change
     // This ensures we always use the current muted state
     useEffect(() => {
-        if (currentMessages && currentMessages.length > 0) {
+        const messages = messagesRef.current;
+        if (messages && messages.length > 0) {
             // Per-message id:muted pairs. The interpolations were once rewritten
             // by the inline-math preprocessor into a constant string, which made
             // this effect fire exactly once and never again on mute changes.
-            const currentSignature = currentMessages.map(m => `${m.id}:${m.muted || false}`).join('|');
+            const currentSignature = messages.map(m => `${m.id}:${m.muted || false}`).join('|');
             if (currentSignature !== lastMuteSignatureRef.current) {
                 lastMuteSignatureRef.current = currentSignature;
                 updateChatTokens();
