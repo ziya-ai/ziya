@@ -12,7 +12,9 @@ import {
     SettingOutlined,
     AppstoreOutlined,
     NodeIndexOutlined,
-    ToolOutlined
+    ToolOutlined,
+    FullscreenOutlined,
+    FullscreenExitOutlined
 } from "@ant-design/icons";
 import { useTheme } from '../context/ThemeContext';
 import { AppearancePopover } from './AppearancePopover';
@@ -49,6 +51,12 @@ import { attentionButtonStyle, attentionTooltip, mergeAttention } from '../utils
 import { layoutViewportWidth } from '../utils/uiScale';
 import Conversation from "./Conversation";
 import { CollapsedPanelStrip } from './CollapsedPanelStrip';
+import { useFullscreenView, useFullscreenDrawer } from '../hooks/useFullscreenView';
+import { useComposerTuck } from '../hooks/useComposerTuck';
+import {
+    conversationStepKey, dispatchConversationStep, isMacPlatform,
+    isNewConversationKey, typingInProgress,
+} from '../utils/conversationStep';
 const ShellConfigModal = lazyWithRetry(() => import("./ShellConfigModal"));
 const MCPStatusModal = lazyWithRetry(() => import("./MCPStatusModal"));
 const MCPRegistryModal = lazyWithRetry(() => import("./MCPRegistryModal"));
@@ -191,6 +199,9 @@ export const App: React.FC = () => {
     const currentConversationTitle = currentConversationId
         ? conversations.find(c => c.id === currentConversationId)?.title : undefined;
     const [graphPanelOpen, setGraphPanelOpen] = useState(false);
+    const fullscreenView = useFullscreenView();
+    const fullscreenDrawer = useFullscreenDrawer(fullscreenView.active);
+    const composerTuck = useComposerTuck();
     const [astEnabled, setAstEnabled] = useState(false);
     const [isPanelCollapsed, setIsPanelCollapsed] = useState(() => {
         const saved = localStorage.getItem(PANEL_COLLAPSED_KEY);
@@ -411,6 +422,35 @@ export const App: React.FC = () => {
                 e.preventDefault();
                 window.location.reload();
             }
+            // Ctrl+Shift+F → full-screen view (conversation only)
+            if (e.ctrlKey && e.shiftKey && e.key === 'F') {
+                e.preventDefault();
+                fullscreenView.toggle();
+            }
+            // Ctrl+Shift+H → tuck / show the composer
+            if (e.ctrlKey && e.shiftKey && e.key === 'H') {
+                e.preventDefault();
+                composerTuck.toggle();
+            }
+            // Ctrl+Shift+B → side-panel drawer (full-screen view only)
+            if (e.ctrlKey && e.shiftKey && e.key === 'B') {
+                e.preventDefault();
+                fullscreenDrawer.toggle();
+            }
+            // Cmd+T (Ctrl+T off macOS) → new conversation, in full-screen
+            // view only.  The browser delivers this key to the page only
+            // in native fullscreen (Chromium); elsewhere it opens a tab.
+            if (fullscreenView.active && isNewConversationKey(e, isMacPlatform())) {
+                e.preventDefault();
+                startNewChat();
+            }
+            // Cmd+←/→ (Ctrl off macOS) → previous / next conversation in
+            // side-panel order.  MUIChatHistory owns the order and answers.
+            const step = conversationStepKey(e, isMacPlatform());
+            if (step !== 0 && !typingInProgress(e.target)) {
+                e.preventDefault();
+                dispatchConversationStep(step);
+            }
             if (e.ctrlKey && e.shiftKey && e.key === 'G') {
                 e.preventDefault();
                 setGraphPanelOpen(prev => !prev);
@@ -441,7 +481,8 @@ export const App: React.FC = () => {
         return () => window.removeEventListener('keydown', handleKeyDown);
     // scrollToStart/scrollToEnd are stable useCallbacks keyed on the container
     // ref; listing them keeps the handler honest without re-binding per render.
-    }, [scrollToStart, scrollToEnd]);
+    }, [scrollToStart, scrollToEnd, fullscreenView.toggle, composerTuck.toggle,
+        fullscreenView.active, fullscreenDrawer.toggle, startNewChat]);
 
     // Composer arrow keys (SendChatContainer): Left in an empty composer
     // jumps to the conversation's first message, Right to its latest.  The
@@ -487,7 +528,7 @@ export const App: React.FC = () => {
                 away with the content instead of to .chat-container, the
                 element that actually scrolls.  `clip` keeps the horizontal
                 containment without creating a scrollport. */}
-            <div style={{
+            <div className="ziya-conversation-flow" style={{
                 flex: 1, width: '100%', maxWidth: '100%', overflowX: 'clip'
             }}>
                 <Suspense fallback={<div>Loading conversation...</div>}>
@@ -569,44 +610,7 @@ export const App: React.FC = () => {
                             <h2 style={{
                                 transform: 'translateZ(0)' // force GPU accel
                             }}>
-                                <span 
-                                    key={`z-${isDarkMode ? 'dark' : 'light'}`}
-                                    style={{
-                                    background: isDarkMode
-                                        ? 'linear-gradient(90deg, #b32ca8 0%, #2dd4bf 100%)'
-                                        : 'linear-gradient(90deg, #b32ca8 0%, #0d9488 100%)',
-                                    WebkitBackgroundClip: 'text',
-                                    WebkitTextFillColor: 'transparent',
-                                    backgroundClip: 'text',
-                                    color: 'transparent',
-                                    filter: isDarkMode
-                                        ? 'drop-shadow(0 0 12px rgba(179, 44, 168, 0.4))'
-                                        : 'drop-shadow(0 0 8px rgba(179, 44, 168, 0.2))',
-                                    fontWeight: 800,
-                                    fontSize: '1.3em',
-                                    letterSpacing: '-0.02em',
-                                    fontFamily: 'Georgia, "Times New Roman", serif',
-                                    verticalAlign: 'middle',
-                                    lineHeight: 1,
-                                }}>ℤ</span>
-                                <span 
-                                    key={`iya-${isDarkMode ? 'dark' : 'light'}`}
-                                    style={{
-                                    fontWeight: 700,
-                                    letterSpacing: '0.10em',
-                                    marginLeft: '4px',
-                                    fontSize: '0.92em',
-                                    position: 'relative' as const,
-                                    top: '1px',
-                                    fontFamily: "'Avenir Next', Avenir, Montserrat, 'Trebuchet MS', sans-serif",
-                                    background: isDarkMode
-                                        ? 'linear-gradient(90deg, #8b3aaa 0%, #2dd4bf 100%)'
-                                        : 'linear-gradient(90deg, #8b2a9a 0%, #0d9488 100%)',
-                                    WebkitBackgroundClip: 'text',
-                                    WebkitTextFillColor: 'transparent',
-                                    backgroundClip: 'text',
-                                    color: 'transparent',
-                                }}>iya</span>
+                                {brandMark}
                                 {currentProject && (
                                     <span className="ziya-breadcrumb" data-testid="header-breadcrumb"
                                         title={currentConversationTitle ? `${currentProject.name} / ${currentConversationTitle}` : currentProject.name}>
@@ -671,6 +675,11 @@ export const App: React.FC = () => {
                                     <Button className="ziya-header-btn" type="text" icon={<SwapOutlined rotate={90} />}
                                         onClick={toggleDirection} aria-label="Toggle message order" data-testid="order-toggle" />
                                 </Tooltip>
+                                <Tooltip title="Full-screen view — conversation only (Ctrl+Shift+F)">
+                                    <Button className="ziya-header-btn" type="text" icon={<FullscreenOutlined />}
+                                        onClick={fullscreenView.enter} aria-label="Enter full-screen view"
+                                        data-testid="fullscreen-view-enter" />
+                                </Tooltip>
                                 <AppearancePopover />
                                 {/* Body click = new chat (the common case, one click).  The caret
                                     is the only way to reach the ephemeral variant. */}
@@ -689,13 +698,51 @@ export const App: React.FC = () => {
                                 </Dropdown.Button>
                             </div>
                         </div>
+                    {/* The only chrome in full-screen view. */}
+                    {fullscreenView.active && (
+                        <button className="ziya-fullscreen-exit" onClick={fullscreenView.exit}
+                            aria-label="Exit full-screen view" title="Exit full-screen view (Esc)"
+                            data-testid="fullscreen-view-exit">
+                            <FullscreenExitOutlined />
+                        </button>
+                    )}
+                    {fullscreenView.active && (
+                        <div className="ziya-fullscreen-brand" aria-hidden data-testid="fullscreen-view-brand">
+                            {brandMark}
+                        </div>
+                    )}
+                    {fullscreenView.active && (
+                        <button className={`ziya-fullscreen-panel-arrow${fullscreenDrawer.open ? ' open' : ''}`}
+                            onClick={fullscreenDrawer.toggle}
+                            aria-label={fullscreenDrawer.open ? 'Hide side panel' : 'Show side panel'}
+                            title={`${fullscreenDrawer.open ? 'Hide' : 'Show'} side panel (Ctrl+Shift+B)`}
+                            data-testid="fullscreen-panel-arrow">
+                            <span aria-hidden>{fullscreenDrawer.open ? '◂' : '▸'}</span>
+                        </button>
+                    )}
+                    {/* All that is left of a tucked composer. */}
+                    {composerTuck.tucked && (
+                        <button className={`ziya-composer-restore ${isPanelCollapsed ? 'panel-collapsed' : ''}`}
+                            onClick={composerTuck.show} aria-label="Show composer"
+                            title="Show composer (Ctrl+Shift+H)" data-testid="composer-restore">
+                            <span aria-hidden>▴</span>
+                        </button>
+                    )}
                     <div className={`container ${isPanelCollapsed ? 'panel-collapsed' : ''}`}
                         style={{
                             display: 'flex',
                             width: '100%',
                             overflow: 'hidden'
                         }}>
-                        <FolderTree isPanelCollapsed={isPanelCollapsed} />
+                        {/* Side panel as a drawer: a click on the conversation closes it.
+                            Inside .container: that element is position: fixed, so it is a
+                            stacking context, and the panel's z-index only orders it against
+                            siblings in here.  Outside, the backdrop covered the panel. */}
+                        {fullscreenDrawer.open && (
+                            <div className="ziya-fullscreen-drawer-backdrop" onClick={fullscreenDrawer.hide}
+                                data-testid="fullscreen-drawer-backdrop" />
+                        )}
+                        <FolderTree isPanelCollapsed={isPanelCollapsed && !fullscreenDrawer.open} />
                         <div
                             className="chat-container"
                             ref={chatContainerRef}
@@ -819,7 +866,7 @@ export const App: React.FC = () => {
                             } />
                     </Suspense></LazyChunkBoundary>}
 
-                    <div style={{
+                    <div className="ziya-version-stamp" style={{
                         position: 'fixed',
                         // Kept clear of the window's rounded corner, which
                         // masks anything within its radius (~12px); the tail
