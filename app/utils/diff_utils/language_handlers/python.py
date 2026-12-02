@@ -294,24 +294,8 @@ class PythonHandler(LanguageHandler):
                         duplicates.append(f"{func_name} (lines {line_numbers})")
                         logger.warning(f"Function '{func_name}' appears to be duplicated after diff application at lines {line_numbers}")
             
-            # Also check for methods within classes
-            original_methods = cls._extract_method_definitions(original_content)
-            modified_methods = cls._extract_method_definitions(modified_content)
-            
-            # Check for duplicate methods within the same class
-            for class_name, methods in modified_methods.items():
-                for method_name, occurrences in methods.items():
-                    if len(occurrences) > 1:
-                        # Check if it was already duplicated in the original
-                        original_count = 0
-                        if class_name in original_methods and method_name in original_methods[class_name]:
-                            original_count = len(original_methods[class_name][method_name])
-                        
-                        if len(occurrences) > original_count:
-                            line_numbers = ", ".join(str(line) for line in occurrences)
-                            duplicates.append(f"{class_name}.{method_name} (lines {line_numbers})")
-                            logger.warning(f"Method '{class_name}.{method_name}' appears to be duplicated after diff application at lines {line_numbers}")
-            
+            # The definition index includes class bodies and methods, qualified
+            # by their enclosing scopes; no separate class-name-only pass.
             return bool(duplicates), duplicates
         except Exception as e:
             logger.error(f"Error detecting Python duplicates: {str(e)}")
@@ -344,40 +328,42 @@ class PythonHandler(LanguageHandler):
     @classmethod
     def _extract_function_definitions(cls, content: str) -> Dict[str, List[int]]:
         """
-        Extract function and class definitions from Python content.
+        Extract scope-qualified function, method and class definitions.
         
         Args:
             content: Source code content
             
         Returns:
-            Dictionary mapping function/class names to lists of line numbers where they appear
+            Qualified names mapped to definition line numbers.
         """
         functions = {}
         
         try:
             tree = ast.parse(content)
 
-            # Collect top-level (and nested-function) defs plus class NAMES,
-            # but do NOT descend into class bodies.  ast.walk recurses into
-            # everything, which collected methods as if they were top-level
-            # functions — so e.g. a setUp method in five separate TestCase
-            # classes registered as one duplicated "setUp", a false positive.
-            # Methods are validated separately, class-scoped, by
-            # _extract_method_definitions.
-            def _collect(parent):
+            # A def/class binds its name in the enclosing scope and creates a
+            # new scope for its body. Control-flow blocks do neither.
+            # Give repeated definitions distinct body scopes: existing
+            # shadowed parents must not merge their unrelated local helpers.
+            def _collect(parent, scope=""):
                 for child in ast.iter_child_nodes(parent):
-                    if isinstance(child, ast.ClassDef):
-                        # Record the class name (duplicate-class detection)
-                        # but skip its body — those are methods, not functions.
-                        functions.setdefault(child.name, []).append(child.lineno)
-                    elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        functions.setdefault(child.name, []).append(child.lineno)
-                        # Still descend so nested functions are caught.
-                        _collect(child)
+                    if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        name = f"{scope}.{child.name}" if scope else child.name
+                        occurrences = functions.setdefault(name, [])
+                        occurrences.append(child.lineno)
+                        body_scope = name
+                        if len(occurrences) > 1:
+                            body_scope += f"#{len(occurrences)}"
+                        # Only traverse the body, not decorators/defaults.
+                        for statement in child.body:
+                            _collect_statement(statement, body_scope)
                     else:
-                        # Descend through if/try/with/etc. to reach
-                        # conditionally-defined top-level functions.
-                        _collect(child)
+                        _collect(child, scope)
+
+            def _collect_statement(statement, scope):
+                # Wrap the statement so a def directly in a body is visited
+                # by the same path as one nested inside an if/try/with.
+                _collect(ast.Module(body=[statement], type_ignores=[]), scope)
 
             _collect(tree)
         except Exception as e:

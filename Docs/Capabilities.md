@@ -451,6 +451,8 @@ Also called: backtick unescaping, fence truncation recovery, template-literal es
 **Per-language handlers and post-apply validation.** A pluggable registry of seven handlers (Python, TypeScript, JavaScript, Java, C++, Rust, and a generic fallback) provides language-aware matching, duplicate-structure detection, and match-confidence enhancement. After a patch applies, a validation pass runs against the post-patch file to catch language-level breakage such as unbalanced braces or damaged structure. This covers six real languages plus the generic fallback, and it catches structural breakage — not semantic correctness.
 Also called: language-aware diff, per-language handling, post-apply validation, syntax validation stage, `LanguageHandlerRegistry`. <!-- cap: diff-per-language-validation -->
 
+Python duplicate-definition validation distinguishes enclosing function and class scopes. Independent functions or methods may reuse local helper names; newly repeated definitions within the same scope are still flagged. Existing duplicate counts are tolerated, and control-flow blocks do not create separate scopes.
+
 **Configurable apply thresholds.** The pipeline's tunables are centralised and overridable through `ZIYA_DIFF_*` environment variables: search radius, confidence thresholds (exact/high/medium/low/min), `MAX_OFFSET`, adaptive context sizing, and a `ZIYA_FORCE_DIFFLIB` switch to bypass `patch`/`git apply`. Tuning is global rather than per-file or per-language, and these knobs are aimed at operators rather than everyday users.
 Also called: diff configuration, fuzz thresholds, `ZIYA_DIFF_` env vars, confidence threshold config, search radius config, `MAX_OFFSET`. <!-- cap: diff-config-tunables -->
 
