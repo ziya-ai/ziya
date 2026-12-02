@@ -28,24 +28,27 @@ import { render, act } from '@testing-library/react';
 // ── context / hook stubs ──────────────────────────────────────────────────
 // Mutable so each test can position the viewed conversation independently of
 // the conversation whose turn is ending.
-const activeChat = {
+// The names start with `mock`: babel-plugin-jest-hoist refuses a jest.mock
+// factory that references any other outer variable, and the suite then
+// fails to load.
+const mockActiveChat = {
     streamingConversations: new Set<string>(),
     currentConversationId: 'conv-viewed',
     addMessageToConversation: jest.fn(),
     addStreamingConversation: jest.fn(),
     removeStreamingConversation: jest.fn(),
 };
-const convList = { conversations: [] as any[] };
-const send = jest.fn().mockResolvedValue('ok');
+const mockConvList = { conversations: [] as any[] };
+const mockSend = jest.fn().mockResolvedValue('ok');
 
 jest.mock('../../context/ActiveChatContext', () => ({
-    useActiveChat: () => activeChat,
+    useActiveChat: () => mockActiveChat,
 }));
 jest.mock('../../context/ConversationListContext', () => ({
-    useConversationList: () => convList,
+    useConversationList: () => mockConvList,
 }));
 jest.mock('../../hooks/useSendPayload', () => ({
-    useSendPayload: () => ({ send }),
+    useSendPayload: () => ({ send: mockSend }),
 }));
 
 import { FeedbackRecoveryWatcher } from '../FeedbackRecoveryWatcher';
@@ -59,7 +62,7 @@ import {
 
 /** Render the watcher with `streaming` in flight, then end those turns. */
 function mountWithStreaming(streaming: string[]) {
-    activeChat.streamingConversations = new Set(streaming);
+    mockActiveChat.streamingConversations = new Set(streaming);
     return render(<FeedbackRecoveryWatcher />);
 }
 
@@ -68,7 +71,7 @@ async function setStreaming(
     rerender: (ui: React.ReactElement) => void,
     streaming: string[],
 ) {
-    activeChat.streamingConversations = new Set(streaming);
+    mockActiveChat.streamingConversations = new Set(streaming);
     await act(async () => {
         rerender(<FeedbackRecoveryWatcher />);
     });
@@ -76,12 +79,12 @@ async function setStreaming(
 
 beforeEach(() => {
     __resetFeedbackRetentionForTests();
-    send.mockClear();
-    activeChat.addMessageToConversation.mockClear();
-    activeChat.addStreamingConversation.mockClear();
-    activeChat.removeStreamingConversation.mockClear();
-    activeChat.currentConversationId = 'conv-viewed';
-    convList.conversations = [
+    mockSend.mockClear();
+    mockActiveChat.addMessageToConversation.mockClear();
+    mockActiveChat.addStreamingConversation.mockClear();
+    mockActiveChat.removeStreamingConversation.mockClear();
+    mockActiveChat.currentConversationId = 'conv-viewed';
+    mockConvList.conversations = [
         {
             id: 'conv-away',
             messages: [
@@ -102,8 +105,8 @@ describe('recovery for a conversation the user is NOT looking at', () => {
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
 
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(send.mock.calls[0][0]).toMatchObject({
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        expect(mockSend.mock.calls[0][0]).toMatchObject({
             conversationId: 'conv-away',
             question: 'use the other index',
         });
@@ -114,8 +117,8 @@ describe('recovery for a conversation the user is NOT looking at', () => {
         const { rerender } = mountWithStreaming(['conv-away']);
         // Viewed conversation never changes to conv-away.
         await setStreaming(rerender, []);
-        expect(activeChat.currentConversationId).toBe('conv-viewed');
-        expect(send).toHaveBeenCalledTimes(1);
+        expect(mockActiveChat.currentConversationId).toBe('conv-viewed');
+        expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     it('builds history from that conversation, not the viewed one', async () => {
@@ -123,7 +126,7 @@ describe('recovery for a conversation the user is NOT looking at', () => {
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
 
-        const messages = send.mock.calls[0][0].messages;
+        const messages = mockSend.mock.calls[0][0].messages;
         expect(messages.map((m: any) => m.content)).toEqual([
             'original question',
             'the response',
@@ -131,33 +134,33 @@ describe('recovery for a conversation the user is NOT looking at', () => {
         ]);
     });
 
-    it('marks the send as not streaming to the current conversation', async () => {
+    it('marks the mockSend as not streaming to the current conversation', async () => {
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send.mock.calls[0][0].isStreamingToCurrentConversation).toBe(false);
+        expect(mockSend.mock.calls[0][0].isStreamingToCurrentConversation).toBe(false);
     });
 
     it('adds the message and the streaming marker to that conversation', async () => {
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(activeChat.addMessageToConversation).toHaveBeenCalledWith(
+        expect(mockActiveChat.addMessageToConversation).toHaveBeenCalledWith(
             expect.objectContaining({ role: 'human', content: 'note' }),
             'conv-away',
         );
-        expect(activeChat.addStreamingConversation).toHaveBeenCalledWith('conv-away');
+        expect(mockActiveChat.addStreamingConversation).toHaveBeenCalledWith('conv-away');
     });
 });
 
 describe('recovery for the viewed conversation', () => {
     it('still resubmits, and marks the stream as current', async () => {
-        activeChat.currentConversationId = 'conv-away';
+        mockActiveChat.currentConversationId = 'conv-away';
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(send.mock.calls[0][0].isStreamingToCurrentConversation).toBe(true);
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        expect(mockSend.mock.calls[0][0].isStreamingToCurrentConversation).toBe(true);
     });
 });
 
@@ -165,7 +168,7 @@ describe('cases that must NOT resubmit', () => {
     it('sends nothing when no feedback was retained (negative control)', async () => {
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('sends nothing once the delivery ack has retired the text', async () => {
@@ -173,14 +176,14 @@ describe('cases that must NOT resubmit', () => {
         retireDeliveredFeedback('conv-away', 'delivered fine');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
     });
 
     it('sends nothing while the turn is still streaming', async () => {
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, ['conv-away']);
-        expect(send).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
         expect(hasRetainedFeedback('conv-away')).toBe(true);
     });
 
@@ -188,7 +191,7 @@ describe('cases that must NOT resubmit', () => {
         recordSentFeedback('conv-away', 'for away');
         const { rerender } = mountWithStreaming(['conv-away', 'conv-viewed']);
         await setStreaming(rerender, ['conv-away']);   // only conv-viewed ended
-        expect(send).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
         expect(hasRetainedFeedback('conv-away')).toBe(true);
     });
 
@@ -196,7 +199,7 @@ describe('cases that must NOT resubmit', () => {
         recordSentFeedback('conv-deleted', 'orphaned');
         const { rerender } = mountWithStreaming(['conv-deleted']);
         await setStreaming(rerender, []);
-        expect(send).not.toHaveBeenCalled();
+        expect(mockSend).not.toHaveBeenCalled();
         expect(hasRetainedFeedback('conv-deleted')).toBe(false);
     });
 });
@@ -207,7 +210,7 @@ describe('duplication guards', () => {
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
         await setStreaming(rerender, []);
-        expect(send).toHaveBeenCalledTimes(1);
+        expect(mockSend).toHaveBeenCalledTimes(1);
     });
 
     it('joins several retained texts into a single turn', async () => {
@@ -215,19 +218,19 @@ describe('duplication guards', () => {
         recordSentFeedback('conv-away', 'second point');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(send.mock.calls[0][0].question).toBe('first point\n\nsecond point');
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        expect(mockSend.mock.calls[0][0].question).toBe('first point\n\nsecond point');
     });
 
     it('excludes muted messages from the recovered history', async () => {
-        convList.conversations[0].messages = [
+        mockConvList.conversations[0].messages = [
             { role: 'human', content: 'kept' },
             { role: 'assistant', content: 'muted detour', muted: true },
         ];
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(send.mock.calls[0][0].messages.map((m: any) => m.content))
+        expect(mockSend.mock.calls[0][0].messages.map((m: any) => m.content))
             .toEqual(['kept', 'note']);
     });
 });
@@ -248,12 +251,12 @@ describe('chip notification', () => {
     });
 });
 
-describe('send failure', () => {
+describe('mockSend failure', () => {
     it('clears the streaming marker so the conversation is not stuck', async () => {
-        send.mockRejectedValueOnce(new Error('network down'));
+        mockSend.mockRejectedValueOnce(new Error('network down'));
         recordSentFeedback('conv-away', 'note');
         const { rerender } = mountWithStreaming(['conv-away']);
         await setStreaming(rerender, []);
-        expect(activeChat.removeStreamingConversation).toHaveBeenCalledWith('conv-away');
+        expect(mockActiveChat.removeStreamingConversation).toHaveBeenCalledWith('conv-away');
     });
 });
