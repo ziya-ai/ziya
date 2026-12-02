@@ -1067,7 +1067,7 @@ export const plotlyPlugin: D3RenderPlugin = {
       const opts: any = { format: 'png', scale: 2 };
       if (renderDiv.clientWidth > 0) opts.width = renderDiv.clientWidth;
       if (renderDiv.clientHeight > 0) opts.height = renderDiv.clientHeight;
-      return Plotly.toImage(renderDiv, opts);
+      return plotlyExportImage(Plotly, renderDiv, opts, isDarkMode);
     };
 
     addActionButtons(container, renderDiv, plotlySpec, isDarkMode, Plotly);
@@ -1079,6 +1079,42 @@ export const plotlyPlugin: D3RenderPlugin = {
     }));
   },
 };
+
+/**
+ * The layout for an image that leaves the page (drag-out, Save).  In light
+ * mode on a tinted paper, the surfaces that equal the paper colour become
+ * white; a surface the author set to another colour is kept.  Returns the
+ * SAME object when nothing changes (dark mode, white paper, no matching
+ * surface), and never mutates its input.
+ */
+export function plotlyExportLayout(layout: any, isDarkMode: boolean): any {
+  if (isDarkMode || !layout || typeof layout !== 'object') return layout;
+  const paper = lightChartSurface().toLowerCase();
+  if (paper === '#ffffff') return layout;
+  const isPaper = (c: any): boolean =>
+    typeof c === 'string' && (resolveToHex(c) || '').toLowerCase() === paper;
+  let out: any = layout;
+  const clone = () => { if (out === layout) out = { ...layout }; };
+  for (const key of ['paper_bgcolor', 'plot_bgcolor']) {
+    if (isPaper(layout[key])) { clone(); out[key] = '#ffffff'; }
+  }
+  for (const key of ['polar', 'ternary', 'geo']) {
+    const sub = layout[key];
+    if (sub && typeof sub === 'object' && isPaper(sub.bgcolor)) {
+      clone();
+      out[key] = { ...sub, bgcolor: '#ffffff' };
+    }
+  }
+  return out;
+}
+
+function plotlyExportImage(Plotly: any, gd: any, opts: any, isDarkMode: boolean): Promise<string> {
+  const layout = plotlyExportLayout(gd.layout, isDarkMode);
+  if (layout === gd.layout) return Plotly.toImage(gd, opts);
+  // A figure object has no config of its own; without topojsonURL a geo
+  // figure would fetch its basemap from Plotly's CDN.
+  return Plotly.toImage({ data: gd.data, layout, config: { topojsonURL: PLOTLY_TOPOJSON_URL } }, opts);
+}
 
 function addActionButtons(
   container: HTMLElement,
@@ -1102,9 +1138,9 @@ function addActionButtons(
   const saveBtn = mkBtn('💾 Save', 'plotly-save-button');
   saveBtn.onclick = async () => {
     try {
-      const url = await Plotly.toImage(plotDiv, {
+      const url = await plotlyExportImage(Plotly, plotDiv, {
         format: 'png', width: 1200, height: 800, scale: 2,
-      });
+      }, isDarkMode);
       const a = document.createElement('a');
       a.href = url;
       a.download = `plotly-${Date.now()}.png`;

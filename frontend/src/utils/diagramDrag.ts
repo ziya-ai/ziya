@@ -17,6 +17,7 @@
  */
 
 import { armNativeDrag } from './nativeDragArm';
+import { lightChartSurface } from '../plugins/d3/chartTheme';
 
 export type SvgRasterizer = (
     svgString: string,
@@ -80,6 +81,40 @@ export function resolveBackground(el: Element): string {
         node = node.parentElement;
     }
     return '#ffffff';
+}
+
+function isDarkPage(): boolean {
+    return typeof document !== 'undefined' && document.body.classList.contains('dark');
+}
+
+/**
+ * Background of an image that leaves the page.  Light mode is a paper tone
+ * (linen, warm, cool), which would arrive in Slack or a document as an
+ * off-white rectangle, so the image is white.  Dark mode keeps the nearest
+ * opaque ancestor so light text stays readable.
+ */
+export function exportBackground(el: Element): string {
+    return isDarkPage() ? resolveBackground(el) : '#ffffff';
+}
+
+/**
+ * Replace every use of the paper colour in a serialized SVG with white: the
+ * surfaces a light-mode diagram painted in the page colour (backdrops,
+ * edge-label chips, marker halos).  Matches the 6-digit hex and the opaque
+ * rgb()/rgba() forms; an 8-digit hex that starts with the same digits is a
+ * different colour and is left alone.  White paper, or a colour that is not
+ * a hex, returns the input unchanged.
+ */
+export function whitenPaperSurface(svgString: string, paper: string): string {
+    const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((paper || '').trim());
+    if (!m) return svgString;
+    const hex = (m[1].length === 3 ? m[1].replace(/./g, (c) => c + c) : m[1]).toLowerCase();
+    if (hex === 'ffffff') return svgString;
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    const hexRe = new RegExp(`#${hex}(?![0-9a-f])`, 'gi');
+    const rgbRe = new RegExp(
+        `rgba?\\(\\s*${r}\\s*,\\s*${g}\\s*,\\s*${b}\\s*(?:,\\s*1(?:\\.0+)?\\s*)?\\)`, 'gi');
+    return svgString.replace(hexRe, '#ffffff').replace(rgbRe, 'rgb(255, 255, 255)');
 }
 
 const INLINED_PROPS = [
@@ -259,7 +294,7 @@ function publish(dt: DataTransfer, mime: string, filename: string, dataUrl: stri
  */
 export function attachDiagramDrag(container: HTMLElement, options: DiagramDragOptions = {}): () => void {
     const rasterize = options.rasterize
-        ?? ((s, w, h, sc) => rasterizeSvgToPng(s, w, h, sc, (options.getBackground ?? (() => resolveBackground(container)))()));
+        ?? ((s, w, h, sc) => rasterizeSvgToPng(s, w, h, sc, (options.getBackground ?? (() => exportBackground(container)))()));
     const scale = options.scale ?? Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
     const prepareDelay = options.prepareDelayMs ?? 120;
     const dragSource = options.dragSource ?? container;
@@ -295,16 +330,20 @@ export function attachDiagramDrag(container: HTMLElement, options: DiagramDragOp
     const prepare = (): void => {
         if (disposed) return;
         const svg = currentSvg();
-        const background = (options.getBackground ?? (() => resolveBackground(container)))();
+        const background = (options.getBackground ?? (() => exportBackground(container)))();
         const fingerprint = fingerprintOf(svg, background);
         if (prepared && prepared.fingerprint === fingerprint) return;
 
         const custom = customExport();
         const serialized = svg ? serializeSvgForImage(svg) : null;
         if (!serialized && !custom) return;
+        // Light mode: surfaces drawn in the paper colour leave as white.
+        const svgString = !serialized ? ''
+            : isDarkPage() ? serialized.svgString
+            : whitenPaperSurface(serialized.svgString, lightChartSurface());
         const entry: PreparedSvg = {
             fingerprint,
-            svgString: serialized?.svgString ?? '',
+            svgString,
             width: serialized?.width ?? 0,
             height: serialized?.height ?? 0,
             png: null,
