@@ -50,12 +50,26 @@ describe('bracketLabelLayout', () => {
   });
 
   it('scales the rotated fallback down to fit a short bracket span', () => {
-    const long = 'X'.repeat(120);
-    const tight = bracketLabelLayout(long, 60);
+    // 40 chars is past the horizontal budget (~33) and 260px long at the
+    // rotated base font: it fits a 400px span unscaled and must shrink for a
+    // 200px one.  (The original inputs, 120 chars at 60px and 400px, both
+    // landed on the 6px floor, so "tight < roomy" could never hold.)
+    const long = 'X'.repeat(40);
+    const tight = bracketLabelLayout(long, 200);
     const roomy = bracketLabelLayout(long, 400);
     expect(tight.horizontal).toBe(false);
+    expect(roomy.horizontal).toBe(false);
+    expect(roomy.fontSize).toBe(10);
+    expect(tight.fontSize).toBe(7);
     expect(tight.fontSize).toBeLessThan(roomy.fontSize);
-    expect(tight.fontSize).toBeGreaterThanOrEqual(6);
+  });
+
+  it('never scales the rotated fallback below the 6px floor', () => {
+    const long = 'X'.repeat(120);
+    expect(bracketLabelLayout(long, 60).fontSize).toBe(6);
+    expect(bracketLabelLayout(long, 400).fontSize).toBe(6);
+    // Positive control: the same label with room to spare is not clamped.
+    expect(bracketLabelLayout(long, 800).fontSize).toBe(10);
   });
 
   it('does not throw on a non-string label', () => {
