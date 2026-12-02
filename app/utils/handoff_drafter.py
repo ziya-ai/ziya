@@ -17,6 +17,7 @@ other than the caller's own (see may_target), and the prelude suppresses the
 import uuid
 from typing import Any, Dict, Optional
 
+from app.utils.conversation_selection import FIELD as SELECTION_FIELD
 from app.utils.handoff_prelude import DRAFT_FOR_FIELD
 
 __all__ = ["DRAFT_FOR_FIELD", "drafter_title", "drafter_prompt",
@@ -82,6 +83,12 @@ def new_drafter_record(src: Dict[str, Any], source_id: str, project_id: str,
         "skillIds": [],
         "additionalFiles": [],
         "additionalPrompt": None,
+        # An EMPTY stored selection, not an absent one: a window that opens a
+        # conversation with no stored selection keeps the previous
+        # conversation's checked files (ConversationSelectionSync), and the
+        # previous conversation is the source, whose working set is what
+        # overflowed.  With [] stored the tree clears for the drafter.
+        SELECTION_FIELD: [],
         DRAFT_FOR_FIELD: source_id,
     }
 

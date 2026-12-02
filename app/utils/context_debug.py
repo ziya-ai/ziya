@@ -130,6 +130,13 @@ _OVERFLOW_MARKERS: Tuple[str, ...] = (
     "reduce the length of the messages",
     "input token count exceeds",
     "context window",
+    # Raised by this repo in place of the provider's text: custom_bedrock.py
+    # once the extended-context retry is refused too, and the Anthropic
+    # direct pre-flight estimate.  Both are CONTEXT_LIMIT where they arise;
+    # the client's fallback regex (frontend/src/utils/handoffDrafter.ts)
+    # accepts the same two.
+    "too large even for extended context",
+    "exceeds the model's effective limit",
 )
 
 

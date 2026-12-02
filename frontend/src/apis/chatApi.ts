@@ -3662,41 +3662,47 @@ export async function runBackgroundTurn(
             if (!raw || raw === '[DONE]') continue;
             let evt: any;
             try { evt = JSON.parse(raw); } catch { continue; }
+            opts.onFrame?.(evt);
             // Tool-execution errors arrive as ordinary content; only a
-            // stream-level error means the turn itself failed.
+            // stream-level error means the turn itself failed.  The relayed
+            // error_type rides on the Error as `code` so the caller can
+            // classify it (isContextOverflowError) without matching text.
             if (evt && typeof evt === 'object' && 'error' in evt && evt.error_type !== 'tool_error') {
-                throw new Error(typeof evt.error === 'string' ? evt.error : 'Background turn failed');
+                const err = new Error(typeof evt.error === 'string' ? evt.error : 'Background turn failed');
+                (err as any).code = typeof evt.error_type === 'string' && evt.error_type !== 'unknown' ? evt.error_type : undefined;
+                throw err;
+            }
+            // Kept so a turn that ends without its durable effect can be
+            // explained (utils/handoffDrafter.ts describeNoDraft).
+            if (evt && typeof evt === 'object') {
+                if (typeof evt.content === 'string') outcome.text += evt.content;
+                if (evt.type === 'stream_end' && evt.reason) outcome.endReason = String(evt.reason);
+                const tr = evt.tool_result;
+                if (tr && typeof tr === 'object') {
+                    outcome.toolResults.push({ name: String(tr.tool_name ?? ''), result: String(tr.result ?? '') });
+                }
             }
         }
     }
+    return outcome;
 }
 
-async function getApiResponse(messages: any[], question: string, checkedItems: string[], conversationId: string, signal?: AbortSignal, currentProject?: { id: string; name: string; path: string } | null, activeSkillPrompts?: string, modelOverrides?: Record<string, any>, preferredToolIds?: string[], resolvedModelPin?: ResolvedModelPin | null, background?: boolean) {
+async function getApiResponse(messages: any[], question: string, checkedItems: string[], conversationId: string, signal?: AbortSignal, currentProject?: { id: string; name: string; path: string } | null, activeSkillPrompts?: string, modelOverrides?: Record<string, any>, preferredToolIds?: string[], resolvedModelPin?: ResolvedModelPin | null, background?: boolean, researchMode?: Record<string, string> | null) {
     const messageTuples: string[][] = [];
 
     // Messages are already filtered in SendChatContainer, no need to filter again
-    for (const message of messages) {
-        // Re-inflate drag/dropped document text into the content submitted to
-        // the model.  Document text is stored on message.documents[].text (so
-        // the conversation bubble can render file chips) and is NOT part of
-        // message.content.  On the turn a document is attached SendChatContainer
-        // already prepended the text to the live content, so guard against
-        // double-embedding by checking for the block marker before inflating.
-        // Without this, a conversation reloaded from storage — most visibly when
-        // made global and opened from another project — submits its history with
-        // the attached document content missing entirely.
+    const humansAfter = humansAfterEach(messages);
+    for (let mi = 0; mi < messages.length; mi++) {
+        const message = messages[mi];
+        // Attachments are not part of message.content (the bubble draws them
+        // as chips), so they are added here.  A recent one goes in full; an
+        // older one, or one too large to send, goes as a one-line handle to
+        // its file (design/attachment-handles.md).  The composer has already
+        // added them to the message being sent; contentWithDocuments does
+        // not add a block or handle the content already carries.
         let content = message.content;
         if (message.documents && message.documents.length > 0) {
-            const docBlocks = message.documents
-                .filter((d: any) =>
-                    d && d.text &&
-                    !(typeof content === 'string' && content.includes(`**📄 ${d.filename}:**`)))
-                .map((d: any) => `**📄 ${d.filename}:**\n\`\`\`\n${d.text}\n\`\`\``)
-                .join('\n\n');
-            if (docBlocks) {
-                content = docBlocks +
-                    (typeof content === 'string' && content.trim() ? '\n\n' + content : '');
-            }
+            content = contentWithDocuments(message, humansAfter[mi]);
         }
         // Rendered-image <img> tags are display-only; the server drops them
         // from replayed history, so do not upload them (413 at 20 MB).
