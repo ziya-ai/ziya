@@ -160,13 +160,57 @@ class TestReadlineTimeoutAlignment:
 
     @pytest.mark.asyncio
     async def test_no_tool_timeout_uses_default(self):
-        """tools/call without a timeout param uses default 30s."""
+        """Without a known tool schema, retain the client default of 30s."""
         client, _ = _make_client(lambda req, out: out.feed_line(_ok(req["id"])))
         captured = await _capture_timeout(client, "tools/call", {
             "name": "run_shell_command",
             "arguments": {"command": "echo hi"},
         })
         assert any(t == 30.0 for t in captured), f"Expected 30.0s (no param), got: {captured}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("schema_default, arguments, config_timeout, expected", [
+        (30, {}, None, 40.0),
+        (90, {}, None, 100.0),
+        ("60", {}, None, 70.0),
+        (30, {"timeout": None}, None, 40.0),
+        (90, {"timeout": 5}, None, 30.0),
+        (30, {"timeout": 120}, None, 130.0),
+        (30, {}, 180, 180.0),
+        (None, {}, None, 30.0),
+        ("invalid", {}, None, 30.0),
+    ])
+    async def test_advertised_default_gets_the_explicit_timeout_margin(
+        self, schema_default, arguments, config_timeout, expected,
+    ):
+        from types import SimpleNamespace
+
+        client, _ = _make_client(lambda req, out: out.feed_line(_ok(req["id"])))
+        client.tools = [SimpleNamespace(
+            name="probe",
+            inputSchema={"properties": {"timeout": {"default": schema_default}}},
+        )]
+        if config_timeout is not None:
+            client.server_config["timeout"] = config_timeout
+        captured = await _capture_timeout(client, "tools/call", {
+            "name": "probe", "arguments": arguments,
+        })
+        assert captured == [expected]
+        assert not client._pending
+
+    @pytest.mark.asyncio
+    async def test_another_tools_default_does_not_extend_this_call(self):
+        from types import SimpleNamespace
+
+        client, _ = _make_client(lambda req, out: out.feed_line(_ok(req["id"])))
+        client.tools = [SimpleNamespace(
+            name="other",
+            inputSchema={"properties": {"timeout": {"default": 90}}},
+        )]
+        captured = await _capture_timeout(client, "tools/call", {
+            "name": "probe", "arguments": {},
+        })
+        assert captured == [30.0]
 
     @pytest.mark.asyncio
     async def test_timeout_error_message_reflects_actual_duration(self):
