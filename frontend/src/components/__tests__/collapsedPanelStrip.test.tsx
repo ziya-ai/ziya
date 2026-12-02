@@ -64,6 +64,25 @@ it('caps skill pills and reports the remainder as +N', () => {
     expect(screen.queryByText('kuiper-rpp-notes')).toBeNull();
 });
 
+it('shows the folded send as the footer does: hatched bar, icon and figure', () => {
+    // 111% conversation, 49% sent.
+    publishPanelStatus({ tokens: { files: 80_000, chat: 900_000, ast: 0, tools: 130_000, total: 1_110_000,
+        limit: 1_000_000, cacheWorking: null, danger: true, sentRatio: 0.49 } });
+    render(<CollapsedPanelStrip />);
+    expect(screen.getByTestId('tok-sent-mark').style.left).toBe('49%');
+    const note = screen.getByTestId('strip-sent-note');
+    expect(note.textContent).toContain('49%');
+    expect(note.querySelector('svg')).not.toBeNull();
+    expect(note.getAttribute('title')).toMatch(/folded/);
+});
+
+it('shows no folded figure when nothing is folded', () => {
+    publishPanelStatus({ tokens: { files: 31200, chat: 9400, ast: 1100, tools: 400, total: 42100, limit: 200000, cacheWorking: true } });
+    render(<CollapsedPanelStrip />);
+    expect(screen.queryByTestId('strip-sent-note')).toBeNull();
+    expect(screen.queryByTestId('tok-sent-mark')).toBeNull();
+});
+
 it('hand off dispatches for the current conversation', () => {
     publishPanelStatus({ tokens: { files: 0, chat: 0, ast: 0, tools: 0, total: 0, limit: 200000, cacheWorking: null } });
     render(<CollapsedPanelStrip />);
