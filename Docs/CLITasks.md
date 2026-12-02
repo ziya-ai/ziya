@@ -15,6 +15,29 @@ ziya task sweep
 ziya task --show release
 ```
 
+### Recovering the saved release sweep
+
+The project's saved `sweep` card preserves complete batch metadata (`id`,
+`paths`, `open_entries`, and per-path `facts`) through its typed artifact
+handoff. An empty `open_entries` list is valid: residual changes may need new
+changelog groups even when earlier groups are committed. Missing metadata is
+an error. Each triage iteration must emit its typed verdicts; incomplete
+fan-out stops before commit planning.
+
+The planner joins current changed paths to saved verdicts, records their
+provenance and consumption, and rejects plans that ignore valid verdicts or
+have actionable paths but no groups. Existing valid verdicts are reused;
+obsolete, invalid and genuinely missing verdicts are distinguished. Untracked
+tests are checked against actual pytest/Jest discovery and source relevance,
+not excluded solely because nothing imports them. Comment mentions and
+same-name scratch copies are not proof of runtime dependencies.
+
+After a card-definition repair, start the current saved card from the correct
+repository using the normal human-approved Run/CLI flow. This is a new run
+reconciling the existing ledger, not a resume of missing CLI execution state.
+Existing signatures and execution approvals still apply. A partial plan still
+blocks changelog finalization, tagging, pushing and announcements.
+
 ## Defining Tasks
 
 Tasks are defined in YAML or JSON files. Three sources are merged (last wins):
