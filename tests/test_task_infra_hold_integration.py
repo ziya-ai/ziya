@@ -238,7 +238,13 @@ def launch_client(ziya_home, project_dir):
 
         app = FastAPI()
         app.include_router(router)
-        yield TestClient(app), project_dir
+        # Entered as a context manager so one event loop lives for the whole
+        # test.  A bare TestClient runs each request on a loop that is torn
+        # down when the request returns, which cancels the background run
+        # unless it happens to finish without ever leaving the loop — and
+        # the executor now hands blocking setup to worker threads.
+        with TestClient(app) as client:
+            yield client, project_dir
 
 
 def _wait_until_settled(project_id, run_id, timeout=5.0):
