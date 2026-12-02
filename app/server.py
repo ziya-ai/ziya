@@ -2375,7 +2375,10 @@ async def stream_chunks(body):
                     logger.debug(f"🔍 DIRECT_STREAMING_DEBUG: System message length = {system_content_length}")
                     logger.debug(f"🔍 DIRECT_STREAMING_DEBUG: System message preview = {messages[0].content[:200]}...")
                 
-                executor = StreamingToolExecutor(
+                # Off the event loop: the first executor for a model builds
+                # its Bedrock client (boto3 session, STS identity call).
+                executor = await run_on_turn_executor(
+                    StreamingToolExecutor,
                     profile_name=aws_profile, region=current_region,
                     model_override=pinned_model,
                     endpoint_override=pinned_endpoint,

@@ -822,7 +822,10 @@ async def execute_task_block(
     _model_override = scope_model_id_override or scope_model_name or scope_model_tier
     if _model_override:
         decisions.append(f"scope: model override = {_model_override!r}")
-    executor = StreamingToolExecutor(
+    # Off the event loop: the first executor for a model builds its Bedrock
+    # client (boto3 session, STS identity call with sleeping retries).
+    executor = await asyncio.to_thread(
+        StreamingToolExecutor,
         profile_name=profile, region=region,
         model_id=scope_model_id_override,
         model_override=(scope_model_name or scope_model_tier) if not scope_model_id_override else None,

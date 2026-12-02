@@ -6,7 +6,6 @@ import json
 import os
 import re
 import time
-import gc
 from app.utils.logging_utils import logger
 from app.utils.extended_context_manager import get_extended_context_manager
 from app.utils.conversation_context import get_conversation_id
@@ -48,9 +47,10 @@ class CustomBedrockClient:
     
     def __init__(self, client, max_tokens=None, model_config=None):
         """Initialize the custom client."""
-        # Force garbage collection to clean up any lingering references
-        gc.collect()
-        
+        # No forced gc.collect() here: a full collection of a large server
+        # heap takes seconds, and this runs wherever a client is first
+        # built for a model, including on the event loop.
+
         # Use the provided client directly instead of creating a new one
         # This preserves the ability to create fresh clients when needed while
         # avoiding unnecessary client creation during normal operation

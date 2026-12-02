@@ -104,8 +104,17 @@ class TestStreamChunksVariableScoping:
         precedes all usages.
         """
         source = _get_stream_chunks_source()
-        assign_pos = source.find("executor = StreamingToolExecutor(")
-        assert assign_pos != -1, "executor assignment not found"
+        # The executor is built on the turn pool, not inline: constructing
+        # it on the event loop stalled the server on a Bedrock client cache
+        # miss (see tests/test_executor_construction_off_loop.py).
+        import re
+        m = re.search(
+            r"executor = await run_on_turn_executor\(\s*StreamingToolExecutor,",
+            source)
+        assert m, "executor assignment (off-loop construction) not found"
+        assign_pos = m.start()
+        assert "executor = StreamingToolExecutor(" not in source, (
+            "StreamingToolExecutor is constructed inline on the event loop")
 
         # All references to executor.stream_with_tools must come after
         first_usage = source.find("executor.stream_with_tools(")
