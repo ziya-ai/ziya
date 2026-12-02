@@ -663,3 +663,35 @@ does not pick a threshold.
 One record (`interactive-executable-artifacts`) carries no `as_of` because
 its r1 source carried none; the validator warns, correctly, and nothing can
 honestly backfill a date that was never recorded.
+
+## Addendum (2026-11-20): the ledger refresh, and CL3 as a delta
+
+Card `CL1-refresh` (run `a2-20261119`) re-audited Ziya's whole ledger at
+HEAD `ef9a836d` with ids preserved: 28 subsystem auditors each returned a
+verdict for every id assigned to them, a mechanical gate refused an
+incomplete audit, and one script folded the result. 467 records became 747
+(245 confirmed, 222 changed, 0 not found; 280 added, of which 233 were built
+since August and 47 were missed then). CL4-corrected records kept their
+scores; four disagreements and 27 matches to competitor-sourced capabilities
+went to `10-ziya/a2-20261119/cl4-seed.json` for CL4 to settle. This is the
+shape the 2026-08-26 addendum asked for when it rejected a plain CL1 rerun.
+
+The refresh left the matrix with 280 capabilities that have a Ziya cell and
+no competitor cells. Stock CL3 could only answer that by re-planning the
+whole grid (22,545 cells, 14,985 of them already determined), because
+`merge` took competitor cells from the run directory alone. It also rebuilt
+each Ziya cell from seven named fields, dropping `corrected_by`, `corrected`,
+`prior_score`, `prior_status` and `audited_at_commit` on every run.
+
+`complandscape_matrix.py` now takes `--missing-only` on `plan`,
+`validate-cells` and `merge`: the plan names only pairs with no competitor
+cell (7,560 here), completeness is asserted over exactly those pairs, a cell
+for an already-covered pair is refused, and the merge keeps existing
+competitor cells as they are. Ziya cells carry every field through in both
+modes. Card `CL3-delta` runs the three commands and re-derives the queues;
+re-launched after a failed validation, it runs only the slices with no file.
+Tests: `tests/test_complandscape_matrix_delta.py`.
+
+What a delta cannot do: the 14,985 kept cells and the 27 dossiers are still
+dated 2026-08. A competitor that shipped something since then is not seen
+until CL2 and a full CL3 run.

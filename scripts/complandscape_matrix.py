@@ -53,11 +53,27 @@ fresh block ids and orphaning a signed approval.  A re-run may ADD
 capabilities; it may not rename, merge, split or drop an existing id.
 ``check-space`` refuses on any such change.
 
+DELTA RUNS (--missing-only)
+---------------------------
+When capabilities are ADDED to the space (a ledger refresh), the existing
+competitor cells are still determinations and re-researching them is waste.
+``--missing-only`` restricts each command to the pairs that have no competitor
+cell in 30-matrix.json:
+
+    plan            slices name only the uncovered pairs; empty slices drop out
+    validate-cells  completeness is asserted over the uncovered pairs, and a
+                    cell for a pair the matrix already covers is an error
+    merge           existing competitor cells are kept as they are and the
+                    run's cells are added
+
+Without the flag every command behaves as before: the full grid, and a merge
+that takes competitor cells from the run directory alone.
+
 Usage:
-    complandscape_matrix.py plan            [--root DIR]
+    complandscape_matrix.py plan            [--root DIR] [--missing-only] [--write]
     complandscape_matrix.py check-space     [--root DIR]
-    complandscape_matrix.py validate-cells  CELLS_DIR [--root DIR]
-    complandscape_matrix.py merge           CELLS_DIR [--root DIR] [--write]
+    complandscape_matrix.py validate-cells  CELLS_DIR [--root DIR] [--missing-only]
+    complandscape_matrix.py merge           CELLS_DIR [--root DIR] [--missing-only] [--write]
     complandscape_matrix.py check           [--root DIR] [--matrix PATH]
 """
 from __future__ import annotations
@@ -153,8 +169,27 @@ def competitor_tools(space: Dict[str, Any]) -> List[str]:
 # planning the fan-out
 # --------------------------------------------------------------------------
 
-def plan_slices(space: Dict[str, Any]) -> List[Dict[str, Any]]:
+def existing_competitor_cells(root: str) -> List[Dict[str, Any]]:
+    """The competitor cells 30-matrix.json already holds (empty if no file)."""
+    path = os.path.join(root, "30-matrix.json")
+    if not os.path.exists(path):
+        return []
+    return [c for c in (_read_json(path).get("cells") or [])
+            if c.get("tool") and c.get("tool") != "ziya"]
+
+
+def existing_competitor_pairs(root: str) -> set:
+    return {(c.get("capability_id"), c["tool"])
+            for c in existing_competitor_cells(root)}
+
+
+def plan_slices(space: Dict[str, Any],
+                have: Optional[set] = None) -> List[Dict[str, Any]]:
     """One work slice per (tool, domain).
+
+    ``have`` is a set of (capability_id, tool) pairs that already hold a
+    cell.  When given, those pairs are left out and a slice with nothing
+    left is not planned (a delta run over added capabilities).
 
     Sliced by tool because tool knowledge is the expensive, reusable context:
     an agent loads one dossier and researches one product.  Sliced also by
@@ -170,6 +205,10 @@ def plan_slices(space: Dict[str, Any]) -> List[Dict[str, Any]]:
     for tool in competitor_tools(space):
         for domain in sorted(by_domain):
             caps = sorted(by_domain[domain])
+            if have is not None:
+                caps = [c for c in caps if (c, tool) not in have]
+                if not caps:
+                    continue
             slices.append({
                 "slice_id": f"{tool}::{domain}",
                 "tool": tool,
@@ -281,15 +320,22 @@ def _validate_cell(cell: Dict[str, Any], *, known_caps: set,
     return errs
 
 
-def validate_cells(root: str, cells_dir: str) -> Dict[str, Any]:
+def validate_cells(root: str, cells_dir: str,
+                   missing_only: bool = False) -> Dict[str, Any]:
     """Validate slice files and, above all, assert GRID COMPLETENESS.
 
     Per-cell schema checks are the cheap half.  The half that matters is that
     every (capability, tool) pair is present exactly once: that assertion is
     what makes v1's transcription failure structurally impossible rather than
     merely discouraged.
+
+    ``missing_only``: the run covers only pairs with no competitor cell in
+    30-matrix.json.  Completeness is asserted over exactly those pairs, and
+    a cell for an already-covered pair is an error: the merge keeps the
+    existing cell, so a second determination would be silently discarded.
     """
     space = load_space(root)
+    covered = existing_competitor_pairs(root) if missing_only else set()
     caps = {c["id"] for c in space["capabilities"]}
     tools = competitor_tools(space)
     errors: List[str] = []
@@ -326,6 +372,14 @@ def validate_cells(root: str, cells_dir: str) -> Dict[str, Any]:
                     f"pair means the merge would pick one arbitrarily"
                 )
                 continue
+            if key in covered:
+                errors.append(
+                    f"{base}: ({cid}, {tool}) already has a cell in "
+                    f"30-matrix.json -- a --missing-only run must not "
+                    f"re-determine it; the merge would keep the old cell and "
+                    f"drop this one"
+                )
+                continue
             seen[key] = base
             errs = _validate_cell(cell, known_caps=caps, where=f"{base}[{cid}]")
             errors.extend(errs)
@@ -334,7 +388,7 @@ def validate_cells(root: str, cells_dir: str) -> Dict[str, Any]:
                 if cell.get("evidence_tier"):
                     tier_counts[cell["evidence_tier"]] += 1
 
-    expected = {(c, t) for c in caps for t in tools}
+    expected = {(c, t) for c in caps for t in tools} - covered
     missing = expected - set(seen)
     if missing:
         by_tool = Counter(t for _, t in missing)
@@ -425,7 +479,13 @@ def _ziya_cells(root: str, space: Dict[str, Any]) -> List[Dict[str, Any]]:
             status, score_out = "absent", 0
         else:
             status, score_out = "unresolved", None
-        out.append({
+        # Every other field the cell carries goes through unchanged.  CL4 and
+        # the ledger refresh write provenance here (corrected_by, corrected,
+        # prior_score, prior_status, audited_at_commit); a merge that rebuilt
+        # the cell from a fixed field list dropped all of it, and with it the
+        # marker that tells a later refresh not to overwrite a CL4 score.
+        row = dict(old)
+        row.update({
             "capability_id": cid, "tool": "ziya", "status": status,
             "score": score_out,
             "evidence_tier": old.get("evidence_tier"),
@@ -433,6 +493,7 @@ def _ziya_cells(root: str, space: Dict[str, Any]) -> List[Dict[str, Any]]:
             "note": old.get("note"),
             "as_of": old.get("as_of") or "2026-08-19",
         })
+        out.append(row)
     return out
 
 
@@ -484,9 +545,24 @@ def compute_coverage(matrix: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def merge(root: str, cells_dir: str) -> Dict[str, Any]:
+def merge(root: str, cells_dir: str,
+          missing_only: bool = False) -> Dict[str, Any]:
+    """Build the matrix from a run's slice files plus Ziya's carried cells.
+
+    ``missing_only``: the run holds cells only for pairs the matrix did not
+    cover, so the existing competitor cells are kept exactly as they are and
+    the run's cells are added.  A pair supplied by both ends up duplicated,
+    which ``check_matrix`` reports, so such a merge is never written.
+    """
     space = load_space(root)
     cells: List[Dict[str, Any]] = []
+    if missing_only:
+        cap_ids = {c["id"] for c in space["capabilities"]}
+        tools = set(competitor_tools(space))
+        cells.extend(
+            dict(c) for c in existing_competitor_cells(root)
+            if c.get("capability_id") in cap_ids and c["tool"] in tools
+        )
     files = sorted(
         os.path.join(cells_dir, f)
         for f in os.listdir(cells_dir) if f.endswith(".json")
@@ -502,7 +578,9 @@ def merge(root: str, cells_dir: str) -> Dict[str, Any]:
     matrix = {
         "schema_version": SCHEMA_VERSION,
         "generated": date.today().isoformat(),
-        "generated_from": f"{space['source']} + {cells_dir}",
+        "generated_from": f"{space['source']} + {cells_dir}"
+                          + (" (missing-only: existing competitor cells kept)"
+                             if missing_only else ""),
         "space_version": space.get("space_version"),
         "statuses": list(STATUSES),
         "contender_threshold": CONTENDER_THRESHOLD,
@@ -592,12 +670,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--root", default=DEFAULT_ROOT)
     ap.add_argument("--matrix", default=None)
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--missing-only", action="store_true",
+                    help="plan / validate-cells / merge: cover only pairs "
+                         "with no competitor cell in 30-matrix.json and keep "
+                         "the existing cells")
     args = ap.parse_args(argv)
 
     if args.command == "plan":
         space = load_space(args.root)
-        slices = plan_slices(space)
+        have = existing_competitor_pairs(args.root) if args.missing_only else None
+        slices = plan_slices(space, have)
         total = sum(s["cells"] for s in slices)
+        if args.missing_only:
+            print(f"mode             : missing-only ({len(have)} pairs already covered)")
+        if not slices:
+            print("nothing to plan: every competitor pair already has a cell")
+            return 0
         print(f"capability space : {args.root}/{os.path.basename(space['source'])}")
         print(f"capabilities     : {len(space['capabilities'])}")
         print(f"competitor tools : {len(competitor_tools(space))}")
@@ -610,6 +698,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             _atomic_write(out, {
                 "generated": date.today().isoformat(),
                 "space_version": space.get("space_version"),
+                "mode": "missing-only" if args.missing_only else "full",
                 "total_cells": total,
                 "slices": slices,
             })
@@ -627,7 +716,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.cells_dir:
             print("validate-cells requires CELLS_DIR", file=sys.stderr)
             return 2
-        res = validate_cells(args.root, args.cells_dir)
+        res = validate_cells(args.root, args.cells_dir,
+                             missing_only=args.missing_only)
         print(f"ok: {res['ok']}")
         print(f"stats: {json.dumps(res['stats'], indent=2)}")
         for e in res["errors"][:40]:
@@ -640,7 +730,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.cells_dir:
             print("merge requires CELLS_DIR", file=sys.stderr)
             return 2
-        matrix = merge(args.root, args.cells_dir)
+        matrix = merge(args.root, args.cells_dir,
+                       missing_only=args.missing_only)
         problems = check_matrix(matrix)
         cov = matrix["coverage"]["grid"]
         print(f"capabilities {cov['capabilities']}  tools {cov['competitor_tools']}")
