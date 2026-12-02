@@ -2448,7 +2448,9 @@ class StreamingToolExecutor:
         # estimate is of the next prompt and cannot include what this turn's
         # tool results added (design/conversation-handoff.md).  Same ceiling as
         # server.py: the user's Max Input Tokens setting first, model limit as fallback.
-        if conversation_id and effective_limit:
+        # Not for a background turn: the figure belongs to the conversation's own turn.
+        if (conversation_id and effective_limit
+                and not getattr(self, '_background_turn', False)):
             try:
                 from app.agents.models import ModelManager
                 from app.utils.handoff_prelude import record_context_pressure
@@ -2720,7 +2722,7 @@ class StreamingToolExecutor:
         non-retryable ErrorEvent a provider yields (Bedrock, the common
         case) and the exception path for providers that raise.
         """
-        if not conversation_id:
+        if not conversation_id or getattr(self, '_background_turn', False):
             return
         try:
             from app.agents.models import ModelManager
@@ -2993,6 +2995,11 @@ class StreamingToolExecutor:
         # ``_fb_key`` selects WHICH list (see stream_with_tools): the
         # conversation's by default, a per-block key for task runs.
         _fb_key = feedback_key or conversation_id
+        # A background turn (app/utils/background_turn.py) runs beside the
+        # conversation's own turn and leaves the records that turn keeps by
+        # conversation id alone.
+        from app.utils import background_turn as _bg_turn
+        self._background_turn = _bg_turn.owns_key(feedback_key, conversation_id)
         if _fb_key:
             from app.server import pending_feedback_lists
             _pending_feedback: List[dict] = pending_feedback_lists.setdefault(

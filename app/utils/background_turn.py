@@ -57,6 +57,19 @@ def feedback_key(conversation_id: Optional[str]) -> Optional[str]:
     return f"{conversation_id}#background" if conversation_id else None
 
 
+def owns_key(key: Optional[str], conversation_id: Optional[str]) -> bool:
+    """Whether feedback key ``key`` is the background key of ``conversation_id``,
+    i.e. the executor is running a background turn.  A Task Card block also
+    has a feedback key of its own, so "not the conversation's" is not enough.
+
+    The executor uses this to leave alone the records the conversation's own
+    turn keeps by conversation id: the per-turn tool-call count, the context
+    pressure and overflow records, and the automatic-handoff turn state.
+    ``stream_chunks`` does the same for the fold savings, the turn's file
+    selection and its server-started mark."""
+    return bool(conversation_id) and key == feedback_key(conversation_id)
+
+
 def release(conversation_id: Optional[str]) -> None:
     """Drop the feedback stores created for ``feedback_key``.  A no-op while
     a generator is still bound to the key.  Never raises."""

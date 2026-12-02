@@ -1031,7 +1031,8 @@ def rewrite_tool_history(history: List[Any],
                          elide_redundant: Optional[bool] = None,
                          fold: Optional[Any] = None,
                          conversation_id: Optional[str] = None,
-                         pressure: Optional[FoldPressure] = None) -> List[Any]:
+                         pressure: Optional[FoldPressure] = None,
+                         record_savings: bool = True) -> List[Any]:
     """Rewrite tool blocks in every assistant message of ``history``.
 
     ``history`` is the processed_chat_history list built in
@@ -1052,6 +1053,11 @@ def rewrite_tool_history(history: List[Any],
     this replay's folds saved for the next turn's reading.  ``pressure``
     overrides the lookup (tests).  With neither, pressure is unknown and a
     pressure-gated setting folds nothing.
+
+    ``record_savings=False`` reads the pressure but leaves the recorded
+    savings alone: a background turn (app/utils/background_turn.py) replays
+    the conversation beside its own turn, and that turn's next reading must
+    be of its own replay.
     """
     if not is_enabled():
         # The kill switch is for the block RE-ENCODING.  Replaying base64

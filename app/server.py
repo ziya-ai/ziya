@@ -573,7 +573,8 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
     try:
         from app.utils.tool_history_rewrite import rewrite_tool_history
         processed_chat_history = rewrite_tool_history(
-            processed_chat_history, conversation_id=conversation_id)
+            processed_chat_history, conversation_id=conversation_id,
+            record_savings=not background)
     except Exception as e:
         logger.warning(f"Tool-history rewrite failed (non-fatal): {e}")
 
@@ -628,7 +629,7 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
         # bar sits at 90% of the user's configured 200k.
         _limit = (ModelManager.get_model_settings().get("max_input_tokens")
                   or _mcfg.get("token_limit"))
-        if _limit:
+        if _limit and not background:
             record_context_pressure(conversation_id, estimate_messages_tokens(messages),
                                     int(_limit), chars=messages_text_chars(messages))
     except Exception as e:
