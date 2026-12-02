@@ -117,6 +117,12 @@ Long-running streams (especially during tool execution) are protected against id
 
 Additionally, streaming sessions acquire a **Screen Wake Lock** (`navigator.wakeLock`) that prevents the display from dimming and the OS from entering sleep mode while a response is being generated. This stops the OS power manager from suspending the network stack — the primary cause of "Stream interrupted" errors during screensaver or lid-close events. The Wake Lock auto-releases when the tab becomes hidden (e.g. screensaver overlay) and is automatically re-acquired when the tab returns to the foreground.
 
+### Provider refusals
+
+A provider's safety classifier can decline a request or stop a response part-way (`stop_reason: refusal`, with a category such as `cyber`). The executor ends the turn with an error chunk that carries a **refusal record** (`app/utils/refusal_details.py`): where in the response it landed (before any output, while reasoning, mid-answer, mid-tool-call), how long the response had streamed, the tokens and the provider's billing rule, what the request held and what was new in it since the last accepted request, the request id, and what can be done. The chat renders the record as a card, with the reasoning that streamed before the stop; the CLI and task runs print its plain summary.
+
+Only a refusal with no category, or `reasoning_extraction`, is retried automatically (with less context), and only when nothing had streamed. Once output has started the turn ends: tool calls written before the stop are not run and the partial text is not continued. See `design/refusal-diagnostics.md`.
+
 ---
 
 ## Model Abstraction
@@ -271,12 +277,12 @@ that ends in prose as its pre-hunt prose, a placeholder listing the calls,
 and its final prose, once two further human turns exist: the calls,
 results and the interim narration between them are the "tributary", the
 final prose is the reward the user asked for.  The fold is gated on
-context pressure (`contextManagement.fold_pressure_ratio`, default 0.8):
+context pressure (`contextManagement.fold_pressure_ratio`, default 0.92):
 nothing folds until the conversation's unfolded replay reaches that
 fraction of the context limit — below pressure a fold only removes
 verbatim text the model still had in view — and then the oldest eligible
 turns fold first, until the projected size is under the limit minus a
-15% hysteresis band.  The gate adds back what the previous turn's folds
+7% hysteresis band (so, by default, down to 85%).  The gate adds back what the previous turn's folds
 saved, so a fold never lowers the pressure that caused it and the folded
 set only grows; unknown pressure (first turn after a restart) folds
 nothing.  The placeholder carries a
@@ -291,7 +297,29 @@ resolves, a handle from another conversation does not — and the Session
 Context block carries a "Folded tool turns" paragraph telling the model
 that its own hunts will be replayed folded, so anything a later step needs
 from the middle of a search belongs in its final text or a store.
+When the provider still refuses a request as too large, the spans a turn
+left unfolded are folded in the live message list and the request is sent
+again within the same turn (`app/utils/overflow_resend.py`,
+`design/context-overflow-recovery.md`). A turn a person sent that still
+does not fit is held for the recovery card (`app/utils/overflow_hold.py`);
+a server-started turn applies the planner's plan itself
+(`app/utils/overflow_unattended.py`): added files to handles, muting,
+shedding, the user's files, then a handoff with a trimmed file set, then
+a report to its parent.
 Measurement and rationale: `design/tributary-fold.md`.
+
+Documents attached to a message follow the same principle on the human side.
+When the message is sent the attachment is given a path
+(`POST /api/attachments`, `app/utils/attachment_store.py`): a file with the
+same name and bytes already in the project is referenced in place, and
+anything else is copied to `.ziya/attachments/<conversation>/`.  An
+attachment over `contextManagement.auto_add_token_limit` is never sent
+inline; the model receives one line with the path and size and reads the
+file with its tools.  A smaller one is sent in full on its own turn and the
+next three, and as that line once four human turns follow it
+(`ATTACHMENT_GRACE_TURNS`, `frontend/src/utils/messageBody.ts`).  The grace
+is fixed, not pressure-gated.  Rationale and open items:
+`design/attachment-handles.md`.
 
 On the detection side, a model-written fence in the tool-display format
 whose body has the shape of a tool *result* (the Layer C dict signature:
@@ -461,6 +489,19 @@ prevent old unused conversations from being cleaned up by the retention policy.
 
 Several UI paths (`ChatHistory.tsx` rename/delete, `MUIChatHistory.tsx` rename/delete/fork) call `db.saveConversations()` directly, bypassing `queueSave`. These write the entire conversations array as a single IDB record. If `queueSave` is also running (e.g., from streaming), the two writes are serialized by `navigator.locks` but read stale data — a TOCTOU (Time-of-Check-to-Time-of-Use) race. The IDB read-before-write guard mitigates the most dangerous outcome (message loss) by preserving higher message counts from the existing IDB record. Metadata changes (title, folder) from the losing writer may still be lost and require a retry. A future refactor should route all conversation mutations through `queueSave`.
 
+### Folding Child Conversations
+
+Conversations nest under the conversation they came from (`branchedFrom`):
+spawned children, forks, branches and handoff continuations. The user can
+fold a parent's children from the count button on its row or the row's ⋮
+menu. `utils/chatTreeChildren.ts` holds the rules and is pure; it runs in
+`flattenVisibleNodes`, on the output of the tree memo, so the cached tree
+and its hashes are untouched. Folds are stored per parent in localStorage
+(`ZIYA_CHAT_CHILD_FOLDS`) and are only ever set by the user. A folded
+parent gets a synthetic row counting its hidden children by state; the
+child holding the open conversation, and any task-plan folder, is never
+hidden.
+
 ### Null-Safety in Sidebar Tree Rendering
 
 The chat sidebar (`MUIChatHistory`) computes a tree from conversations and folders inside a `useMemo`. A lightweight FNV-1a hash detects whether inputs have changed. Because `useMemo` runs during rendering, any unhandled exception here crashes the entire page — React error boundaries don't catch errors thrown during the render phase of hooks.
@@ -484,7 +525,7 @@ The `treeDataRaw` useMemo in `MUIChatHistory` uses two FNV-1a hashes to skip exp
 | Hash | Inputs | Purpose |
 |---|---|---|
 | Structural hash | folder IDs, names, parentIds, conversation IDs, titles, folderIds, delegate status | If unchanged → return cached tree (zero work) |
-| Sort hash | conversation lastAccessedAt, pinned folder set | If only this changed → sort-only fast path (shallow-copy + re-sort, skip full rebuild) |
+| Sort hash | conversation lastAccessedAt, pinned folder set, pinned conversation set | If only this changed → sort-only fast path (shallow-copy + re-sort, skip full rebuild) |
 
 Both hashes MUST be stored in refs (`lastTreeDataInputsRef`, `lastSortHashRef`) at the end of every code path (full rebuild AND sort-only). If either ref is not updated, subsequent renders see a hash mismatch and fall through to a full O(N×M) rebuild — which with hundreds of conversations causes main-thread stalls and crashes during streaming.
 
