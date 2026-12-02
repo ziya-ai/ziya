@@ -1615,7 +1615,10 @@ async def export_document_pdf(
     evidence_report = None
     from app.utils.evidence.citations import resolve_claim_citations
     from app.context import get_project_root
-    body, _report = resolve_claim_citations(
+    # Off the loop: this reads and verifies the project's evidence ledger
+    # and waits on its lock (stall dump 2026-11-30, halt1).
+    body, _report = await asyncio.to_thread(
+        resolve_claim_citations,
         body, meta, project_root=get_project_root(), document=name or "inline",
     )
     if _report is not None:

@@ -89,16 +89,29 @@ _key_cache: Dict[str, bytes] = {}
 _key_lock = threading.Lock()
 
 
+def _home_setting() -> str:
+    """The value the key path is derived from, without touching the disk."""
+    return os.environ.get("ZIYA_HOME", "")
+
+
 def signing_key() -> bytes:
     """The per-user ledger key, created 0o600 on first use.
 
     Written to a temp file and linked into place, so concurrent first uses
     agree on one key instead of one process reading a half-written file.
+
+    Hot path: ``_sig_ok`` calls this once per record while ``Ledger.read``
+    holds ``_lock``.  The cache is keyed by the home setting, not by
+    ``_key_path()``: that calls ``get_ziya_home()``, which runs a ``mkdir``
+    and a ``chmod`` on every call, so reading N records was N stat+chmod
+    syscalls under the lock (stall dump 2026-11-30: the event loop waiting
+    on ``_lock`` while the holder sat in ``stat`` inside ``get_ziya_home``).
     """
-    path = _key_path()
-    cached = _key_cache.get(str(path))
+    home = _home_setting()
+    cached = _key_cache.get(home)
     if cached:
         return cached
+    path = _key_path()
     with _key_lock:
         if not path.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,7 +130,7 @@ def signing_key() -> bytes:
         key = path.read_bytes().strip()
         if len(key) < 32:
             raise LedgerError(f"Ledger key {path} is unreadable or too short.")
-        _key_cache[str(path)] = key
+        _key_cache[home] = key
         return key
 
 
