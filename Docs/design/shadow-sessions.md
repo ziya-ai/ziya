@@ -108,7 +108,12 @@ e.g. `a3f21e`):
   Reaping unlinks only the entry's *own* `<id>.sock` / `<id>.journal`
   inside a shadow directory, never a sibling's files an entry happens
   to name. The shadow process also removes its entry on clean exit
-  (SIGTERM/SIGHUP handlers + atexit).
+  (SIGTERM/SIGHUP handlers + atexit). When the human's terminal goes
+  away (EOF on stdin, a failed write to it, or SIGHUP/SIGTERM to the
+  host) the child is sent one SIGHUP and has `HANGUP_GRACE_S` (2 s) to
+  exit; the host then closes the PTY and exits regardless. A child that
+  ignores SIGHUP is left running detached, as it would be after a real
+  terminal closed, but the session, its socket and its journal are gone.
 - At rest the entry is one ALE line (`!ale1:…`, the journal's envelope)
   when application-level encryption is enabled for `session_data`;
   readers accept both forms. Label, argv, cwd and meta are user- and

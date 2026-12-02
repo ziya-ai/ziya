@@ -60,6 +60,12 @@ _TICK_S = 0.2
 HUMAN_QUIET_S = 1.5
 OUTPUT_QUIET_S = 0.3
 SEND_WAIT_S = 10.0
+# Hang-up (the human's terminal went away, or the host got SIGHUP/SIGTERM):
+# the child gets one SIGHUP and this long to exit.  After that the host
+# closes the PTY and exits anyway, as a closed terminal window would; a
+# child that ignores SIGHUP is left running, detached.
+HANGUP_GRACE_S = 2.0
+REAP_WAIT_S = 1.0
 
 # Shadow tint (§8): the one indicator that survives scrolling, `clear` and
 # ssh hops, because it is the LOCAL emulator's background colour (OSC 11)
@@ -156,13 +162,13 @@ class ShadowCore:
         self._write_lock = threading.Lock()
         self._closed = False
         self._last_human_key_at = 0.0
+        self._hangup_at: Optional[float] = None
 
     # -- lifecycle ------------------------------------------------------------
 
     def spawn(self) -> None:
         """Fork the child inside a new PTY and start the socket server."""
-        env = dict(os.environ)
-        env["ZIYA_SHADOW_SESSION"] = self.entry.session_id
+        env = child_env(self.entry.session_id)
         pid, fd = pty.fork()
         if pid == 0:  # child
             try:
@@ -200,6 +206,14 @@ class ShadowCore:
             except OSError:
                 pass
         self.entry.remove()
+
+    def hang_up(self) -> None:
+        """The session is to end without the child's say: SIGHUP it once and
+        start the grace clock ``run`` enforces.  Safe from a signal handler
+        and from any thread; repeated calls do nothing."""
+        if self._hangup_at is None:
+            self._hangup_at = time.monotonic()
+            self.terminate_child()
 
     def terminate_child(self, sig: int = signal.SIGHUP) -> None:
         if self.child_pid > 0:
@@ -407,6 +421,7 @@ class ShadowCore:
         headless — output is journaled, nothing is displayed.
         """
         fds = [self.master_fd] + ([stdin_fd] if stdin_fd is not None else [])
+        child_closed = False
         try:
             while True:
                 try:
@@ -422,6 +437,7 @@ class ShadowCore:
                         else:
                             raise
                     if not data:
+                        child_closed = True
                         break
                     self.handle_output(data)
                 if stdin_fd is not None and stdin_fd in ready:
@@ -430,23 +446,54 @@ class ShadowCore:
                     except OSError:
                         data = b""
                     if not data:
-                        # Human's terminal went away: hang up the child.
-                        self.terminate_child()
+                        # Human's terminal went away: hang up the child, and
+                        # stop polling a descriptor that reads EOF forever
+                        # (it made this loop spin at 100% CPU).
+                        self.hang_up()
+                        fds.remove(stdin_fd)
+                        stdin_fd = None
                     elif self.frontend is not None:
                         self.frontend.handle_keys(data)
                     else:
                         self.handle_input(data)
+                if (self._hangup_at is not None
+                        and time.monotonic() - self._hangup_at >= HANGUP_GRACE_S):
+                    break
                 self.segmenter.tick()
         finally:
-            self.exit_code = self._reap()
+            self.exit_code = self._reap(block=child_closed)
             self.close()
         return self.exit_code if self.exit_code is not None else 0
 
-    def _reap(self) -> Optional[int]:
+    def _reap(self, block: bool = True) -> Optional[int]:
+        """Collect the child's exit status.
+
+        ``block`` is for the normal end, where the child closed the PTY and
+        is exiting.  Otherwise (hang-up grace expired, or an error left the
+        loop) the child may never exit: close the master, which hangs up its
+        session as a closed terminal does, and wait only ``REAP_WAIT_S``.
+        """
         if self.child_pid <= 0:
             return None
         try:
-            _, status = os.waitpid(self.child_pid, 0)
+            if block:
+                _, status = os.waitpid(self.child_pid, 0)
+            else:
+                with self._write_lock:
+                    if self.master_fd >= 0:
+                        try:
+                            os.close(self.master_fd)
+                        except OSError:
+                            pass
+                        self.master_fd = -1
+                deadline = time.monotonic() + REAP_WAIT_S
+                while True:
+                    pid, status = os.waitpid(self.child_pid, os.WNOHANG)
+                    if pid:
+                        break
+                    if time.monotonic() >= deadline:
+                        return None
+                    time.sleep(0.05)
         except ChildProcessError:
             return None
         if os.WIFEXITED(status):
@@ -473,6 +520,7 @@ class InteractiveFrontend:
         # What the last confirm banner named, so the keystroke that answers
         # it cannot be redirected to a command that arrived later.
         self._confirm_id: Optional[str] = None
+        self._tty_gone = False
         core.frontend = self
         self.titles = TitleRewriter(self._title_prefix())
         self._shell_kind: Optional[str] = None
@@ -499,6 +547,8 @@ class InteractiveFrontend:
     # -- output -----------------------------------------------------------------
 
     def write_raw(self, data: bytes) -> None:
+        if self._tty_gone:
+            return
         with self._out_lock:
             view = memoryview(data)
             while view:
@@ -506,6 +556,13 @@ class InteractiveFrontend:
                     n = os.write(self.stdout_fd, view)
                 except InterruptedError:
                     continue
+                except OSError:
+                    # The terminal is gone (EIO on a closed window).  Raising
+                    # took run() out through a blocking waitpid on a child
+                    # that had not been told to exit.
+                    self._tty_gone = True
+                    self.core.hang_up()
+                    return
                 view = view[n:]
 
     def write_child_output(self, data: bytes) -> None:
@@ -771,7 +828,7 @@ class InteractiveFrontend:
             core.copy_winsize_from(self.stdin_fd)
 
         def _on_term(signum, frame):
-            core.terminate_child(signal.SIGHUP)
+            core.hang_up()
 
         signal.signal(signal.SIGWINCH, _on_winch)
         signal.signal(signal.SIGTERM, _on_term)
@@ -790,7 +847,10 @@ class InteractiveFrontend:
             tty.setraw(self.stdin_fd)
             code = core.run(stdin_fd=self.stdin_fd)
         finally:
-            termios.tcsetattr(self.stdin_fd, termios.TCSADRAIN, saved)
+            try:
+                termios.tcsetattr(self.stdin_fd, termios.TCSADRAIN, saved)
+            except (termios.error, OSError):
+                pass  # the terminal is gone; nothing to restore
             if TINT_OBSERVE.lower() != "off":
                 self.write_raw(TINT_RESET)
         self.write_raw(f"\r\n{_DIM}⏺ shadow session {e.session_id} ended "
