@@ -1331,6 +1331,30 @@ completed blocks and banked iterations are replayed from disk and only the
 interrupted block is redone. `POST /task-runs/{id}/cancel?force=true` is the
 same lever from the API.
 
+#### Pausing or skipping one subtask
+
+Pause and Cancel act on the whole run. To act on one subtask, use the
+controls on its row in a running card's map; they apply to that block and
+everything beneath it, and the rest of the run carries on.
+
+- **⏸ pause** holds that subtask: it will not start, or, if it is already
+  running, it stops at its next block boundary (a model call in flight
+  finishes first). Other parallel lanes keep working. **▶ resume** on the
+  same row releases it.
+- **⤼ skip** abandons it: a subtask that is running is interrupted at once,
+  one that has not started is passed over. The row shows `skipped`, and the
+  blocks after it run. Its partial output is not kept.
+- **⊘ bypass** appears on blocks inside a loop. Skip passes over the
+  current (or next) iteration's execution only; bypass passes over it in
+  every remaining iteration until you clear it.
+
+A skipped block does not count as a failure, so a sequence set to stop on
+failure continues past it. Later blocks that read its output get
+`(skipped by operator)`. An Ask checkpoint cannot be skipped directly.
+The controls are offered only while the run is live. From the API:
+`POST /task-runs/{id}/blocks/{block_id}/control {"action": "pause" | "skip" | "bypass"}`,
+`DELETE` on the same path to clear, `GET /task-runs/{id}/block-controls` to list.
+
 #### Step-debugging a run
 
 Alongside **Pause** and **Resume**, a live run tile has a labelled **Step**

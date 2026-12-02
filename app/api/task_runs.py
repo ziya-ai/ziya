@@ -526,6 +526,122 @@ async def steer_task_run(project_id: str, run_id: str, body: SteerRequest):
     return storage.get(run_id) or run
 
 
+class BlockControlRequest(BaseModel):
+    # "pause" | "skip" | "bypass" -- see app/utils/block_controls.py.
+    action: str
+
+
+# A structural block in one of these states has nothing left to control.
+_BLOCK_FINISHED = ("done", "failed", "skipped", "cancelled")
+
+
+def _block_controls(storage: TaskRunStorage, run_id: str) -> Dict[str, Any]:
+    from ..utils.block_controls import read_controls
+    return {
+        "run_id": run_id,
+        "controls": read_controls(storage.runs_dir, run_id),
+    }
+
+
+@router.get("/{run_id}/block-controls")
+def get_block_controls(project_id: str, run_id: str) -> Dict[str, Any]:
+    """Operator controls currently set on a run's blocks, keyed by block id.
+
+    Reads the controls sidecar only; the run record is not parsed, so this
+    is cheap enough to call on every snapshot refetch.
+    """
+    storage = _get_storage(project_id)
+    if not storage._run_file(run_id).exists():
+        raise HTTPException(status_code=404, detail="Task run not found")
+    return _block_controls(storage, run_id)
+
+
+@router.post("/{run_id}/blocks/{block_id}/control")
+def set_block_control(
+    project_id: str, run_id: str, block_id: str, body: BlockControlRequest,
+) -> Dict[str, Any]:
+    """Pause, skip or bypass ONE block of a live run, and its subtree.
+
+    The rest of the run continues.  ``pause`` holds the block before it
+    starts or at its next boundary; ``skip`` interrupts the execution in
+    flight (or passes over the next one); ``bypass`` is a standing skip.
+    See design/task-cards.md, Per-block controls.
+
+    422 unknown action, a run with no card_snapshot, or skip/bypass of an
+    Ask block; 404 unknown run or a block not in the run; 409 a terminal
+    run, a run with no live executor, or a block that already finished.
+    """
+    from ..utils.block_controls import ACTIONS, set_control
+    from ..utils.resume_targets import find_block, locate_block
+
+    if body.action not in ACTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"action must be one of {', '.join(ACTIONS)}",
+        )
+    storage = _get_storage(project_id)
+    run = storage.get(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Task run not found")
+    if run.status in TERMINAL_RUN_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"run is {run.status}; there is nothing to {body.action}",
+        )
+    if not storage.executor_alive(run_id):
+        raise HTTPException(
+            status_code=409,
+            detail="run has no live executor; nothing would read the control",
+        )
+    snap = run.card_snapshot
+    if not snap:
+        raise HTTPException(
+            status_code=422,
+            detail="run has no card_snapshot; cannot resolve the block",
+        )
+    root = snap
+    if "block_type" not in snap and isinstance(snap.get("root"), dict):
+        root = snap["root"]
+    tree, _chain = locate_block(root, run.call_snapshots, block_id)
+    node = find_block(tree, block_id) if tree is not None else None
+    if node is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"block {block_id!r} is not in this run's card",
+        )
+    if node.get("block_type") == "ask" and body.action != "pause":
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "an Ask checkpoint cannot be skipped; answer it, or skip "
+                "the block that contains it"
+            ),
+        )
+    state = (run.block_states or {}).get(block_id)
+    if state is not None and state.status in _BLOCK_FINISHED:
+        raise HTTPException(
+            status_code=409,
+            detail=f"block {block_id!r} already finished ({state.status})",
+        )
+    set_control(storage.runs_dir, run_id, block_id, body.action)
+    return _block_controls(storage, run_id)
+
+
+@router.delete("/{run_id}/blocks/{block_id}/control")
+def clear_block_control(
+    project_id: str, run_id: str, block_id: str,
+) -> Dict[str, Any]:
+    """Remove the control on a block (resume a paused block, cancel a
+    pending skip, end a bypass).  Idempotent."""
+    from ..utils.block_controls import clear_control
+
+    storage = _get_storage(project_id)
+    if not storage._run_file(run_id).exists():
+        raise HTTPException(status_code=404, detail="Task run not found")
+    clear_control(storage.runs_dir, run_id, block_id)
+    return _block_controls(storage, run_id)
+
+
 @router.get("/{run_id}/iterations")
 def list_iterations(
     project_id: str, run_id: str,

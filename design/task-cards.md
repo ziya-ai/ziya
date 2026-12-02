@@ -553,6 +553,7 @@ Event types (server → client):
 | `run_completed` | `{run_id, status, at}` |
 | `block_status` | `{run_id, block_id, block_type, status, at, error?}` — per-block lifecycle transition (running / done / failed / cancelled / skipped); drives the run map |
 | `whisper_received` | `{run_id, block_id, text}` — ack of a whispered hint |
+| `block_control` | `{run_id, block_id, action, state, at}` — an operator control took or lost effect (see §Per-block controls) |
 
 Events are transient; persisted storage remains the source of truth.
 Reconnecting clients reconcile by reading the snapshot and then
@@ -638,6 +639,73 @@ Whether the cancel is *soft* (set the flag, the executor unwinds) or
 executing" set is always empty on the endpoint's instance.  Before that
 was fixed every cancel took the force path and overwrote a live run's
 status underneath its executor.
+
+### Per-block controls
+
+Run-level pause and cancel stop everything.  An operator watching a wide
+card usually wants less than that: hold one lane, or get rid of one
+stuck or unwanted subtask, while the rest keeps going.
+
+`POST /task-runs/{id}/blocks/{block_id}/control {action}` sets a control
+on one block; `DELETE` on the same path clears it; `GET
+/task-runs/{id}/block-controls` lists them.  A control covers the block
+**and everything beneath it**.
+
+| Action | Effect | Lifetime |
+|---|---|---|
+| `pause` | The executor holds before the block starts and at every boundary inside it. An in-flight Task finishes its current invocation first. Only the lane that reaches the boundary stops; run status stays `running`. | Until cleared (the map's **resume**). |
+| `skip` | The execution(s) of the block in flight when the request lands are interrupted — the in-flight Task is cancelled, not waited for. If none is in flight, its next execution does not start. | One-shot. |
+| `bypass` | As `skip`, for every execution of the block. Differs from `skip` only inside a loop body. | Until cleared. |
+
+A skipped block is recorded `skipped` with a stand-in artifact
+(`(skipped by operator)`) that is **not failed**, so an
+`on_failure: stop` sequence continues past it — getting past the block
+is what was asked for.  The decision line travels with the artifact, so
+later blocks and the record both see that it did not run.  A run whose
+other blocks finish is `done`; nothing is reclassified.
+
+Mechanics (`app/utils/block_controls.py`, `block_executor`):
+
+* **Where it is stored.** A sidecar file,
+  `task_runs/<run_id>/block_controls.json`, not the run record.  The run
+  record is rewritten by the executor with an unguarded
+  read-modify-write on every transition and heartbeat, so a control
+  written into it could be lost under a concurrent executor write; and
+  an in-flight Task has to be polled for a skip, which against the run
+  record would mean decrypting and parsing it twice a second per lane.
+  The sidecar is locked for writes and costs one `stat` to poll.
+* **How the executor knows what it is inside.** A `ContextVar`
+  (`_BLOCK_PATH`) holds the ids of the blocks the current coroutine is
+  executing, outermost first, each with the time that execution began.
+  It is a ContextVar rather than a stack on `ExecutionContext` because a
+  Parallel's children share one context while running as separate
+  asyncio tasks.
+* **Where a control is read.** At dispatch entry (before the `running`
+  write), at every boundary `_wait_if_paused` already guards, and — for
+  a skip only — by a watcher beside each in-flight Task, which cancels
+  the Task the way `asyncio.timeout` does.
+* **How a skip unwinds.** `BlockSkipped(block_id)` subclasses
+  `BlockExecutionCancelled`, so every container that lets a cancel
+  through lets it through too; the dispatch frame of the named block
+  catches it and returns the stand-in.  The two fan-outs
+  (`_execute_parallel`, the parallel Repeat) re-raise one found among
+  their gathered results instead of recording a failed child.
+* **One-shot skip and concurrent executions.** A loop body block can be
+  executing in several lanes at once, so "skip it" needs a rule.  The
+  executor takes a one-shot skip out of the file the first time it sees
+  it and decides from memory: every execution that began before the
+  request is skipped; if none was in flight, the next one to start is.
+
+Not provided: targeting one iteration of a loop (the control is per
+block), and skipping an `ask` block itself (refused, 422 — a checkpoint
+that can be skipped from the same UI that answers it is not a
+checkpoint; skipping a container that holds one is allowed and ends the
+wait).  Controls belong to one run: a resume creates a new run, which
+starts with none.
+
+Events: `block_control {block_id, action, state}` with state `holding` /
+`released` (a pause taking and losing effect) or `applied` (a skip
+carried out).  The client refetches on it.
 
 ### Restarts and sibling servers
 

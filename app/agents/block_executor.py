@@ -22,6 +22,7 @@ is kept.  Every failing iteration is always persisted in full.
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -49,6 +50,7 @@ from ..context import (
 from ..storage.task_runs import TaskRunStorage
 from ..utils.roster_keys import derive_item_key, roster_key_problems
 from ..utils.run_time import now_ms
+from ..utils import block_controls as _bc
 from . import task_templating
 from .task_executor import TaskExecutorError, TaskInfraError, execute_task_block
 from . import task_run_stream_relay as _relay
@@ -339,6 +341,15 @@ class ExecutionContext:
     # (app.utils.resume_targets.banked_parallel_children).  Empty for a
     # normal launch and for an explicit fresh re-run (mode ``rerun``).
     resume_banked_ids: Set[str] = field(default_factory=set)
+    # ---- Per-block operator controls (app/utils/block_controls.py) ----
+    # One-shot skips the executor has taken from the controls file, keyed
+    # by block id: {requested_at, pending_next}.  In memory because
+    # concurrent executions of one block must all reach the same verdict.
+    block_skip_memo: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # How many executions of each block id are in flight right now.
+    block_inflight: Dict[str, int] = field(default_factory=dict)
+    # Lazily built ControlReader; False once known to be unavailable.
+    block_control_reader: Any = None
 
     def resume_descend_ids(self) -> List[str]:
         """Ids whose enclosing CONTAINERS must be descended into.
@@ -530,6 +541,208 @@ class _IterationScope:
 
 class BlockExecutionCancelled(Exception):
     """Raised internally when cancel is observed at a boundary."""
+
+
+class BlockSkipped(BlockExecutionCancelled):
+    """The operator skipped ``block_id``; unwind to that block's frame.
+
+    A subclass of ``BlockExecutionCancelled`` so that every container
+    which already lets a cancel through (a sequence, a loop body) lets
+    this through too, instead of recording it as a failure of the work
+    and carrying on.  It never leaves the frame of the block it names:
+    ``_execute_block_dispatch`` catches it there and returns a skipped
+    artifact, so the enclosing sequence continues.
+    """
+
+    def __init__(self, block_id: str) -> None:
+        super().__init__(f"block {block_id} skipped by operator")
+        self.block_id = block_id
+
+
+# The blocks this coroutine is inside, outermost first, each with when
+# that execution of it began.  A ContextVar rather than a stack on the
+# ExecutionContext because a Parallel's children share one context while
+# running as separate asyncio tasks; each task gets its own copy of this.
+_BLOCK_PATH: contextvars.ContextVar[_bc.BlockPath] = contextvars.ContextVar(
+    "task_block_path", default=())
+
+# How often a held block re-reads its control, and how often an in-flight
+# Task checks whether it has been skipped.
+BLOCK_CONTROL_POLL_SECS = 0.5
+
+
+def _control_reader(ctx: "ExecutionContext"):
+    """The run's ControlReader, or None when controls cannot apply (no
+    storage, or a storage with no run directory)."""
+    reader = ctx.block_control_reader
+    if reader is None:
+        runs_dir = getattr(ctx.storage, "runs_dir", None)
+        if ctx.storage is None or not ctx.run_id or runs_dir is None:
+            ctx.block_control_reader = False
+            return None
+        try:
+            reader = _bc.ControlReader(runs_dir, ctx.run_id)
+        except Exception as exc:  # noqa: BLE001 -- controls are optional
+            logger.debug(f"block controls unavailable: {exc}")
+            ctx.block_control_reader = False
+            return None
+        ctx.block_control_reader = reader
+    return reader or None
+
+
+def _skip_target(ctx: "ExecutionContext", path: _bc.BlockPath,
+                 entering: bool) -> Optional[str]:
+    """Block on ``path`` the operator has skipped, outermost first."""
+    reader = _control_reader(ctx)
+    if reader is None or not path:
+        return None
+    controls = reader.get()
+    if controls:
+        taken = _bc.ingest_skips(
+            controls, path, ctx.block_skip_memo, ctx.block_inflight)
+        for block_id, requested_at in taken.items():
+            try:
+                _bc.clear_control(reader.runs_dir, ctx.run_id, block_id,
+                                  only_requested_at=requested_at)
+            except OSError as exc:
+                logger.debug(f"could not consume skip on {block_id}: {exc}")
+        if taken:
+            reader.invalidate()
+    if not controls and not ctx.block_skip_memo:
+        return None
+    return _bc.skip_target(controls, path, ctx.block_skip_memo, entering)
+
+
+async def _gate_block_controls(ctx: "ExecutionContext", path: _bc.BlockPath,
+                               entering: bool) -> Optional[str]:
+    """Apply operator controls at a boundary.
+
+    Returns the id of a block on ``path`` that is to be skipped, or None
+    to proceed.  While a block on ``path`` is paused this holds here,
+    which stops only the lane that reached this boundary.  Cancel wins
+    over a hold, as it does for the run-level pause.
+    """
+    reader = _control_reader(ctx)
+    if reader is None or not path:
+        return None
+    held: Optional[str] = None
+
+    async def _announce(block_id: str, holding: bool) -> None:
+        try:
+            _bc.mark_holding(reader.runs_dir, ctx.run_id, block_id, holding)
+        except OSError as exc:
+            logger.debug(f"mark_holding failed (non-fatal): {exc}")
+        reader.invalidate()
+        await _emit(ctx, {
+            "type": "block_control", "block_id": block_id,
+            "action": "pause",
+            "state": "holding" if holding else "released",
+            "at": now_ms(),
+        })
+
+    try:
+        while True:
+            target = _skip_target(ctx, path, entering)
+            if target:
+                return target
+            paused = _bc.pause_target(reader.get(), path)
+            if paused is None:
+                return None
+            if ctx.cancel_requested():
+                raise BlockExecutionCancelled()
+            if paused != held:
+                if held:
+                    await _announce(held, False)
+                held = paused
+                await _announce(held, True)
+            # Heartbeat (throttled by the storage): a run whose only open
+            # lane is deliberately held is waiting, not hung.
+            try:
+                ctx.storage.record_activity(ctx.run_id)
+            except Exception:  # noqa: BLE001 -- liveness display only
+                pass
+            await asyncio.sleep(BLOCK_CONTROL_POLL_SECS)
+    finally:
+        if held:
+            await _announce(held, False)
+
+
+async def _run_interruptible(ctx: "ExecutionContext", path: _bc.BlockPath,
+                             coro, label: str):
+    """Await a Task invocation, interrupting it if the operator skips a
+    block on ``path``.
+
+    Soft controls land only at boundaries, and a Task has none inside it,
+    so without this a skip of a stuck Task would wait for the Task.
+
+    The work stays in the CALLING task -- a watcher polls the controls and
+    cancels the caller when a skip lands, the way ``asyncio.timeout``
+    does -- so the common path gains no scheduling hop and a cancel from
+    outside reaches the work exactly as before.  A Task that swallows the
+    cancel is cancelled again every ``HARD_CANCEL_GRACE_SECS``; if it
+    returns anyway, its result is discarded and the skip still applies.
+    """
+    if _control_reader(ctx) is None or not path:
+        return await coro
+    me = asyncio.current_task()
+    if me is None:
+        return await coro
+    hit: List[str] = []
+    ours = [0]      # cancels the watcher issued, to tell them from others
+
+    async def _watch() -> None:
+        while not hit:
+            await asyncio.sleep(BLOCK_CONTROL_POLL_SECS)
+            try:
+                target = _skip_target(ctx, path, entering=False)
+            except Exception as exc:  # noqa: BLE001 -- keep watching
+                logger.debug(f"block control poll failed: {exc}")
+                continue
+            if target:
+                hit.append(target)
+        while True:
+            ours[0] += 1
+            me.cancel()
+            await asyncio.sleep(HARD_CANCEL_GRACE_SECS)
+            logger.warning(
+                f"⏸️ {label} ignored a skip for "
+                f"{HARD_CANCEL_GRACE_SECS:.0f}s; cancelling again")
+
+    watcher = asyncio.ensure_future(_watch())
+    result = None
+    try:
+        result = await coro
+    except asyncio.CancelledError:
+        if not hit:
+            raise
+    finally:
+        watcher.cancel()
+    if not hit:
+        return result
+    # A cancel the watcher requested just as the work returned is still
+    # pending on this task; take it here rather than at some later await.
+    try:
+        await asyncio.sleep(0)
+    except asyncio.CancelledError:
+        pass
+    uncancel = getattr(me, "uncancel", None)        # Python 3.11+
+    if uncancel is not None:
+        remaining = 0
+        for _ in range(ours[0]):
+            remaining = uncancel()
+        if remaining > 0:
+            # Someone else cancelled this task as well; that one stands.
+            raise asyncio.CancelledError()
+    raise BlockSkipped(hit[0])
+
+
+def _subtree_ids(block: Block) -> List[str]:
+    out: List[str] = []
+    for child in (block.body or []):
+        if child.id:
+            out.append(child.id)
+        out.extend(_subtree_ids(child))
+    return out
 
 
 # Default ceiling on concurrent in-flight children of a parallel
@@ -753,6 +966,11 @@ async def _wait_if_paused(ctx: "ExecutionContext", chargeable: bool = True) -> N
     """
     if ctx.storage is None:
         return
+    # Per-block operator controls ride on the same boundaries: a paused
+    # block holds here (only this lane), a skipped one unwinds from here.
+    _skipped = await _gate_block_controls(ctx, _BLOCK_PATH.get(), entering=False)
+    if _skipped:
+        raise BlockSkipped(_skipped)
     notified = False
     while ctx.pause_requested():
         if ctx.cancel_requested():
@@ -934,6 +1152,21 @@ async def _execute_block_dispatch(block: Block, ctx: ExecutionContext) -> Artifa
         # stands in for it, decided per branch rather than by body order.
         return await _replay_artifact(block, ctx)
 
+    # ---- Per-block operator controls ----
+    # After the resume gate (a replayed block is not an execution) and
+    # ahead of the "running" write, so a block held or skipped before it
+    # starts never reports as running.
+    _path = _BLOCK_PATH.get()
+    if block.id:
+        _path = _path + ((block.id, now_ms()),)
+        _skipped = await _gate_block_controls(ctx, _path, entering=True)
+        if _skipped == block.id:
+            return await _skip_block(ctx, block)
+        if _skipped:
+            raise BlockSkipped(_skipped)
+        ctx.block_inflight[block.id] = ctx.block_inflight.get(block.id, 0) + 1
+    _path_token = _BLOCK_PATH.set(_path)
+
     ctx.scope_stack.append(block.scope)
     saved_contract_defaults = ctx.contract_defaults
     saved_gather_defaults = ctx.gather_defaults
@@ -968,12 +1201,16 @@ async def _execute_block_dispatch(block: Block, ctx: ExecutionContext) -> Artifa
                 effective = effective.model_copy(
                     update={"output_contract": merged_contract})
             with _evidence_namespace_scope(ctx):
-                artifact = await execute_task_block(
-                    effective,
-                    project_root=ctx.project_root,
-                    project_id=ctx.project_id,
-                    run_id=ctx.run_id,
-                    headless=ctx.headless,
+                artifact = await _run_interruptible(
+                    ctx, _path,
+                    execute_task_block(
+                        effective,
+                        project_root=ctx.project_root,
+                        project_id=ctx.project_id,
+                        run_id=ctx.run_id,
+                        headless=ctx.headless,
+                    ),
+                    f"task {block.id}",
                 )
             # The task's own record.  Inside a loop the iteration
             # artifact is re-stamped with every body task's resolution
@@ -1001,6 +1238,15 @@ async def _execute_block_dispatch(block: Block, ctx: ExecutionContext) -> Artifa
         if gather_entries:
             artifact = await _check_gather(
                 block, ctx, artifact, gather_entries, gather_started_ms)
+    except BlockSkipped as skip:
+        # Ahead of the cancel clause below, which it would otherwise match.
+        # The skip names this block: it ends here, as a skipped artifact,
+        # and the enclosing sequence carries on.  Otherwise it names an
+        # ancestor and keeps unwinding.
+        if block.id and skip.block_id == block.id:
+            return await _skip_block(ctx, block)
+        await _mark_block_status(ctx, block, "skipped")
+        raise
     except BlockExecutionCancelled:
         await _mark_block_status(ctx, block, "cancelled")
         raise
@@ -1024,6 +1270,13 @@ async def _execute_block_dispatch(block: Block, ctx: ExecutionContext) -> Artifa
             await _mark_block_status(ctx, block, "held", error=str(exc))
         raise
     finally:
+        _BLOCK_PATH.reset(_path_token)
+        if block.id:
+            _n = ctx.block_inflight.get(block.id, 0) - 1
+            if _n > 0:
+                ctx.block_inflight[block.id] = _n
+            else:
+                ctx.block_inflight.pop(block.id, None)
         ctx.scope_stack.pop()
         # A State's contract defaults outlive it (they apply to its later
         # siblings); every other block's are confined to its own subtree.
@@ -1043,6 +1296,51 @@ async def _execute_block_dispatch(block: Block, ctx: ExecutionContext) -> Artifa
     # the registry under the "" key).  Last-write-wins for loop re-runs.
     if block.id:
         ctx.artifact_registry[block.id] = artifact
+    return artifact
+
+
+async def _skip_block(ctx: ExecutionContext, block: Block) -> Artifact:
+    """Record ``block`` as skipped by the operator and return its stand-in.
+
+    The artifact is NOT failed: the operator chose to bypass the block so
+    the rest of the run could continue, and a failed artifact would halt
+    an ``on_failure: stop`` sequence at exactly the block they asked to
+    get past.  The decision line keeps the skip visible to later blocks
+    and in the record.
+    """
+    artifact = Artifact(
+        summary=_bc.OPERATOR_SKIP_SUMMARY,
+        decisions=[
+            f"skipped by operator: {_block_label(block, ctx)} did not run "
+            f"to completion in this run"
+        ],
+        created_at=now_ms(),
+    )
+    await _mark_block_status(ctx, block, "skipped", artifact=artifact)
+    # Blocks beneath it that never finished go with it; otherwise the map
+    # shows queued or running rows under a skipped parent.
+    if ctx.storage is not None and not ctx.binding_stack:
+        try:
+            run = ctx.storage.get(ctx.run_id)
+            states = getattr(run, "block_states", None) or {}
+            for child_id in _subtree_ids(block):
+                state = states.get(child_id)
+                if state is not None and state.status in ("queued", "running"):
+                    await _emit(ctx, {
+                        "type": "block_status", "block_id": child_id,
+                        "block_type": state.block_type, "status": "skipped",
+                        "at": now_ms(),
+                    })
+                    ctx.storage.update_block_status(
+                        ctx.run_id, child_id, "skipped")
+        except Exception as exc:  # noqa: BLE001 -- display only
+            logger.debug(f"marking skipped subtree failed (non-fatal): {exc}")
+    if block.id:
+        ctx.artifact_registry[block.id] = artifact
+    await _emit(ctx, {
+        "type": "block_control", "block_id": block.id, "action": "skip",
+        "state": "applied", "at": now_ms(),
+    })
     return artifact
 
 
@@ -1531,14 +1829,18 @@ async def _run_callee(resolved, ctx: ExecutionContext) -> Artifact:
     if not resolved.shell_grants and not resolved.writable_grants:
         return await execute_block(resolved.root, ctx)
     with _evidence_namespace_scope(ctx):
-        return await execute_task_block(
-            resolved.root,
-            project_root=ctx.project_root,
-            project_id=ctx.project_id,
-            run_id=ctx.run_id,
-            pre_authorized_shell_commands=resolved.shell_grants,
-            pre_authorized_writable=resolved.writable_grants,
-            headless=ctx.headless,
+        return await _run_interruptible(
+            ctx, _BLOCK_PATH.get(),
+            execute_task_block(
+                resolved.root,
+                project_root=ctx.project_root,
+                project_id=ctx.project_id,
+                run_id=ctx.run_id,
+                pre_authorized_shell_commands=resolved.shell_grants,
+                pre_authorized_writable=resolved.writable_grants,
+                headless=ctx.headless,
+            ),
+            f"called task {resolved.label}",
         )
 
 
@@ -2228,6 +2530,12 @@ async def _execute_parallel(
                 f"({getattr(result, 'infra_kind', '')}) in one child"
             )
             raise result
+    # An operator skip that reached here names this Parallel or a block
+    # above it (a skip of a child ends in that child's own frame), so it
+    # keeps unwinding instead of becoming a failed child.
+    for result in children:
+        if isinstance(result, BlockSkipped):
+            raise result
     # Gather contract re-run pass (rerun_missing: 1): children short of a
     # per-child gather contract run once more, concurrently, through the
     # same gate, told why.  Their new artifacts replace the first attempt's
@@ -2250,7 +2558,8 @@ async def _execute_parallel(
         again = await asyncio.gather(
             *[_again(i, n) for i, _, n in _targets], return_exceptions=True)
         for (i, _, _), r in zip(_targets, again):
-            if isinstance(r, BaseException) and getattr(r, "infra_kind", ""):
+            if isinstance(r, BaseException) and (
+                    getattr(r, "infra_kind", "") or isinstance(r, BlockSkipped)):
                 raise r
             children[i] = r
             rerun_attempts[i] = 2
@@ -2679,7 +2988,9 @@ async def _execute_repeat(
                 # be recorded here as a generic failure — making a fan-out
                 # look N-wide broken when only the faulting subset was,
                 # and blaming the card for the environment's fault.
-                _cancelled = isinstance(r, asyncio.CancelledError)
+                # An operator skip of this loop (or a block above it) is
+                # likewise not a failure of the iteration it interrupted.
+                _cancelled = isinstance(r, (asyncio.CancelledError, BlockSkipped))
                 _iter_status = "cancelled" if _cancelled else "failed"
                 iter_outcomes[idx] = _iter_status
                 synth = Artifact(
@@ -2724,6 +3035,11 @@ async def _execute_repeat(
         # If cancellation fired, surface it the same way the serial path does.
         if ctx.cancel_requested():
             raise BlockExecutionCancelled()
+        # An operator skip of this loop or a block above it: keep
+        # unwinding to that block's frame.
+        for r in results:
+            if isinstance(r, BlockSkipped):
+                raise r
     else:
         for i in range(len(iterations)):
             # Replayed prefix on a mid-loop resume.  Threaded through the
@@ -2837,7 +3153,8 @@ async def _execute_repeat(
                     _again_results.append(exc)
         for (i, _, _), r in zip(_targets, _again_results):
             if isinstance(r, BaseException):
-                if getattr(r, "infra_kind", "") or isinstance(r, asyncio.CancelledError):
+                if getattr(r, "infra_kind", "") or isinstance(
+                        r, (asyncio.CancelledError, BlockSkipped)):
                     raise r
                 r = Artifact(summary=f"Iteration {i} re-run raised {type(r).__name__}",
                              decisions=[str(r)], created_at=now_ms(), failed=True)
@@ -3941,9 +4258,24 @@ async def _execute_ask(block: Block, ctx: ExecutionContext) -> Artifact:
             "type": "ask_opened", "block_id": block.id,
             "question": question, "choices": choices, "at": time.time(),
         })
+        # An operator skip of an enclosing block ends the wait too.
+        _ask_path = _BLOCK_PATH.get()
+        _ask_skip: List[str] = []
+
+        def _stop_waiting() -> bool:
+            if ctx.cancel_requested():
+                return True
+            _t = _skip_target(ctx, _ask_path, entering=False)
+            if _t:
+                _ask_skip.append(_t)
+                return True
+            return False
+
         try:
-            recorded = await ledger.await_answer(request_id, ctx.cancel_requested)
+            recorded = await ledger.await_answer(request_id, _stop_waiting)
         except ConsentCancelled:
+            if _ask_skip:
+                raise BlockSkipped(_ask_skip[0])
             raise BlockExecutionCancelled()
         finally:
             # Clears the open question either way.  close_ask deliberately

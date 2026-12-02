@@ -8,6 +8,7 @@ import type { Artifact } from '../types/task_card';
 import type { TaskBinding } from '../types/task_binding';
 import type {
   TaskRun, IterationsQuery, IterationsResponse, CalleeContext,
+  BlockControlAction, BlockControls,
 } from '../types/task_run';
 
 /**
@@ -277,6 +278,63 @@ export async function steerTaskRun(
     throw new Error(`steerTaskRun ${runId}/${body.block_id} failed: ${res.status} ${text}`);
   }
   return res.json();
+}
+
+/**
+ * Operator controls currently set on a run's blocks.  Empty against a
+ * server that predates the route.
+ */
+export async function getBlockControls(
+  projectId: string, runId: string,
+): Promise<BlockControls> {
+  const res = await fetch(
+    `${runsBase(projectId)}/${encodeURIComponent(runId)}/block-controls`,
+    { headers: projectHeaders() },
+  );
+  if (res.status === 404) return {};
+  if (!res.ok) throw new Error(`getBlockControls ${runId} failed: ${res.status}`);
+  return (await res.json()).controls ?? {};
+}
+
+/**
+ * Pause, skip or bypass one block of a live run and everything beneath
+ * it; the rest of the run continues.  Returns the run's controls.
+ *
+ * 409 the run is terminal, has no live executor, or the block already
+ * finished; 404 the block is not in the run; 422 an Ask block cannot be
+ * skipped.
+ */
+export async function setBlockControl(
+  projectId: string, runId: string, blockId: string,
+  action: BlockControlAction,
+): Promise<BlockControls> {
+  const res = await fetch(
+    `${runsBase(projectId)}/${encodeURIComponent(runId)}` +
+    `/blocks/${encodeURIComponent(blockId)}/control`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...projectHeaders() },
+      body: JSON.stringify({ action }),
+    },
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`${action} ${blockId} failed: ${res.status} ${text}`);
+  }
+  return (await res.json()).controls ?? {};
+}
+
+/** Remove a block's control: resume a pause, cancel a pending skip, end a bypass. */
+export async function clearBlockControl(
+  projectId: string, runId: string, blockId: string,
+): Promise<BlockControls> {
+  const res = await fetch(
+    `${runsBase(projectId)}/${encodeURIComponent(runId)}` +
+    `/blocks/${encodeURIComponent(blockId)}/control`,
+    { method: 'DELETE', headers: projectHeaders() },
+  );
+  if (!res.ok) throw new Error(`clearBlockControl ${blockId} failed: ${res.status}`);
+  return (await res.json()).controls ?? {};
 }
 
 /** Server response for a resume-from-block request. */
