@@ -293,6 +293,35 @@ export function textColorForFill(bg: string | undefined, isDarkMode: boolean): s
   return getOptimalTextColor(effectiveCellBackdrop(bg, canvas));
 }
 
+/** Hex for an HSL colour (h in degrees, s and l in 0..1). */
+function hslToHex(h: number, s: number, l: number): string {
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  const x = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0');
+  return `#${x(f(0))}${x(f(8))}${x(f(4))}`;
+}
+
+/**
+ * Auto colour for section `index` (G-38 / D-041).
+ *
+ * The first 10 sections use the base palette unchanged.  Past it the palette
+ * used to repeat (`index % 10`), so section 10 was an exact copy of section 0
+ * and a 15- or 50-section frame had indistinguishable neighbours.  Later
+ * sections step the hue by the golden angle (~137.5 degrees, so consecutive
+ * sections are far apart on the wheel), with deep fills in dark mode and pale
+ * fills in light mode; the label colour is chosen against each fill.
+ */
+export function autoPaletteColor(index: number, isDarkMode: boolean): ColorTriple {
+  const palette = isDarkMode ? AUTO_PALETTE_DARK : AUTO_PALETTE_LIGHT;
+  const i = Number.isFinite(index) && index > 0 ? Math.floor(index) : 0;
+  if (i < palette.length) return palette[i];
+  const hue = ((i - palette.length) * 137.508 + 17) % 360;
+  const bg = isDarkMode ? hslToHex(hue, 0.55, 0.26) : hslToHex(hue, 0.6, 0.86);
+  const border = isDarkMode ? hslToHex(hue, 0.55, 0.6) : hslToHex(hue, 0.5, 0.42);
+  return { bg, border, text: getOptimalTextColor(bg) };
+}
+
 /** Resolve a color spec to a concrete triple for the current theme. */
 export function resolveColor(
   color: string | ColorTriple | undefined,
@@ -300,9 +329,8 @@ export function resolveColor(
   autoIndex: number,
 ): ColorTriple {
   if (!color) {
-    // Auto-assign from rotating palette
-    const palette = isDarkMode ? AUTO_PALETTE_DARK : AUTO_PALETTE_LIGHT;
-    return palette[autoIndex % palette.length];
+    // Auto-assign; see autoPaletteColor.
+    return autoPaletteColor(autoIndex, isDarkMode);
   }
   if (typeof color === 'object') {
     // Explicit triple — adapt the BORDER for contrast against the ACTIVE theme
@@ -357,8 +385,7 @@ export function resolveColor(
     };
   }
   // Unknown string → fall back to auto
-  const palette = isDarkMode ? AUTO_PALETTE_DARK : AUTO_PALETTE_LIGHT;
-  return palette[autoIndex % palette.length];
+  return autoPaletteColor(autoIndex, isDarkMode);
 }
 
 /** Darken a hex color by a factor (0–1). */
