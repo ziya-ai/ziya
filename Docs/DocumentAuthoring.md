@@ -273,6 +273,8 @@ chromium`); the endpoint returns HTTP 501 when it is absent.
 
 ## Citing numbers from the evidence ledger
 
+Ledger lookups use in-memory indexes populated from signature-verified records. Appended records refresh the indexes incrementally; replacing, truncating or removing a ledger file invalidates its cached entries. The signed files remain authoritative, with no new database or migration required.
+
 A document can cite numbers recorded in the project's evidence ledger
 (`ledger_record`; see `design/evidence-ledger.md`) instead of carrying them
 as typed literals. Declare the namespace and policy in the front-matter and

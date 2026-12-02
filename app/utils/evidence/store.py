@@ -172,7 +172,10 @@ class Ledger:
         self.root = Path(root)
         # kind -> (inode, parsed-up-to offset, records, rejected count)
         self._cache: Dict[str, Tuple[Optional[int], int, List[dict], int]] = {}
-        self._lock = threading.Lock()
+        # Verified records grouped by observation/claim id or verdict claim pin.
+        self._indexes: Dict[str, Dict[str, List[dict]]] = {}
+        # Lookups hold this lock across read-cache refresh and index access.
+        self._lock = threading.RLock()
 
     @classmethod
     def for_project(cls, project_root: str) -> "Ledger":
@@ -220,14 +223,17 @@ class Ledger:
         next read.
         """
         path = self._path(kind)
-        try:
-            st = path.stat()
-        except FileNotFoundError:
-            return []
         with self._lock:
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                self._cache.pop(kind, None)
+                self._indexes.pop(kind, None)
+                return []
             ino, offset, records, rejected = self._cache.get(kind, (None, 0, [], 0))
             if ino != st.st_ino or st.st_size < offset:
                 offset, records, rejected = 0, [], 0
+                self._indexes.pop(kind, None)
             if st.st_size == offset:
                 self._cache[kind] = (st.st_ino, offset, records, rejected)
                 return records
@@ -244,6 +250,12 @@ class Ledger:
                     continue
                 if isinstance(rec, dict) and _sig_ok(rec):
                     records.append(rec)
+                    if kind in ("observation", "claim", "verdict"):
+                        field = "claim" if kind == "verdict" else "id"
+                        key = rec.get(field)
+                        if isinstance(key, str):
+                            self._indexes.setdefault(kind, {}).setdefault(
+                                key, []).append(rec)
                 else:
                     rejected += 1
             self._cache[kind] = (st.st_ino, offset + end, records, rejected)
@@ -336,15 +348,18 @@ class Ledger:
         return self._append("observation", rec)
 
     def observation(self, obs_id: str) -> Optional[dict]:
-        for rec in reversed(self.read("observation")):
-            if rec["id"] == obs_id:
-                return rec
-        return None
+        with self._lock:
+            self.read("observation")
+            records = self._indexes.get("observation", {}).get(obs_id, ())
+            return records[-1] if records else None
 
     # ---- claims ----------------------------------------------------------
 
     def claim_versions(self, claim_id: str) -> List[dict]:
-        return [r for r in self.read("claim") if r["id"] == claim_id]
+        with self._lock:
+            self.read("claim")
+            # Preserve the old API's independent list, not the mutable bucket.
+            return list(self._indexes.get("claim", {}).get(claim_id, ()))
 
     def claim(self, ref: str) -> Optional[dict]:
         """A claim version: ``id`` for the latest, ``id@vN`` for a pin."""
@@ -471,7 +486,9 @@ class Ledger:
         if c is None:
             return []
         pin = f"{c['id']}@v{c['version']}"
-        return [v for v in self.read("verdict") if v["claim"] == pin]
+        with self._lock:
+            self.read("verdict")
+            return list(self._indexes.get("verdict", {}).get(pin, ()))
 
     def status(self, claim: Mapping[str, Any]) -> Tuple[str, Optional[dict]]:
         """(status, latest verdict) for one claim version."""
