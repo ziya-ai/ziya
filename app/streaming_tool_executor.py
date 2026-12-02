@@ -4007,6 +4007,20 @@ class StreamingToolExecutor:
                                 f"{len(assistant_text)} chars — resuming from the "
                                 f"last complete line instead of ending the turn"
                             )
+                            # Send what the display buffers still hold, so
+                            # the consumer has all of assistant_text before
+                            # it is told what to drop.  Unsent, that text
+                            # never reached the consumer at all.
+                            if hasattr(self, '_content_optimizer'):
+                                _r_held = self._content_optimizer.flush_remaining()
+                                if _r_held:
+                                    self._update_code_block_tracker(_r_held, code_block_tracker)
+                                    yield track_yield({
+                                        'type': 'text',
+                                        'content': _r_held,
+                                        'timestamp': f"{int((time.time() - iteration_start_time) * 1000)}ms",
+                                    })
+                            _r_before = assistant_text
                             _r_lines = assistant_text.split('\n')
                             if _r_lines and _r_lines[-1].strip():
                                 _r_lines = _r_lines[:-1]
@@ -4014,6 +4028,8 @@ class StreamingToolExecutor:
                             yield track_yield({
                                 'type': 'continuation_rewind',
                                 'rewind_line': len(_r_lines),
+                                # See app/utils/continuation_rewind.py.
+                                'drop_tail': _r_before[len(assistant_text):],
                                 'timestamp': f"{int((time.time() - iteration_start_time) * 1000)}ms",
                             })
                             _resume_had_content = False
