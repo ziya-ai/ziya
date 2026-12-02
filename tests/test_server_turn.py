@@ -164,7 +164,8 @@ async def test_submit_to_an_idle_target_runs_and_saves_with_no_subscriber(env):
     body = seen["body"]
     assert body["conversation_id"] == dst
     assert body["config"]["project_root"] == f"/work/{B}"          # the TARGET's project
-    assert body["config"]["hold_for_diff_apply"] is False
+    # On only when the executor ends the hold for an unwatched turn.
+    assert body["config"]["hold_for_diff_apply"] is st.viewer_gated_hold()
     assert body["question"].startswith(cp.POST_PREFIX) and body["question"].endswith("please look at X")
     assert [(h["type"], h["content"]) for h in body["chat_history"]] == [
         ("human", "first q"), ("ai", "first a")]                    # muted message left out
@@ -413,3 +414,310 @@ def test_tool_can_be_put_behind_the_consent_gate_by_configuration():
     assert getattr(tool, "consent_op_key", None) == "mode"
     assert declared_mode(tool, "submit") == "off"                 # ungated by default
     assert cp.submit_policy("a", "b") is None
+
+
+# ── thinking markers ──────────────────────────────────────────────────────
+#
+# The browser keeps reasoning out of message.content: it writes a positional
+# marker and holds the text in tab memory, keyed by a per-turn id
+# (frontend/src/utils/thinkingBlocks.ts).  A server-started turn saved no
+# markers, and its saved text replaces the browser's, so a tab that watched
+# the turn lost its reasoning blocks.  2026-11-20: 16 spawned children each
+# put two of their requested paragraphs in thinking and the saved replies
+# showed neither where they had been.  The server now writes the same
+# markers under an id it tells the browser in a header.  The reasoning
+# itself is still never saved.
+
+def think(s):
+    return sse({"type": "thinking", "content": s, "timestamp": "1ms"})
+
+
+THINK_DONE = sse({"type": "thinking", "done": True, "timestamp": "2ms"})
+
+
+def _marker(tid, n):
+    return f"\u27e8THINKING:{tid}:{n}\u27e9"
+
+
+def test_assembler_places_a_marker_where_each_thinking_block_opened():
+    from app.utils.sanitizer_util import _THINKING_MARKER_RE
+    asm = st.TurnAssembler("abc123")
+    # The shape the children produced: text, tool, thinking, tool, thinking, tool, text.
+    frames = ([text("TCP.")] + _tool("t1", "run_shell_command", "", args={"command": "sleep 20"})
+              + [think("HTTP/1.1 "), think("keep-alive."), THINK_DONE]
+              + _tool("t2", "run_shell_command", "", args={"command": "sleep 20"})
+              + [think("SSE."), THINK_DONE, THINK_DONE]          # a redundant close is a no-op
+              + _tool("t3", "run_shell_command", "", args={"command": "sleep 20"})
+              + [text("done.")])
+    for f in frames:
+        asm.feed(f)
+    c = asm.content
+    assert _THINKING_MARKER_RE.findall(c) == [_marker("abc123", 0), _marker("abc123", 1)]
+    # One marker per block, however many chunks it arrived in, in the
+    # browser's form: blank line, marker, blank line.
+    assert f"\n\n{_marker('abc123', 0)}\n\n" in c
+    # Each sits between the tool calls it happened between.
+    order = [c.index("TCP."), c.index("$ sleep 20"), c.index(_marker("abc123", 0)),
+             c.index("$ sleep 20", c.index(_marker("abc123", 0))), c.index(_marker("abc123", 1)),
+             c.rindex("$ sleep 20"), c.index("done.")]
+    assert order == sorted(order)
+    assert c.count("````tool:") == 3
+    # The reasoning is not saved.
+    assert "keep-alive" not in c and "SSE" not in c
+
+
+def test_assembler_without_an_id_ignores_thinking_as_before():
+    asm = st.TurnAssembler()
+    for f in (text("a"), think("secret"), THINK_DONE, text("b")):
+        asm.feed(f)
+    assert asm.content == "ab"
+
+
+def test_thinking_alone_is_not_a_change_worth_a_checkpoint():
+    asm = st.TurnAssembler("abc123")
+    assert asm.feed(think("x")) is None and asm.feed(THINK_DONE) is None
+    assert asm.feed(text("y")) == "text"                      # control: text is
+
+
+def test_a_continuation_rewind_counts_lines_of_the_models_text_not_markers():
+    # rewind_line indexes the executor's text, which holds no markers.
+    plain, marked = st.TurnAssembler(), st.TurnAssembler("abc123")
+    marked.feed(think("hm")); marked.feed(THINK_DONE)
+    for asm in (plain, marked):
+        asm.feed(text("l0\nl1\nl2 part"))
+        assert asm.feed(sse({"type": "continuation_rewind", "rewind_line": 2})) == "rewind"
+    assert plain.content == "l0\nl1"
+    assert marked.content == f"\n\n{_marker('abc123', 0)}\n\nl0\nl1"
+    # A block opened after a rewind takes the next index, as in the browser.
+    marked.feed(think("again"))
+    assert marked.content.endswith(f"\n\n{_marker('abc123', 1)}\n\n")
+
+
+async def test_server_turn_saves_markers_under_the_id_its_header_names(env):
+    src, dst = env
+    seen = {}
+    gate = asyncio.Event()
+    frames = [think("private reasoning"), THINK_DONE, text("Answer."), DONE]
+    out = await submit(src, dst, frames, seen, gate=gate, gate_after=3)
+    hdrs = relay.headers_for(dst)
+    tid = hdrs[st.THINKING_TURN_ID_HEADER]
+    import re
+    assert re.fullmatch(r"[a-z0-9]+", tid)                    # what the marker pattern accepts
+    assert hdrs[st.SERVER_MESSAGE_ID_HEADER]                  # control: sent beside it
+    gate.set()
+    await wait_done(dst)
+    ans = _answer(dst)[-1]
+    assert ans["content"] == f"\n\n{_marker(tid, 0)}\n\nAnswer."
+    assert "private reasoning" not in json.dumps(_disk(B, dst))
+    assert out["turnId"]
+
+
+async def test_a_turn_that_only_thinks_saves_nothing(env):
+    src, dst = env
+    before = len(_disk(B, dst)["messages"])
+    await submit(src, dst, [think("hm"), THINK_DONE, DONE], {})
+    await wait_done(dst)
+    assert _answer(dst) == []
+    assert len(_disk(B, dst)["messages"]) == before + 1      # the post itself, nothing more
+
+
+def test_markers_are_stripped_before_the_text_goes_back_to_a_model():
+    from app.utils.sanitizer_util import sanitize_message_content
+    asm = st.TurnAssembler(st.new_thinking_turn_id())
+    for f in (think("x"), THINK_DONE, text("Answer.")):
+        asm.feed(f)
+    assert "THINKING:" in asm.content
+    assert sanitize_message_content(asm.content).strip() == "Answer."
+
+
+def test_a_rewind_after_a_tool_call_drops_only_the_cut_off_line():
+    # rewind_line is counted in the current model iteration's text; cutting
+    # the whole saved message there removed the first iteration and the
+    # tool block (tests/test_continuation_rewind.py drives the emitters).
+    asm = st.TurnAssembler("abc123")
+    for f in [text("Looking.")] + _tool("t1", "run_shell_command", "a.py", args={"command": "ls"}):
+        asm.feed(f)
+    asm.feed(think("hm")); asm.feed(THINK_DONE)
+    before = asm.content
+    asm.feed(text("```diff\n+whole\n+part"))
+    ev = {"type": "continuation_rewind", "rewind_line": 2, "drop_tail": "\n+part"}
+    assert asm.feed(sse(ev)) == "rewind"
+    assert asm.content == before + "```diff\n+whole"
+    assert "````tool:mcp_run_shell_command" in asm.content and "Looking." in asm.content
+    # A tail this message does not end with removes nothing.
+    assert asm.feed(sse({**ev, "drop_tail": "\nnot here"})) is None
+    assert asm.content == before + "```diff\n+whole"
+
+
+# ── the sidebar mark follows how the turn ended ───────────────────────────
+# hasUnreadResponse alone drew a green check for every ended turn, a stopped
+# or failed one included.  unreadOutcome says which mark to draw.
+
+async def test_a_completed_turn_is_marked_complete(env):
+    src, dst = env
+    await submit(src, dst, [text("all done"), DONE], {})
+    await wait_done(dst)
+    raw = _disk(B, dst)
+    assert _answer(dst)[0]["turnStatus"] == "complete"          # the path ran
+    assert raw["hasUnreadResponse"] is True and raw["unreadOutcome"] == "complete"
+
+
+async def test_a_stopped_turn_is_not_marked_complete(env):
+    src, dst = env
+    gate = asyncio.Event()
+    await submit(src, dst, [text("partial "), text("never"), DONE], {}, gate=gate, gate_after=1)
+    await wait_for(lambda: relay.status(dst)["buffered_frames"] >= 1)
+    assert await relay.cancel_turn(dst) is True
+    await wait_done(dst)
+    raw = _disk(B, dst)
+    assert _answer(dst)[0]["turnStatus"] == "stopped"
+    assert raw["hasUnreadResponse"] is True and raw["unreadOutcome"] == "interrupted"
+
+
+async def test_a_failed_turn_is_marked_error(env):
+    src, dst = env
+    await submit(src, dst, [sse({"error": "throttled", "error_type": "x"}), DONE], {})
+    await wait_done(dst)
+    raw = _disk(B, dst)
+    assert raw["hasUnreadResponse"] is True and raw["unreadOutcome"] == "error"
+
+
+def test_unread_outcome_is_complete_only_for_a_complete_turn():
+    assert st.unread_outcome("complete") == "complete"
+    assert st.unread_outcome("error") == "error"
+    for status in ("stopped", "superseded", "interrupted", "streaming", "", "anything"):
+        assert st.unread_outcome(status) == "interrupted"
+
+
+async def test_a_post_is_marked_posted_not_complete(env):
+    src, dst = env
+    raw = _disk(B, dst)
+    raw["unreadOutcome"] = "error"
+    _write(B, dst, raw)
+    await cp.post_to_chat(src, dst, "fyi", "context", active_turn_id=lambda c: None)
+    after = _disk(B, dst)
+    assert after["hasUnreadResponse"] is True and after["unreadOutcome"] == "posted"
+
+
+async def test_a_turn_a_post_starts_replaces_the_posted_mark(env):
+    src, dst = env
+    await submit(src, dst, [text("answer"), DONE], {})
+    await wait_done(dst)
+    raw = _disk(B, dst)
+    assert raw["unreadOutcome"] == "complete"
+
+
+# ── ended by the iteration cap, or with nothing delivered ─────────────────
+# stream_chunks forwards the executor's stream_end reason, then sends done.
+
+async def test_a_turn_ended_by_the_iteration_cap_is_not_complete(env):
+    src, dst = env
+    await submit(src, dst, [text("got this far"),
+                            sse({"type": "stream_end", "reason": "max_iterations"}), DONE], {})
+    await wait_done(dst)
+    (ans,) = _answer(dst)
+    assert ans["content"] == "got this far" and ans["turnStatus"] == "interrupted"
+    assert _disk(B, dst)["unreadOutcome"] == "interrupted"
+
+
+async def test_a_bare_stream_end_frame_leaves_the_turn_complete(env):
+    src, dst = env
+    await submit(src, dst, [text("all of it"), sse({"type": "stream_end"}), DONE], {})
+    await wait_done(dst)
+    assert _answer(dst)[0]["turnStatus"] == "complete"
+    assert _disk(B, dst)["unreadOutcome"] == "complete"
+
+
+def test_stream_chunks_forwards_the_executors_end_reason():
+    """Seam: both places stream_chunks leaves the executor loop on
+    stream_end pass a reason on.  Fails until the server.py diff is applied."""
+    src = (ROOT / "app" / "server.py").read_text()
+    for name in ("chunk", "retry_chunk"):
+        at = src.index(f"elif {name}.get('type') == 'stream_end':")
+        body = src[at:src.index("break", at)]
+        assert f"{name}.get('reason')" in body and "'stream_end'" in body.split("\n", 1)[1]
+
+
+# ── the server process died mid-turn ──────────────────────────────────────
+
+async def _dead_turn(env, monkeypatch):
+    """A server-started turn exactly as a killed process leaves it: the
+    chat record ends with the writer's streaming checkpoint and the relay's
+    disk record is still active.  Both are produced by the real code, then
+    put back after the turn is torn down."""
+    import app.agents.chat_turn_store as store
+    src, dst = env
+    gate = asyncio.Event()
+    await submit(src, dst, [text("half an answer"), text("never"), DONE], {},
+                 gate=gate, gate_after=1)
+    await wait_for(lambda: [m for m in _answer(dst) if m["turnStatus"] == "streaming"])
+    await relay._checkpoint_now(relay._turns[dst])
+    chat_path = get_project_dir(B) / "chats" / f"{dst}.json"
+    status_path = store._path(dst, store._STATUS_SUFFIX)
+    chat_bytes, status_bytes = chat_path.read_bytes(), status_path.read_bytes()
+    assert json.loads(status_bytes)["active"] is True
+    await relay.cancel_turn(dst)
+    await wait_done(dst)
+    # The relay's last checkpoint is written after the turn reads as done.
+    await wait_for(lambda: json.loads(status_path.read_text())["active"] is False)
+    chat_path.write_bytes(chat_bytes)
+    status_path.write_bytes(status_bytes)
+    # The post that started the turn marked the row; the user has read it.
+    raw = _disk(B, dst)
+    raw["hasUnreadResponse"] = False
+    raw.pop("unreadOutcome", None)
+    _write(B, dst, raw)
+    relay._reset_for_tests()
+    monkeypatch.setattr(relay, "_BOOT_ID", "a-later-boot")
+    return dst, store
+
+
+async def test_boot_sweep_marks_a_turn_the_dead_process_left_running(env, monkeypatch):
+    dst, store = await _dead_turn(env, monkeypatch)
+    before = _disk(B, dst)
+    assert before["hasUnreadResponse"] is not True          # the bug: no mark at all
+    assert _answer(dst)[0]["turnStatus"] == "streaming"
+
+    assert st.mark_interrupted_server_turns() == [dst]
+    after = _disk(B, dst)
+    (ans,) = _answer(dst)
+    assert ans["turnStatus"] == "interrupted" and ans["content"] == "half an answer"
+    assert after["hasUnreadResponse"] is True and after["unreadOutcome"] == "interrupted"
+    assert after["_version"] > before["_version"]
+    rec = store.load_status(dst)
+    assert rec["active"] is False and rec["end_reason"] == "server_restart"
+    assert relay.status(dst)["interrupted"] is True
+
+    # Once per turn: read it, restart again, and it is not marked again.
+    read = _disk(B, dst)
+    read["hasUnreadResponse"] = False
+    _write(B, dst, read)
+    assert st.mark_interrupted_server_turns() == []
+    assert _disk(B, dst)["hasUnreadResponse"] is False
+
+
+async def test_boot_sweep_leaves_turns_that_may_still_be_running(env, monkeypatch):
+    import os
+    dst, store = await _dead_turn(env, monkeypatch)
+    status_path = store._path(dst, store._STATUS_SUFFIX)
+    rec = json.loads(status_path.read_text())
+
+    def put(**over):
+        status_path.write_text(json.dumps({**rec, **over}))
+
+    put(boot_id="a-later-boot")                 # this process's own turn
+    assert st.mark_interrupted_server_turns() == []
+    put(pid=os.getppid())                       # another server, still alive
+    assert st.mark_interrupted_server_turns() == []
+    put(server_authored=False)                  # a browser's turn: it replays it
+    assert st.mark_interrupted_server_turns() == []
+    assert _answer(dst)[0]["turnStatus"] == "streaming"
+    put()                                       # control: the record as it was
+    assert st.mark_interrupted_server_turns() == [dst]
+
+
+def test_the_server_runs_the_boot_sweep_at_startup():
+    """Fails until the server.py diff is applied."""
+    src = (ROOT / "app" / "server.py").read_text()
+    lifespan = src[src.index("async def lifespan(app: FastAPI):"):src.index("lifespan=lifespan,")]
+    assert "mark_interrupted_server_turns" in lifespan.split("\n    yield\n")[0]

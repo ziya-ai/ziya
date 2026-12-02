@@ -8,6 +8,8 @@
  *  - which parent must be expanded so a newly created child is visible.
  */
 
+import { unreadMark } from './unreadOutcome';
+
 export interface FolderBadgeInput {
   /** Conversations in this folder AND all descendants (already rolled up). */
   conversationCount: number;
@@ -73,4 +75,92 @@ export function withParentExpanded(expanded: ReadonlyArray<string>, parentId: st
   if (!parentId) return [...expanded];
   if (expanded.includes(parentId)) return [...expanded];
   return [...expanded, parentId];
+}
+
+/** What a COLLAPSED folder row shows on behalf of its descendants. */
+export interface FolderStatusRollup {
+  /** Descendant conversations whose turn completed while the user was away. */
+  unread: number;
+  /** Descendants whose unread turn was stopped or interrupted. */
+  interrupted: number;
+  /** Descendants whose unread turn ended with an error. */
+  failed: number;
+  /** Descendants with an unread post from another conversation. */
+  posted: number;
+  /** Descendant conversations currently streaming a reply. */
+  processing: number;
+  /** Descendants whose turn is held until the user decides (the context
+   *  recovery card).  Never also counted as processing. */
+  waiting: number;
+  /** Run-status counts summed over descendants; RunStatusGears `counts` input. */
+  counts: Record<string, number>;
+}
+
+export interface FolderStatusContext {
+  currentConversationId?: string | null;
+  streamingIds: ReadonlySet<string>;
+  /** True for a streaming conversation whose turn is held for the user. */
+  isWaitingOnUser?: (conversationId: string) => boolean;
+  /** True for a streaming conversation held until its diffs are applied
+   *  (design/await-diff-apply.md): its row shows the check. */
+  isAwaitingApply?: (conversationId: string) => boolean;
+  /** conversationId -> status -> count, from the project-wide run-status index. */
+  runStatusCounts: Readonly<Record<string, Readonly<Record<string, number>>>>;
+}
+
+interface RollupNode {
+  folder?: unknown;
+  taskPlan?: unknown;
+  conversation?: { id?: string; hasUnreadResponse?: boolean; unreadOutcome?: string | null } | null;
+  children?: ReadonlyArray<RollupNode>;
+}
+
+/**
+ * Aggregate descendant status onto a folder.
+ *
+ * A collapsed folder used to show only its count, so a chat inside it that
+ * finished, is processing, or has a run in flight was invisible until the
+ * folder was opened.  Walks nested folders and conversation-anchored
+ * children (delegates, forks) alike.  The open conversation is never
+ * unread: it is being read.  Returns null when there is nothing to show,
+ * so the row renders no empty cluster.  Depth-bounded like the other
+ * tree walks; a cyclic tree terminates.
+ */
+export function rollUpFolderStatus(node: RollupNode, ctx: FolderStatusContext): FolderStatusRollup | null {
+  const acc: FolderStatusRollup = { unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0, counts: {} };
+  const seen = new Set<RollupNode>();
+  const walk = (n: RollupNode, depth: number): void => {
+    if (depth > 20 || !n.children || seen.has(n)) return;
+    seen.add(n);
+    for (const child of n.children) {
+      if (child.folder || child.taskPlan) { walk(child, depth + 1); continue; }
+      const id = child.conversation?.id;
+      if (id) {
+        if (id !== ctx.currentConversationId) {
+          const mark = unreadMark(child.conversation);
+          if (mark === 'complete') acc.unread++;
+          else if (mark === 'interrupted') acc.interrupted++;
+          else if (mark === 'error') acc.failed++;
+          else if (mark === 'posted') acc.posted++;
+        }
+        if (ctx.streamingIds.has(id)) {
+          if (ctx.isAwaitingApply?.(id)) acc.unread++;
+          else if (ctx.isWaitingOnUser?.(id)) acc.waiting++;
+          else acc.processing++;
+        }
+        const counts = ctx.runStatusCounts[id];
+        if (counts) {
+          for (const status of Object.keys(counts)) {
+            const c = counts[status];
+            if (c > 0) acc.counts[status] = (acc.counts[status] || 0) + c;
+          }
+        }
+      }
+      if (child.children) walk(child, depth + 1);
+    }
+  };
+  walk(node, 0);
+  if (acc.unread === 0 && acc.interrupted === 0 && acc.failed === 0 && acc.posted === 0 && acc.processing === 0
+      && acc.waiting === 0 && Object.keys(acc.counts).length === 0) return null;
+  return acc;
 }

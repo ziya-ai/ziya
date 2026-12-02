@@ -267,6 +267,9 @@ def _write_post(source_id: str, target_id: str, text: str, mode: str) -> Dict[st
         raw["lastActiveAt"] = now
         raw["_version"] = max(now, int(raw.get("_version") or 0) + 1)
         raw["hasUnreadResponse"] = True
+        # A post is not the end of a turn: the row shows a "posted" mark,
+        # not a check.  A turn the post starts sets its own outcome.
+        raw["unreadOutcome"] = "posted"
         storage._write_json(path, raw)
     return {
         "message": message,

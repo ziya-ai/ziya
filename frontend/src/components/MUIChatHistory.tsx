@@ -551,9 +551,27 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
-                {hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                {unreadMark === 'complete' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
                   <Tooltip title="Finished while you were away">
                     <CheckCircleIcon data-testid="chat-row-unread" fontSize="small" color="success"
+                      sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
+                  </Tooltip>
+                )}
+                {unreadMark === 'interrupted' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                  <Tooltip title="Stopped or interrupted before it finished">
+                    <WarningIcon data-testid="chat-row-unread-warning" fontSize="small" color="warning"
+                      sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
+                  </Tooltip>
+                )}
+                {unreadMark === 'error' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                  <Tooltip title="Ended with an error">
+                    <CancelIcon data-testid="chat-row-unread-error" fontSize="small" color="error"
+                      sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
+                  </Tooltip>
+                )}
+                {unreadMark === 'posted' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                  <Tooltip title="Another conversation posted a message here">
+                    <MailOutlineIcon data-testid="chat-row-unread-posted" fontSize="small" color="info"
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
@@ -691,6 +709,102 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                       {openWorkItemCount}
                     </span>
                   </Tooltip>
+                )}
+                {/* Child conversations: count and fold toggle.  A real
+                    button, so the row's click handler does not also open
+                    the conversation. */}
+                {!isFolder && childSummary && (
+                  <Tooltip title={childFold
+                    ? 'Show child conversations'
+                    : `Hide ${childSummary.direct} child conversation${childSummary.direct === 1 ? '' : 's'}`
+                      + (childSummary.total > childSummary.direct ? ` (${childSummary.total} with nested)` : '')}>
+                    <button
+                      type="button" data-testid="child-fold-toggle" aria-expanded={!childFold}
+                      onClick={(e) => { e.stopPropagation(); onSetChildFold?.(nodeId, childFold ? null : 'collapsed'); }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      style={{
+                        marginLeft: 4, padding: '0 6px', flexShrink: 0, cursor: 'pointer',
+                        display: 'inline-flex', alignItems: 'center', gap: 3,
+                        font: 'inherit', fontSize: 11, lineHeight: '16px', borderRadius: 9,
+                        border: 'none', color: 'inherit',
+                        background: isDarkMode ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.07)',
+                      }}
+                    >
+                      <span style={{ fontSize: 9 }}>{childFold ? '▸' : '▾'}</span>
+                      {childSummary.direct}
+                    </button>
+                  </Tooltip>
+                )}
+                {/* Collapsed folder: the descendants' status, so a chat that
+                    finished, is processing, or has a run in flight is visible
+                    without opening the folder.  Same vocabulary as the chat
+                    rows; an expanded folder shows it on the children instead
+                    (design/visual-refresh.md). */}
+                {isFolder && !isExpanded && folderRollup && (
+                  <Box data-testid="folder-rollup" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, ml: 0.5, flexShrink: 0 }}>
+                    {folderRollup.processing > 0 && (
+                      <Tooltip title={`${folderRollup.processing} processing`}>
+                        <SpinningSync sx={{ fontSize: '12px', color: isDarkMode ? '#4cc9f0' : '#1d6fb8' }} />
+                      </Tooltip>
+                    )}
+                    {folderRollup.waiting > 0 && (
+                      <Tooltip title={`${folderRollup.waiting} held and waiting on you (a context-window choice or a tool approval)`}>
+                        <Box role="status" data-testid="folder-rollup-waiting"
+                          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, px: 0.75, py: 0.125,
+                            borderRadius: '10px', lineHeight: 1.4,
+                            bgcolor: RUN_STATUS_FILL.awaiting_input, color: RUN_STATUS_CHIP_TEXT.awaiting_input }}>
+                          <PauseIcon sx={{ fontSize: '13px' }} />
+                          <Typography variant="caption" sx={{ fontSize: '11px', fontWeight: 700, color: 'inherit', whiteSpace: 'nowrap' }}>
+                            {folderRollup.waiting > 1 ? `${folderRollup.waiting} × Waiting` : 'Waiting'}
+                          </Typography>
+                        </Box>
+                      </Tooltip>
+                    )}
+                    {folderRollup.unread > 0 && (
+                      <Tooltip title={`${folderRollup.unread} finished while you were away`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+                          <CheckCircleIcon color="success" sx={{ fontSize: compact ? 14 : 16 }} />
+                          {folderRollup.unread > 1 && (
+                            <span style={{ fontSize: 10, fontWeight: 600, color: isDarkMode ? '#3fb950' : '#116329' }}>{folderRollup.unread}</span>
+                          )}
+                        </span>
+                      </Tooltip>
+                    )}
+                    {folderRollup.interrupted > 0 && (
+                      <Tooltip title={`${folderRollup.interrupted} stopped or interrupted before finishing`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+                          <WarningIcon color="warning" sx={{ fontSize: compact ? 14 : 16 }} />
+                          {folderRollup.interrupted > 1 && (
+                            <span style={{ fontSize: 10, fontWeight: 600 }}>{folderRollup.interrupted}</span>
+                          )}
+                        </span>
+                      </Tooltip>
+                    )}
+                    {folderRollup.failed > 0 && (
+                      <Tooltip title={`${folderRollup.failed} ended with an error`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+                          <CancelIcon color="error" sx={{ fontSize: compact ? 14 : 16 }} />
+                          {folderRollup.failed > 1 && (
+                            <span style={{ fontSize: 10, fontWeight: 600 }}>{folderRollup.failed}</span>
+                          )}
+                        </span>
+                      </Tooltip>
+                    )}
+                    {folderRollup.posted > 0 && (
+                      <Tooltip title={`${folderRollup.posted} with a post from another conversation`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+                          <MailOutlineIcon color="info" sx={{ fontSize: compact ? 14 : 16 }} />
+                          {folderRollup.posted > 1 && (
+                            <span style={{ fontSize: 10, fontWeight: 600 }}>{folderRollup.posted}</span>
+                          )}
+                        </span>
+                      </Tooltip>
+                    )}
+                    {Object.keys(folderRollup.counts).length > 0 && (
+                      <RunStatusGears counts={folderRollup.counts} compact />
+                    )}
+                  </Box>
                 )}
                 {isFolder && (() => {
                   const badge = folderBadge({ conversationCount, subfolderCount, hasChildren: !!hasChildren, isTaskPlanFolder });
@@ -4623,12 +4737,25 @@ const MUIChatHistory = () => {
                 const rowJobsSeenAt = convId ? jobsSeen[convId] : undefined;
                 const conversationCount = isFolder ? node.conversationCount : 0;
                 const subfolderCount = isFolder ? countDirectSubfolders(node.children) : 0;
+                // Only collapsed folders aggregate; open ones show status on
+                // the children.  Task-plan folders have their own progress
+                // badge.  Computed here, not stored on the tree, so it
+                // follows streaming / unread / run-status changes without
+                // touching either tree-build path or its cache hashes.
+                const folderRollup = isFolder && !flat.isExpanded && !isTaskPlanFolder
+                  ? rollUpFolderStatus(node, { currentConversationId, streamingIds: streamingConversations,
+                      isWaitingOnUser: (id: string) => isAwaitingRecovery(id) || isAwaitingConsent(id),
+                      isAwaitingApply,
+                      runStatusCounts: runStatusIndex.conversations })
+                  : null;
                 const openBeadCount = isFolder ? 0 : (node.conversation?.openBeadCount || 0);
                 const openWorkItemCount = isFolder ? 0 : (node.conversation?.openWorkItemCount || 0);
                 const rowHandedOff = !isFolder && !!node.conversation?.handedOffTo;
                 const rowIsContinuation = !isFolder && node.conversation?.lineageKind === 'handoff';
                 const rowIsFork = !isFolder && node.conversation?.lineageKind === 'fork';
+                const rowIsSpawned = !isFolder && !!node.conversation?.spawnedBy;
                 const rowOrdinal = !isFolder ? node.handoffOrdinal : undefined;
+                const rowInBracket = !!flat.chain;
                 const rowFlags = isFolder ? [] : (node.conversation?.flags || []);
                 const rowFlagColor = isFolder ? null : (node.conversation?.flagColor || null);
                 const isEditingNode = editingId === (isFolder ? nodeId : nodeId.substring(5));

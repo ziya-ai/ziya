@@ -1309,6 +1309,31 @@ export function ChatProvider({ children }: ChatProviderProps) {
             const deriveTitle = shouldDeriveTitleFromMessage(
                 message, existingConversation?.messages, existingConversation?.title);
 
+            // Final message of a server-started turn this tab was attached
+            // to: it carries the server's message id, and the record may
+            // already hold the server's partial save under that id.
+            const checkpointAt = existingConversation
+                ? serverCheckpointIndex(existingConversation.messages, message, mintedId)
+                : -1;
+            if (checkpointAt >= 0) {
+                const replaced = prevConversations.map(conv => conv.id !== conversationId ? conv : {
+                    ...conv,
+                    messages: conv.messages.map((m, i) => i === checkpointAt
+                        ? {
+                            ...m, content: message.content, turnStatus: message.turnStatus,
+                            ...(message.heldForApply ? { heldForApply: true } : {}),
+                        }
+                        : m),
+                    hasUnreadResponse: conversationId !== currentConversationRef.current,
+                    ...(conversationId !== currentConversationRef.current
+                        ? { unreadOutcome: outcomeOfTurnStatus(message.turnStatus) } : {}),
+                    lastActiveAt: Date.now(),
+                    _version: Date.now(),
+                });
+                queueSave(replaced, { changedIds: [conversationId] }).catch(console.error);
+                return replaced;
+            }
+
             // DUPLICATE GUARD: breaks feedback loops that replay the message
             // history through addMessageToConversation.  Decision lives in
             // utils/messageDedup.ts: match on the id a message ARRIVED with,
@@ -1348,6 +1373,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             ...conv,
                             messages: [...conv.messages, message],
                             hasUnreadResponse: shouldMarkUnread,
+                            ...(shouldMarkUnread
+                                ? { unreadOutcome: outcomeOfTurnStatus(message.turnStatus) } : {}),
                             lastAccessedAt: Date.now(),
                             // A write is activity; the sidebar recency filter
                             // reads lastActiveAt before lastAccessedAt.
@@ -1925,13 +1952,23 @@ export function ChatProvider({ children }: ChatProviderProps) {
             // Do NOT trigger queueSave here; persisting 456 conversations
             // to IndexedDB just to flip hasUnreadResponse was the main
             // source of 35-second freezes on conversation switch.
-            // The flag will be persisted on the next substantive save.
             setConversations(prev =>
                 prev.map(conv =>
                     conv.id === conversationId
                         ? { ...conv, hasUnreadResponse: false }
                         : conv)
             );
+
+            // Persist the cleared flag for this one record.  queueSave writes
+            // only the ids it is given, so leaving it to "the next save" meant
+            // a conversation read without replying stayed unread in IDB and
+            // the checkmark came back on reload.  markConversationRead leaves
+            // the version stamp and access time alone, so sidebar order is
+            // unchanged.
+            if (convEntry?.hasUnreadResponse) {
+                db.markConversationRead(conversationId).catch(err =>
+                    console.warn('Failed to persist read state:', err));
+            }
 
             // (conversation ID was already set at the top of this function)
 

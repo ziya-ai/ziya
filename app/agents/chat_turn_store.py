@@ -107,6 +107,23 @@ def load_status(conversation_id: str) -> Optional[Dict[str, Any]]:
     return rec if isinstance(rec, dict) and rec.get("turn_id") else None
 
 
+def mark_interrupted(conversation_id: str, turn_id: str) -> bool:
+    """Record that ``turn_id``, left active by a server process that is gone,
+    ended there.  Only the status file is rewritten; the frames are what
+    the turn produced.  False when the record is not that turn or is not
+    marked active (so a second call does nothing)."""
+    rec = load_status(conversation_id)
+    if not rec or rec.get("turn_id") != turn_id or not rec.get("active"):
+        return False
+    _write(_path(conversation_id, _STATUS_SUFFIX), {
+        **rec, "active": False, "cancelled": True, "interrupted": True,
+        "end_reason": rec.get("end_reason") or "server_restart",
+        "error": rec.get("error") or "the server stopped before this turn finished",
+        "finished_at": rec.get("finished_at") or rec.get("saved_at"),
+    })
+    return True
+
+
 def load_frames(conversation_id: str, turn_id: str) -> Optional[Dict[str, Any]]:
     """The frames of ``turn_id``, or None if the file is missing or holds a
     different turn (a write interrupted between the two files)."""

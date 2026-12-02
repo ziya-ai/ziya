@@ -458,7 +458,7 @@ export const StreamedContent: React.FC<{}> = () => {
             // Conversation's message list.
             if (contentToPreserve.trim()) {
                 addMessageToConversation(
-                    { role: 'assistant', content: contentToPreserve, _timestamp: Date.now() },
+                    { role: 'assistant', content: contentToPreserve, turnStatus: 'stopped', _timestamp: Date.now() },
                     currentConversationId
                 );
             }
@@ -697,6 +697,7 @@ export const StreamedContent: React.FC<{}> = () => {
                     id: uuidv4(),
                     role: 'assistant' as const,
                     content: preservedContent,
+                    turnStatus: 'error' as const,
                     _timestamp: Date.now(),
                     preservedContent: {
                         successful_tools: successful_tool_results || [],

@@ -17,12 +17,22 @@ import { applyContinuationRewind } from './continuationProtocol';
 import { resolveModelPin, ResolvedModelPin } from '../utils/modelPins';
 import { reportStreamModel } from '../services/modelSyncService';
 import { markPickedUp, clearPickups } from '../utils/capabilityPickup';
+import { SERVER_MESSAGE_ID_HEADER, THINKING_TURN_ID_HEADER, serverThinkingTurnId, stampServerMessageId } from '../utils/chatTurnReattach';
+import { finalTurnStatus, streamEndReasonOf } from '../utils/unreadOutcome';
+import { announceStreamBroken } from '../utils/streamBreakRecovery';
+import { announceTurnFailed, isTransientTurnError } from '../utils/turnAutoResume';
+import { attachViaMux, trackDedicatedStream } from '../utils/chatTurnMux';
 import { announceReferencesChanged } from './referencesApi';
 import { isModelMemoryError, renderModelMemoryErrorBanner } from '../utils/modelMemoryErrorBanner';
+import { recoveryMessageContent, stashRecovery, takeRecovery } from '../utils/contextRecovery';
+import { hasRefusal, refusalMessageContent, refusalPartial, stashRefusal, takeRefusal, visibleText } from '../utils/refusalRecord';
+import { applyRecoveryHoldEvent } from '../utils/contextRecoveryHold';
 import { isInstallationChangedError, renderInstallationChangedBanner } from '../utils/installationChangedBanner';
 import { isSilentEmptyStream, SILENT_EMPTY_STREAM_MESSAGE } from '../utils/silentEmptyStream';
 import { appendGroupEnd, groupStartDisplay, memberHeader, opensGroup } from '../utils/toolGroupDisplay';
 import { elideInlineImages } from '../utils/elideInlineImages';
+import { requestSelection } from '../utils/conversationSelection';
+import { isSendableMessage, contentWithDocuments, humansAfterEach } from '../utils/messageBody';
 import {
     applyThinkingEvent,
     thinkingMarker,
@@ -861,6 +871,10 @@ export const sendPayload = async (
     let readerRef: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let containsDiff = false;
     let errorOccurred = false;
+    // Set by the server's {done: true} frame: the turn ran to its end.
+    let sawDone = false;
+    // Reason of a stream_end frame (the relay's 'cancelled' / 'interrupted').
+    let streamEndReason: string | null = null;
     let errorAlreadyDisplayed = false;  // Track if we've shown an error to prevent duplicates
     // Data frames processed this turn, heartbeats excluded.  Zero at the end
     // of the stream means the server reported nothing (silentEmptyStream.ts).
@@ -870,7 +884,7 @@ export const sendPayload = async (
     // state inside a setState callback let two chunks in one batch read the
     // same length and emit duplicate markers.  React state is a mirror,
     // written after the index is already fixed.
-    const thinkingTurnId = newThinkingTurnId();
+    let thinkingTurnId = newThinkingTurnId();
     let thinkingLocal: ThinkingBlockData[] = [];
     let hallucinationDetected = false;  // Failsafe: track if model is generating fake tool output
     // ── Screen Wake Lock ──────────────────────────────────────────────
@@ -1048,6 +1062,7 @@ export const sendPayload = async (
                 const abortedMessage: Message = {
                     role: 'assistant',
                     content: abortedContent,
+                    turnStatus: 'stopped',
                     _timestamp: Date.now()
                 };
                 addMessageToConversation(abortedMessage, conversationId);
@@ -1129,6 +1144,23 @@ export const sendPayload = async (
         reportStreamModel(response.headers.get('X-Ziya-Model'),
             response.headers.get('X-Ziya-Model-Source'));
 
+        // A turn the server started saves its own assistant message.  Every
+        // message this pipeline adds for it takes that message's id, so the
+        // record ends with one message, not two.
+        // `let`: after a diff-apply hold the rest of the turn is a second
+        // message, saved under the hold's segment id (utils/holdBoundary.ts).
+        let serverMessageId = response.headers.get(SERVER_MESSAGE_ID_HEADER);
+        if (serverMessageId) {
+            const addMessage = addMessageToConversation;
+            addMessageToConversation = (m, c, nonCurrent) =>
+                addMessage(stampServerMessageId(m, serverMessageId), c, nonCurrent);
+        }
+
+        // A server-started turn saves its text with thinking markers under
+        // an id of its own, and that text replaces what this tab streamed.
+        // Keying the blocks by the same id keeps them resolving afterwards.
+        thinkingTurnId = serverThinkingTurnId(response.headers.get(THINKING_TURN_ID_HEADER)) ?? thinkingTurnId;
+
         // Use ReadableStream API for more reliable streaming
         const reader = response.body.getReader();
         readerRef = reader;
@@ -1206,6 +1238,7 @@ export const sendPayload = async (
             // Declare at function scope so it's accessible in all try blocks
             let jsonData: any;
             let unwrappedData: any;
+            if (data.trim() === '[DONE]') sawDone = true;
 
             try {
                 // Skip heartbeat messages entirely
@@ -1216,6 +1249,8 @@ export const sendPayload = async (
 
                 // Parse JSON first to check message type
                 jsonData = JSON.parse(data);
+                if (jsonData && jsonData.done === true && !jsonData.type) sawDone = true;
+                streamEndReason = streamEndReasonOf(jsonData) ?? streamEndReason;
 
                 // Unwrap tool_start and tool_result if they're wrapped
                 unwrappedData = jsonData;
@@ -2810,6 +2845,7 @@ export const sendPayload = async (
                                             const partialMessage: Message = {
                                                 role: 'assistant',
                                                 content: currentContent + '\n\n[Response interrupted: ' + (errorResponse.detail || 'An error occurred') + ']',
+                                                turnStatus: 'error',
                                                 _timestamp: Date.now()
                                             };
                                             addMessageToConversation(partialMessage, conversationId, !isStreamingToCurrentConversation);
@@ -3137,6 +3173,7 @@ export const sendPayload = async (
                     const partialMessage: Message = {
                         role: 'assistant',
                         content: currentContent,
+                        turnStatus: 'error',
                         _timestamp: Date.now()
                     };
 
@@ -3168,6 +3205,10 @@ export const sendPayload = async (
                 const aiMessage: Message = {
                     role: 'assistant',
                     content: currentContent,
+                    // Complete only when the server said so.  A replayed
+                    // turn that a restart cut off ends with
+                    // stream_end/interrupted and no done frame.
+                    turnStatus: finalTurnStatus(sawDone, streamEndReason),
                     _timestamp: Date.now()
                 };
 

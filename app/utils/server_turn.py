@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import re
 import threading
 import time
@@ -41,6 +42,11 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from app.utils.logging_utils import logger
 
+SERVER_MESSAGE_ID_HEADER = "X-Ziya-Server-Message-Id"
+# Names the id the saved message's thinking markers carry.  A browser that
+# attaches keys its reasoning blocks by it, so they still resolve once the
+# saved text replaces what it streamed (frontend chatApi.ts).
+THINKING_TURN_ID_HEADER = "X-Ziya-Thinking-Turn-Id"
 CHECKPOINT_SECONDS = 5.0
 TOOL_BODY_MAX_CHARS = 10_000          # what the browser's formatter keeps
 
@@ -48,6 +54,125 @@ _HUMAN = ("human", "user")
 _ASSISTANT = ("assistant", "ai")
 _REWIND_COMMENT_RE = re.compile(r"<!-- REWIND_MARKER:[\s\S]*?-->\n*")
 _BACKTICK_RUN_RE = re.compile(r"^(`{4,})", re.MULTILINE)
+
+
+# The marker the browser writes where a reasoning block opened
+# (frontend/src/utils/thinkingBlocks.ts: thinkingMarker), and the blank lines
+# it puts around it.  The reasoning itself is never saved, by either side.
+_MARKER_NEWLINES = 4
+
+
+def unread_outcome(turn_status: str) -> str:
+    """The sidebar mark for a turn that ended with ``turn_status``:
+    ``complete`` (check), ``error`` (red), anything else ``interrupted``
+    (warning).  Mirrors frontend/src/utils/unreadOutcome.ts."""
+    if turn_status in ("complete", "error"):
+        return turn_status
+    return "interrupted"
+
+
+def _pid_alive(pid: Any) -> bool:
+    """Whether another live process has ``pid``.  This process's own pid in
+    a record from an earlier boot is a reused pid, so not alive."""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        import psutil
+        return bool(psutil.pid_exists(pid))
+    except ImportError:
+        pass
+    if os.name == "nt":
+        return False               # os.kill would terminate it there
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _mark_record_interrupted(conversation_id: str, turn_id: Optional[str]) -> bool:
+    from app.mcp.tools.chat_history_tools import _load_chat
+    from app.storage.chats import ChatStorage
+    from app.utils.chat_message_ops import chat_record_lock
+    from app.utils.paths import get_project_dir, get_ziya_home
+    loaded = _load_chat(get_ziya_home(), conversation_id)
+    if loaded is None:
+        return False
+    storage = ChatStorage(get_project_dir(loaded[0]))
+    with chat_record_lock(storage):
+        path = storage._chat_file(conversation_id)
+        raw = storage._read_json(path)
+        if not raw:
+            return False
+        for m in reversed(raw.get("messages") or []):
+            if (isinstance(m, dict) and m.get("role") == "assistant"
+                    and m.get("turnStatus") == "streaming"
+                    and isinstance(m.get("serverTurn"), dict)
+                    and m["serverTurn"].get("turnId") in (turn_id, None)):
+                m["turnStatus"] = "interrupted"
+                break
+        now = int(time.time() * 1000)
+        raw["hasUnreadResponse"] = True
+        raw["unreadOutcome"] = "interrupted"
+        raw["_version"] = max(now, int(raw.get("_version") or 0) + 1)
+        storage._write_json(path, raw)
+    return True
+
+
+def mark_interrupted_server_turns() -> List[str]:
+    """Boot sweep: close the server-started turns a previous server process
+    left running (a crash, a kill, the machine losing power).
+
+    Such a turn's record ends with the writer's last ``streaming``
+    checkpoint, or with the unanswered question, and nothing ever marks
+    the conversation: no tab sent the turn, so none replays it.  Each one
+    found is marked unread with outcome ``interrupted`` and its checkpoint
+    becomes an ``interrupted`` message.  The turn's relay record is closed
+    too, so the sweep acts once per turn.  Sync; run off the loop.  Returns
+    the conversations marked.  Never raises.
+    """
+    marked: List[str] = []
+    try:
+        from app.agents import chat_turn_relay, chat_turn_store
+        records = chat_turn_store.list_statuses()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"server turn: boot sweep could not list turns: {exc!r}")
+        return marked
+    for rec in records:
+        if not rec.get("active") or not rec.get("server_authored"):
+            continue
+        if rec.get("boot_id") == chat_turn_relay._BOOT_ID or _pid_alive(rec.get("pid")):
+            continue                   # running here, or in another live server
+        cid, turn_id = rec.get("conversation_id"), rec.get("turn_id")
+        if not cid or not turn_id:
+            continue
+        try:
+            if _mark_record_interrupted(cid, turn_id):
+                marked.append(cid)
+            chat_turn_store.mark_interrupted(cid, turn_id)
+        except Exception as exc:  # noqa: BLE001 -- one record must not stop the rest
+            logger.warning(f"server turn: boot sweep failed for {str(cid)[:8]}: {exc!r}")
+    if marked:
+        logger.info(f"🛰️ SERVER_TURN: marked {len(marked)} turn(s) interrupted by a restart")
+    return marked
+
+
+def new_thinking_turn_id() -> str:
+    """An id the marker pattern accepts ([a-z0-9]+)."""
+    return "s" + uuid.uuid4().hex[:11]
+
+
+def _thinking_marker(turn_id: str, index: int) -> str:
+    return f"\n\n\u27e8THINKING:{turn_id}:{index}\u27e9\n\n"
+
+
+def _without_markers(content: str) -> str:
+    from app.utils.sanitizer_util import _THINKING_MARKER_RE
+    return _THINKING_MARKER_RE.sub("", content)
 
 
 class ServerTurnError(RuntimeError):
@@ -111,10 +236,33 @@ def render_tool_block(start: Dict[str, Any], result: Dict[str, Any], content_so_
 class TurnAssembler:
     """Feed it the turn's SSE frames; ``content`` is the assistant message."""
 
-    def __init__(self) -> None:
+    def __init__(self, thinking_turn_id: Optional[str] = None) -> None:
         self.content = ""
         self.error: Optional[str] = None
+        # The record of a provider refusal, when the error frame carried one.
+        self.refusal: Optional[Dict[str, Any]] = None
+        # Reason of a stream_end frame: the turn ended without a closing
+        # answer (max_iterations, no_activity).
+        self.end_reason: Optional[str] = None
         self._starts: Dict[str, Dict[str, Any]] = {}
+        # With an id, a marker is written where each reasoning block opens;
+        # without one, thinking frames are ignored.
+        self._thinking_turn_id = thinking_turn_id
+        self._thinking_open = False
+        self._thinking_count = 0
+
+    def _feed_thinking(self, ev: Dict[str, Any]) -> None:
+        """The server twin of applyThinkingEvent plus the marker append in
+        chatApi.ts: a block opens on the first content chunk after a close,
+        and its index is the number of blocks opened before it."""
+        if ev.get("done"):
+            self._thinking_open = False
+            return
+        if not ev.get("content") or self._thinking_open:
+            return
+        self._thinking_open = True
+        self.content += _thinking_marker(self._thinking_turn_id, self._thinking_count)
+        self._thinking_count += 1
 
     def _append_text(self, text: Any) -> bool:
         if not isinstance(text, str) or not text:
@@ -130,6 +278,14 @@ class TurnAssembler:
         if ev is None:
             return None
         kind = ev.get("type")
+        if kind == "stream_end":
+            if isinstance(ev.get("reason"), str) and ev["reason"]:
+                self.end_reason = ev["reason"]
+            return None
+        if kind == "thinking":
+            if self._thinking_turn_id:
+                self._feed_thinking(ev)
+            return None                # a marker alone is not worth a save
         if kind == "rewind" and ev.get("to_marker"):
             marker = f"<!-- REWIND_MARKER: {ev['to_marker']}"
             lines = self.content.split("\n")
@@ -140,12 +296,15 @@ class TurnAssembler:
             self._append_text(ev.get("content"))
             return "rewind"
         if kind == "continuation_rewind":
-            target = ev.get("rewind_line")
-            lines = self.content.split("\n")
-            if isinstance(target, int) and not isinstance(target, bool) and 0 <= target <= len(lines):
-                self.content = "\n".join(lines[:target])
-                return "rewind"
-            return None
+            # drop_tail removes the cut-off line from the end, wherever this
+            # iteration's text starts (app/utils/continuation_rewind.py).  An
+            # event without it is cut by line; the markers written here are
+            # lines the executor's count does not include.
+            from app.utils.continuation_rewind import apply_rewind
+            from app.utils.sanitizer_util import _THINKING_MARKER_RE
+            offset = _MARKER_NEWLINES * len(_THINKING_MARKER_RE.findall(self.content))
+            self.content, applied = apply_rewind(self.content, ev, line_offset=offset)
+            return "rewind" if applied else None
         if isinstance(ev.get("tool_start"), dict):
             st = ev["tool_start"]
             if st.get("tool_id"):
@@ -286,7 +445,8 @@ class ServerTurnWriter:
         self.trigger = dict(trigger or {})
         self.message_id = str(uuid.uuid4())
         self.turn_id: Optional[str] = None
-        self.asm = TurnAssembler()
+        self.thinking_turn_id = new_thinking_turn_id()
+        self.asm = TurnAssembler(self.thinking_turn_id)
         self._written = False
         self._seq = 0
         self._saved_seq = 0
@@ -308,10 +468,12 @@ class ServerTurnWriter:
                 if seq <= self._saved_seq:
                     return                      # an older snapshot finishing late
                 self._saved_seq = seq
-                if not content.strip():
+                only_error = False
+                if not _without_markers(content).strip():   # markers alone say nothing
                     if not (final and error):
                         return
                     content = f"⚠️ This turn ended with an error: {error}"
+                    only_error = True
                 storage = ChatStorage(get_project_dir(self.project_id))
                 with chat_record_lock(storage):
                     path = storage._chat_file(self.conversation_id)
