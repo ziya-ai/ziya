@@ -35,6 +35,11 @@ function section(start: string, end: string): string {
   return SRC.slice(s, e);
 }
 
+// The declaration that follows handleSend.  It was the '// Auto-submit
+// feedback' effect until that recovery moved to FeedbackRecoveryWatcher
+// (commit 2ea31247) and the comment went with it.
+const HANDLE_SEND_END = 'const handleKeyDown = useCallback';
+
 describe('compose anchor exists and is maintained', () => {
   it('declares the composeAnchorRef', () => {
     expect(SRC).toMatch(/const composeAnchorRef = useRef<string \| null>\(null\)/);
@@ -56,7 +61,7 @@ describe('compose anchor exists and is maintained', () => {
 });
 
 describe('handleSend refuses text composed for another conversation', () => {
-  const handleSend = section('const handleSend = useCallback', '// Auto-submit feedback');
+  const handleSend = section('const handleSend = useCallback', HANDLE_SEND_END);
 
   it('compares the anchor against the live conversation id', () => {
     expect(handleSend).toMatch(/composedFor && composedFor !== currentConversationId/);
@@ -89,7 +94,7 @@ describe('handleSend refuses text composed for another conversation', () => {
 
 describe('positive controls (pass before and after the fix)', () => {
   it('handleSend still captures a single target id for append and send', () => {
-    const handleSend = section('const handleSend = useCallback', '// Auto-submit feedback');
+    const handleSend = section('const handleSend = useCallback', HANDLE_SEND_END);
     expect(handleSend).toMatch(/const targetConversationId = currentConversationId/);
     expect(handleSend).toMatch(/addMessageToConversation\(userMessage, targetConversationId\)/);
     expect(handleSend).toMatch(/conversationId: targetConversationId/);
