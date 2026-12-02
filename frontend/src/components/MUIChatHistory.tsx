@@ -933,7 +933,7 @@ const GlobalUnshareIcon = () => (
     }} />
   </span>
 );
-const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, onCompress, onExport, onOpenMoveMenu, onToggleGlobal, onMoveToProject, onCopyToProject, isGlobalItem, isGlobalByInheritanceOnly, isEphemeralItem, onPromoteEphemeral, onConfigure, onPin, isPinned, onCreateSubfolder, isTaskPlanFolder, onSwarmRecovery, delegateStatus, onDelegateRetry, onDelegateSkip, flags, flagColor, onToggleFlag, onSetFlagColor, onInfo }: any) => {
+const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, onCompress, onExport, onOpenMoveMenu, onToggleGlobal, onMoveToProject, onCopyToProject, isGlobalItem, isGlobalByInheritanceOnly, isEphemeralItem, onPromoteEphemeral, onConfigure, onPin, isPinned, onCreateSubfolder, isTaskPlanFolder, onSwarmRecovery, delegateStatus, onDelegateRetry, onDelegateSkip, flags, flagColor, onToggleFlag, onSetFlagColor, onInfo, childSummary, childFold, onSetChildFold, onExpandDescendants }: any) => {
   const handleAntAction = (actionCallback: (id: string) => void, originalEvent?: React.MouseEvent | Event) => {
     originalEvent?.stopPropagation();
     actionCallback(nodeId);
@@ -963,8 +963,22 @@ const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, 
       );
     }
 
+    // Child conversations: fold and unfold (utils/chatTreeChildren).
+    if (childSummary && onSetChildFold) {
+      const setFold = (e: any, value: ChildFold | null) => { e.domEvent.stopPropagation(); onSetChildFold(nodeId, value); };
+      if (childFold) items.push({ key: 'children-expand', label: 'Expand children', onClick: (e: any) => setFold(e, null) });
+      if (childFold !== 'collapsed') items.push({ key: 'children-collapse', label: 'Collapse children', onClick: (e: any) => setFold(e, 'collapsed') });
+      if (childFold !== 'finished') items.push({ key: 'children-finished', label: 'Collapse finished only', onClick: (e: any) => setFold(e, 'finished') });
+      if (onExpandDescendants && childSummary.total > childSummary.direct) {
+        items.push({ key: 'children-expand-all', label: 'Expand all descendants',
+          onClick: (e: any) => { e.domEvent.stopPropagation(); onExpandDescendants(nodeId); } });
+      }
+      items.push({ type: 'divider' as const });
+    }
+
     items.push(
       { key: 'edit', label: 'Rename', icon: <EditOutlined />, onClick: (e) => handleAntAction(onEdit, e.domEvent) },
+      { key: 'pin', label: isPinned ? 'Unpin' : 'Pin to Top', icon: <AntPushpinOutlined />, onClick: (e) => handleAntAction(onPin, e.domEvent) },
       { key: 'fork', label: 'Fork', icon: <AntCopyOutlined />, onClick: (e) => handleAntAction(onFork, e.domEvent) },
       ...(onHandoff ? [
         { key: 'handoff', label: 'Hand off…', icon: <span style={{ display: 'inline-block', width: 14 }}>⇢</span>, onClick: (e) => handleAntAction(onHandoff, e.domEvent) },
@@ -1140,6 +1154,18 @@ interface FlatNode {
   // no folder, never selectable or draggable.
   isDivider?: boolean;
   dividerCount?: number;
+  // Child conversations of a conversation row, and the user's fold of them.
+  childSummary?: ChildSummary | null;
+  childFold?: ChildFold;
+  // Synthetic line under a folded parent counting the children it hides.
+  // isDivider is set on it too, so nothing takes it for a conversation.
+  hiddenChildren?: ChildSummary;
+  hiddenChildrenOf?: string;
+  // Segment of a handoff chain (utils/handoffChains): drives the bracket.
+  chain?: HandoffChainInfo;
+  // Synthetic line standing for the folded middle of a long chain.
+  // isDivider is set on it too.
+  chainFold?: ChainFoldMarker;
 }
 
 export const UNFILED_DIVIDER_ID = '__unfiled-divider__';
@@ -1149,7 +1175,10 @@ function flattenVisibleNodes(
   nodes: any[],
   expandedSet: Set<string>,
   depth: number = 0,
-  visited?: Set<string>
+  visited?: Set<string>,
+  // Folded child conversations.  Omitted: every child is listed.
+  // expandedChains: handoff chains whose folded middle the user opened.
+  childFolding?: { folds: ChildFolds; ctx: ChildFoldContext; expandedChains?: ReadonlySet<string> },
 ): FlatNode[] {
   if (depth > 20) return []; // Prevent stack overflow from circular references
   const seen = visited || new Set<string>();
@@ -1200,12 +1229,27 @@ function flattenVisibleNodes(
       isExpanded,
       hasChildren,
       node,
+      childSummary,
+      childFold,
+      chain: node.handoffChain,
     });
     // Only recurse into children if this node is expanded; non-folder nodes
     // with children (delegates, forks, branches, handoff continuations)
-    // always show them inline.
+    // show them inline unless the user folded them.
     if (hasChildren && (!isFolder || isExpanded)) {
-      result.push(...flattenVisibleNodes(node.children, expandedSet, depth + 1, seen));
+      let children = node.children;
+      if (childFold && childFolding) {
+        const split = splitChildren(node, childFold, childFolding.ctx);
+        children = split.visible;
+        if (split.hidden.length > 0) {
+          result.push({
+            id: `__hidden-children-${node.id}`, name: '', depth: depth + 1, isFolder: false,
+            isExpanded: false, hasChildren: false, node: null, isDivider: true,
+            hiddenChildren: summarizeNodes(split.hidden, childFolding.ctx), hiddenChildrenOf: node.id,
+          });
+        }
+      }
+      result.push(...flattenVisibleNodes(children, expandedSet, depth + 1, seen, childFolding));
     }
   }
   return result;
@@ -1468,6 +1512,13 @@ const MUIChatHistory = () => {
     prevSeenConvRef.current = currentConversationId ?? null;
   }, [currentProject?.id, currentConversationId]);
   const [expandedNodes, setExpandedNodes] = useState<React.Key[]>([]);
+  // Child conversations the user folded away, per parent row.  Nothing
+  // folds on its own (utils/chatTreeChildren).
+  const [childFolds, setChildFolds] = useState<ChildFolds>(() => loadChildFolds());
+  // Long handoff chains whose folded middle is open.  Not persisted: a
+  // reload returns to the folded default.
+  const [expandedChains, setExpandedChains] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => { saveChildFolds(childFolds); }, [childFolds]);
   const chatHistoryRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState<string>('');
@@ -3939,49 +3990,97 @@ const MUIChatHistory = () => {
     } catch {}
 
     return result;
-  }, [conversations, folders, pinnedFolders, isProjectSwitching, currentProject?.id, streamingConversations, runningTaskConversations, conversationTaskBindings, runStatusIndex, jobsSeen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conversations, folders, pinnedFolders, pinnedConversations, isProjectSwitching, currentProject?.id, streamingConversations, runningTaskConversations, conversationTaskBindings, runStatusIndex, jobsSeen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Recency view.  The current, streaming and running-task conversations
-  // are always shown; with the window at 'all' this returns treeDataRaw
-  // itself, so the identity check in the debounce below still short-circuits.
+  // Recency view.  The current, streaming, running-task and pinned
+  // conversations are always shown; with the window at 'all' this returns
+  // treeDataRaw itself, so the identity check in the debounce below still
+  // short-circuits.
   const recencyExempt = useMemo(() => {
     const s = new Set<string>();
     if (currentConversationId) s.add(currentConversationId);
     streamingConversations.forEach(id => s.add(id));
     runningTaskConversations.forEach(id => s.add(id));
+    pinnedConversations.forEach(id => s.add(id));
     return s;
-  }, [currentConversationId, streamingConversations, runningTaskConversations]);
+  }, [currentConversationId, streamingConversations, runningTaskConversations, pinnedConversations]);
+  const treeDataRawRef = useRef(treeDataRaw);
+  treeDataRawRef.current = treeDataRaw;
   const recencyFiltered = useMemo(
-    () => applyRecencyFilter(treeDataRaw, { window: recencyWindow, now: Date.now(), exempt: recencyExempt }),
-    [treeDataRaw, recencyWindow, recencyExempt]
+    () => applyRecencyFilter(treeDataRawRef.current, { window: recencyWindow, custom: recencyCustom, now: Date.now(), exempt: recencyExempt }),
+    [treeDataRaw, recencyWindow, recencyCustom, recencyExempt]
   );
   const treeDataVisible = recencyFiltered.nodes;
+  const treeDataVisibleRef = useRef(treeDataVisible);
+  treeDataVisibleRef.current = treeDataVisible;
 
   // Debounce treeData updates: during startup, conversations change 4+ times
   // in rapid succession. Only rebuild the flattened tree once things settle.
   const [treeData, setTreeData] = useState<any[]>([]);
+  const treeDataRef = useRef(treeData);
+  treeDataRef.current = treeData;
   const treeDataTimerRef = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => {
     if (treeDataTimerRef.current) clearTimeout(treeDataTimerRef.current);
     // If tree is empty OR the raw reference is identical (useMemo cache hit),
     // update immediately. Otherwise debounce to coalesce rapid changes.
-    if (treeData.length === 0 || treeDataVisible === treeData) {
-      setTreeData(treeDataVisible);
+    if (treeDataRef.current.length === 0 || treeDataVisibleRef.current === treeDataRef.current) {
+      setTreeData(treeDataVisibleRef.current);
     } else {
-      treeDataTimerRef.current = setTimeout(() => setTreeData(treeDataVisible), 150);
+      treeDataTimerRef.current = setTimeout(() => setTreeData(treeDataVisibleRef.current), 150);
     }
   }, [treeDataVisible]);
 
   // Virtualization: flatten visible tree nodes
   const expandedSet = useMemo(() => new Set(expandedNodes.map(String)), [expandedNodes]);
-  const flatNodes = useMemo(() => flattenVisibleNodes(treeData, expandedSet), [treeData, expandedSet]);
+  const childFoldCtx = useMemo<ChildFoldContext>(() => {
+    const activeIds = new Set<string>();
+    streamingConversations.forEach(id => activeIds.add(id));
+    runningTaskConversations.forEach(id => activeIds.add(id));
+    return { currentConversationId, activeIds };
+  }, [currentConversationId, streamingConversations, runningTaskConversations]);
+  const flatNodes = useMemo(
+    () => flattenVisibleNodes(treeDataRef.current, expandedSet, 0, undefined,
+      { folds: childFolds, ctx: childFoldCtx, expandedChains }),
+    [treeData, expandedSet, childFolds, childFoldCtx, expandedChains]);
+  const flatNodesRef = useRef(flatNodes);
+  flatNodesRef.current = flatNodes;
+  const handleSetChildFold = useCallback((nodeId: string, fold: ChildFold | null) => {
+    setChildFolds(prev => withChildFold(prev, nodeId, fold));
+  }, []);
+  const handleExpandDescendants = useCallback((nodeId: string) => {
+    setChildFolds(prev => expandAllDescendants(prev, treeDataRef.current, nodeId));
+  }, []);
+  const handleToggleChain = useCallback((rootId: string) => {
+    setExpandedChains(prev => {
+      const next = new Set(prev);
+      if (next.has(rootId)) next.delete(rootId); else next.add(rootId);
+      return next;
+    });
+  }, []);
+
+  // Cmd/Ctrl+←/→ (App.tsx): load the neighbouring conversation in this
+  // list's order.  Read through a ref so the listener is bound once.
+  const stepRef = useRef({ flatNodes, treeData, currentConversationId, loadConversation });
+  stepRef.current = { flatNodes, treeData, currentConversationId, loadConversation };
+  useEffect(() => {
+    const onStep = (e: Event) => {
+      const s = stepRef.current;
+      const next = stepConversationId(
+        listedConversationIds(s.flatNodes), allConversationIds(s.treeData),
+        s.currentConversationId, (e as CustomEvent<ConversationStepDetail>).detail?.direction);
+      if (next) s.loadConversation(next);
+    };
+    window.addEventListener(CONVERSATION_STEP_EVENT, onStep);
+    return () => window.removeEventListener(CONVERSATION_STEP_EVENT, onStep);
+  }, []);
 
   // Priority scroll: when scrollToNodeIdRef is set (e.g. after folder creation),
   // scroll to that node instead of the current conversation.
   useEffect(() => {
     const targetId = scrollToNodeIdRef.current;
     if (!targetId || !virtualListRef.current) return;
-    const rowIndex = flatNodes.findIndex(n => n.id === targetId);
+    const rowIndex = flatNodesRef.current.findIndex(n => n.id === targetId);
     if (rowIndex !== -1) {
       virtualListRef.current.scrollToItem(rowIndex, 'smart');
       scrollToNodeIdRef.current = null; // consume — one-shot
@@ -4757,11 +4856,54 @@ const MUIChatHistory = () => {
                     </div>
                   );
                 }
-                const flat = flatNodes[index];
+                const flat = flatNodesRef.current[index];
+                if (flat.hiddenChildren && flat.hiddenChildrenOf) {
+                  // Under a folded parent: what its hidden children are
+                  // doing.  Click to list them again.
+                  const foldedParentId = flat.hiddenChildrenOf;
+                  const partColor = {
+                    running: '#1890ff', unread: isDarkMode ? '#3fb950' : '#116329', idle: 'var(--z-text-faint)',
+                  };
+                  return (
+                    <div data-testid="hidden-children-summary" title="Show child conversations"
+                      onClick={() => handleSetChildFold(foldedParentId, null)}
+                      style={{
+                        ...rowStyle, display: 'flex', alignItems: 'center', gap: 10, boxSizing: 'border-box',
+                        padding: `0 8px 0 ${20 + flat.depth * 20}px`, fontSize: 11,
+                        cursor: 'pointer', userSelect: 'none',
+                      }}>
+                      {renderChainRails(index)}
+                      {hiddenSummaryParts(flat.hiddenChildren).map(part => (
+                        <span key={part.kind} style={{ color: partColor[part.kind] }}>{part.text}</span>
+                      ))}
+                      <span style={{ color: 'var(--z-text-faint)' }}>hidden</span>
+                    </div>
+                  );
+                }
+                if (flat.chainFold) {
+                  // The folded middle of a long handoff chain.  Click to
+                  // list the segments; when listed, click to fold again.
+                  const fold = flat.chainFold;
+                  return (
+                    <div data-testid="chain-fold" data-expanded={fold.expanded ? 'true' : 'false'}
+                      title={fold.expanded ? 'Fold these segments' : 'Show these segments'}
+                      onClick={() => handleToggleChain(fold.rootId)}
+                      style={{
+                        ...rowStyle, display: 'flex', alignItems: 'center', gap: 6, boxSizing: 'border-box',
+                        padding: `0 8px 0 ${20 + flat.depth * 20}px`, fontSize: 11,
+                        color: 'var(--z-text-faint)', cursor: 'pointer', userSelect: 'none',
+                      }}>
+                      {renderChainRails(index)}
+                      <span>{fold.expanded ? '▾' : '▸'}</span>
+                      <span>{chainFoldLabel(fold)}</span>
+                    </div>
+                  );
+                }
                 if (flat.isDivider) {
                   return (
                     <div data-testid="unfiled-divider" style={{
                       ...rowStyle, display: 'flex', alignItems: 'center', gap: 6,
+                      boxSizing: 'border-box',
                       padding: '0 8px 0 12px', fontSize: 10.5, letterSpacing: '0.06em',
                       textTransform: 'uppercase', color: 'var(--z-text-faint)',
                       userSelect: 'none', pointerEvents: 'none',
@@ -4997,6 +5139,8 @@ const MUIChatHistory = () => {
                       onMouseDown={handleCustomMouseDown}
                       depth={flat.depth} isExpanded={flat.isExpanded}
                       hasChildren={flat.hasChildren}
+                      childSummary={flat.childSummary} childFold={flat.childFold}
+                      onSetChildFold={handleSetChildFold} onExpandDescendants={handleExpandDescendants}
                       style={{
                         cursor: customDragState.isDragging && customDragState.draggedNodeId === nodeId ? 'grabbing' : 'default',
                         opacity: customDragState.isDragging && customDragState.draggedNodeId === nodeId ? 0.6 : 1,

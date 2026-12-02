@@ -1,0 +1,193 @@
+/**
+ * Collapsing a conversation's child conversations in the sidebar.
+ *
+ * A conversation row can have children: spawned conversations, forks,
+ * branches and handoff continuations (MUIChatHistory nests them by
+ * branchedFrom).  They were always drawn inline, so a 16-child spawn pushed
+ * everything below it off screen with no way to put it away.
+ *
+ * Nothing folds on its own.  A parent is folded only by the user, and stays
+ * that way (localStorage) until the user expands it.  Two folds:
+ *   - 'collapsed': no child is listed;
+ *   - 'finished':  only children that are running or unread are listed.
+ * In both, a child whose subtree holds the conversation on screen is always
+ * listed, and non-conversation children (task-plan folders) are never
+ * hidden.  The hidden children are counted, so a child that finishes while
+ * its parent is folded is still reported on the parent's summary line.
+ *
+ * Pure: runs on the output of the tree memo, like the recency filter, and
+ * never mutates a node.
+ */
+
+export type ChildFold = 'collapsed' | 'finished';
+export type ChildFolds = Readonly<Record<string, ChildFold>>;
+
+// Global preference, like ZIYA_PINNED_FOLDERS; node ids are unique across projects.
+export const CHILD_FOLD_STORAGE_KEY = 'ZIYA_CHAT_CHILD_FOLDS';
+/** Oldest entries beyond this are dropped on save. */
+export const CHILD_FOLD_MAX_ENTRIES = 500;
+
+export interface ChildSummary {
+  /** Conversation descendants, at any depth. */
+  total: number;
+  /** Direct conversation children. */
+  direct: number;
+  running: number;
+  unread: number;
+  idle: number;
+}
+
+export interface ChildFoldContext {
+  currentConversationId: string | null | undefined;
+  /** Conversations streaming or running a task. */
+  activeIds: ReadonlySet<string>;
+}
+
+interface TreeNode {
+  id: string;
+  conversation?: { id: string; hasUnreadResponse?: boolean } | null;
+  children?: TreeNode[];
+}
+
+export function parseChildFolds(raw: unknown): Record<string, ChildFold> {
+  let value: unknown = raw;
+  if (typeof raw === 'string') {
+    try { value = JSON.parse(raw); } catch { return {}; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, ChildFold> = {};
+  for (const [id, fold] of Object.entries(value as Record<string, unknown>)) {
+    if (fold === 'collapsed' || fold === 'finished') out[id] = fold;
+  }
+  return out;
+}
+
+export function loadChildFolds(): Record<string, ChildFold> {
+  try {
+    return parseChildFolds(localStorage.getItem(CHILD_FOLD_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export function saveChildFolds(folds: ChildFolds): void {
+  try {
+    const entries = Object.entries(folds);
+    const kept = entries.slice(Math.max(0, entries.length - CHILD_FOLD_MAX_ENTRIES));
+    localStorage.setItem(CHILD_FOLD_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch { /* storage unavailable */ }
+}
+
+/** `folds` with one parent's fold set, or cleared when `fold` is null.
+ *  Returns `folds` itself when nothing changes. */
+export function withChildFold(folds: ChildFolds, nodeId: string, fold: ChildFold | null): ChildFolds {
+  if ((folds[nodeId] ?? null) === fold) return folds;
+  const next: Record<string, ChildFold> = { ...folds };
+  delete next[nodeId];                 // re-inserted last, so it is the newest
+  if (fold) next[nodeId] = fold;
+  return next;
+}
+
+function findNode(nodes: ReadonlyArray<TreeNode>, nodeId: string, depth = 0): TreeNode | null {
+  if (depth > 30) return null;
+  for (const n of nodes) {
+    if (n.id === nodeId) return n;
+    if (n.children?.length) {
+      const hit = findNode(n.children, nodeId, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** `folds` with the fold cleared on `nodeId` and on everything under it. */
+export function expandAllDescendants(
+  folds: ChildFolds, nodes: ReadonlyArray<TreeNode>, nodeId: string,
+): ChildFolds {
+  const root = findNode(nodes, nodeId);
+  if (!root) return withChildFold(folds, nodeId, null);
+  let next = folds;
+  const walk = (n: TreeNode, depth: number) => {
+    if (depth > 30) return;
+    next = withChildFold(next, n.id, null);
+    n.children?.forEach(c => walk(c, depth + 1));
+  };
+  walk(root, 0);
+  return next;
+}
+
+const isRunning = (n: TreeNode, ctx: ChildFoldContext) =>
+  !!n.conversation && ctx.activeIds.has(n.conversation.id);
+// The conversation on screen is being read; its mark is about to clear.
+const isUnread = (n: TreeNode, ctx: ChildFoldContext) =>
+  !!n.conversation?.hasUnreadResponse && n.conversation.id !== ctx.currentConversationId;
+
+function addTo(acc: ChildSummary, n: TreeNode, ctx: ChildFoldContext, depth: number): void {
+  if (depth > 30) return;
+  if (n.conversation) {
+    acc.total++;
+    if (isRunning(n, ctx)) acc.running++;
+    else if (isUnread(n, ctx)) acc.unread++;
+    else acc.idle++;
+  }
+  n.children?.forEach(c => addTo(acc, c, ctx, depth + 1));
+}
+
+/** Counts over the conversations in `nodes` and everything under them. */
+export function summarizeNodes(nodes: ReadonlyArray<TreeNode>, ctx: ChildFoldContext): ChildSummary {
+  const acc: ChildSummary = { total: 0, direct: 0, running: 0, unread: 0, idle: 0 };
+  for (const n of nodes) {
+    if (n.conversation) acc.direct++;
+    addTo(acc, n, ctx, 0);
+  }
+  return acc;
+}
+
+/** Counts over a conversation node's children; null when it has no
+ *  conversation children (nothing to fold). */
+export function summarizeChildren(node: TreeNode, ctx: ChildFoldContext): ChildSummary | null {
+  const summary = summarizeNodes(node.children ?? [], ctx);
+  return summary.direct > 0 ? summary : null;
+}
+
+function subtreeHas(n: TreeNode, test: (x: TreeNode) => boolean, depth = 0): boolean {
+  if (depth > 30) return false;
+  if (test(n)) return true;
+  return !!n.children?.some(c => subtreeHas(c, test, depth + 1));
+}
+
+export interface ChildSplit {
+  visible: TreeNode[];
+  hidden: TreeNode[];
+}
+
+/** A conversation node's children, split by what its fold lists. */
+export function splitChildren(
+  node: TreeNode, fold: ChildFold | undefined, ctx: ChildFoldContext,
+): ChildSplit {
+  const children = node.children ?? [];
+  if (!fold) return { visible: children, hidden: [] };
+  const holdsCurrent = (c: TreeNode) => !!ctx.currentConversationId
+    && subtreeHas(c, x => x.conversation?.id === ctx.currentConversationId);
+  const needsAttention = (c: TreeNode) =>
+    subtreeHas(c, x => isRunning(x, ctx) || isUnread(x, ctx));
+  const visible: TreeNode[] = [];
+  const hidden: TreeNode[] = [];
+  for (const c of children) {
+    const keep = !c.conversation                       // a folder: not ours to hide
+      || holdsCurrent(c)
+      || (fold === 'finished' && needsAttention(c));
+    (keep ? visible : hidden).push(c);
+  }
+  return { visible, hidden };
+}
+
+/** Text of the summary line under a folded parent, e.g.
+ *  "2 running · 1 unread · 5 idle".  Empty when nothing is hidden. */
+export function hiddenSummaryParts(hidden: ChildSummary): Array<{ kind: 'running' | 'unread' | 'idle'; text: string }> {
+  const parts: Array<{ kind: 'running' | 'unread' | 'idle'; text: string }> = [];
+  if (hidden.running > 0) parts.push({ kind: 'running', text: `${hidden.running} running` });
+  if (hidden.unread > 0) parts.push({ kind: 'unread', text: `${hidden.unread} unread` });
+  if (hidden.idle > 0) parts.push({ kind: 'idle', text: `${hidden.idle} idle` });
+  return parts;
+}
