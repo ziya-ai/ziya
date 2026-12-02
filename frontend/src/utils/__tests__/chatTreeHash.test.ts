@@ -145,4 +145,26 @@ describe('computeStructuralHash', () => {
     const b = computeStructuralHash([], [conv({ lastAccessedAt: 999 })]);
     expect(a).toBe(b);
   });
+
+  it('changes when spawnedBy arrives (it selects the row glyph)', () => {
+    const a = computeStructuralHash([], [conv()]);
+    const b = computeStructuralHash([], [conv({ spawnedBy: 'p' })]);
+    expect(a).not.toBe(b);
+  });
+
+  // A row is a segment of a handoff chain only when branchedFrom,
+  // lineageKind and the source's handedOffTo agree (utils/handoffChains).
+  // The last two can arrive on a later sync than the row; unhashed, the
+  // cached tree kept the row nested until an unrelated rebuild.
+  it('changes when handedOffTo arrives on the source', () => {
+    const a = computeStructuralHash([], [conv()]);
+    const b = computeStructuralHash([], [conv({ handedOffTo: 'c2' })]);
+    expect(a).not.toBe(b);
+  });
+
+  it('changes when lineageKind arrives on the continuation', () => {
+    const a = computeStructuralHash([], [conv({ branchedFrom: 'p' })]);
+    const b = computeStructuralHash([], [conv({ branchedFrom: 'p', lineageKind: 'handoff' })]);
+    expect(a).not.toBe(b);
+  });
 });

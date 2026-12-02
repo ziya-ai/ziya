@@ -308,24 +308,51 @@ a lock would be wrong.
    handoff-flavoured sibling) with *Edit* — reopens the drawer against the
    stored document. Predecessor breadcrumb for hop-by-hop navigation.
 
-4. **Chat list.** Every lineage kind nests the same way: the child sits
-   under the conversation it came from (the generic `branchedFrom` pass).
-   A handoff continuation carries ⛓; its source is dimmed with ⇢ (never
-   hidden, never locked). A→B→C is therefore A ▸ B ▸ C, one level per hop.
-   Because nesting alone reads like a fork tree, every segment of a chain
-   also carries an **ordinal badge** — `1/3 ⇢`, `⛓ 2/3`, `⛓ 3/3` — computed
-   by `handoffSegmentOrdinals` (`frontend/src/utils/lineage.ts`): a link
-   needs `B.lineageKind='handoff'`, `B.branchedFrom=A` and `A.handedOffTo=B`
-   to agree, so a superseded second continuation is unnumbered and just
-   nests. The order is visible; nothing is hidden.
+4. **Chat list.** A handoff chain is a sequence, so its segments are
+   listed **at one depth**, in order, in the list that holds the chain's
+   first segment, joined by a bracket down the left edge
+   (`frontend/src/utils/handoffChains.ts`, changed 2026-11-30). Forks,
+   branches and spawned children still nest, so an indent always means
+   "child" and the bracket always means "continued"; but a child of any
+   segment is listed under the chain's **last** segment (a continuation
+   takes over its source's role, and its children with it), so the
+   segments stack with nothing between them and the children follow. A
+   TaskPlan folder anchored to a segment is placed after the chain for the
+   same reason (`chainAnchorIndex`). Any conversation with children, in a
+   chain or not, gets a lighter rail one indent in that hangs from it to its
+   last child, or to the line counting hidden children (`familyRails`). Earlier
+   segments are dimmed (never hidden, never locked). Every segment carries
+   an **ordinal badge** (`1/4` … `4/4`) from `handoffSegmentOrdinals`
+   (`frontend/src/utils/lineage.ts`): a link needs
+   `B.lineageKind='handoff'`, `B.branchedFrom=A` and `A.handedOffTo=B` to
+   agree, so a superseded second continuation is unnumbered, outside the
+   bracket, and nests under its source with ⛓. A continuation whose source
+   is not loaded keeps `⛓ 2/2` and no bracket.
+
+   - The chain sorts as one unit, in the place of whichever segment sorts
+     first (pinned, running, most recently used).
+   - A chain of six or more folds its middle behind one line
+     ("▸ 13 segments (2–14)"). The first segment and the last two are
+     always listed, as is any segment whose subtree holds the open
+     conversation or is running or unread. Clicking the line lists them
+     all and leaves a "▾" line that folds them again. The open state is
+     per browser session.
+   - Under a recency filter an old segment with no visible children is
+     hidden like any other old conversation; the badges of the ones that
+     remain still give their true positions.
+
+   *Replaced 2026-11-30:* nesting a continuation under its source, one
+   level per hop (A ▸ B ▸ C, badges `1/3 ⇢`, `⛓ 2/3`, `⛓ 3/3`). Titles were
+   clipped by the fourth segment and automatic chains run to ten.
 
    *Rejected (built as step 5, reverted in use):* collapsing a chain into
    **one row** owned by the newest segment with a "N segments" pill for the
    predecessors. The theory was that a long linear track would indent off
    the right edge; in practice the source appeared to vanish from the list
    entirely, which is the opposite of the visible trail the feature exists
-   to provide. If deep chains ever become a real indentation problem, fix
-   it with sidebar-wide depth folding, not a handoff-specific exception.
+   to provide. The fold described above differs in the two ways that
+   mattered: the first segment stays in the list, and the line that stands
+   for the middle sits where the segments were and opens in place.
 
 ## API
 

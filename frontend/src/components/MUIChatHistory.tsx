@@ -15,18 +15,38 @@ import { Conversation, ConversationFolder, SearchResult } from '../utils/types';
 import SwarmRecoveryPanel from './SwarmRecoveryPanel';
 import { db } from '../utils/db';
 import { buildSearchPattern, buildSearchSplitPattern } from '../utils/searchPattern';
+import { useRecoveryHoldLookup } from '../utils/contextRecoveryHold';
+import { useConsentWaitLookup } from '../utils/consentWaitStore';
 import { useDiffWaitLookup } from '../utils/diffWaitStore';
 import { folderIsEffectivelyGlobal, conversationIsEffectivelyGlobal, globalMenuItemState } from '../utils/folderUtil';import { v4 as uuidv4 } from 'uuid';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
 import { handoffSegmentOrdinals } from '../utils/lineage';
+import {
+  chainAnchorIndex, chainFoldLabel, chainRailStyle, familyRails, handoffChainInfo, hoistHandoffChains,
+  planChainFolds, regroupHandoffChains,
+} from '../utils/handoffChains';
+import type { ChainFoldMarker, HandoffChainInfo } from '../utils/handoffChains';
 import { sortComparator } from '../utils/chatTreeSort';
 import { computeStructuralHash, fnv1a } from '../utils/chatTreeHash';
-import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded } from '../utils/chatTreeFolderBadge';
+import { stableIdSet } from '../utils/chatPins';
+import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded, rollUpFolderStatus } from '../utils/chatTreeFolderBadge';
+import type { FolderStatusRollup } from '../utils/chatTreeFolderBadge';
+import {
+  expandAllDescendants, hiddenSummaryParts, loadChildFolds, saveChildFolds,
+  splitChildren, summarizeChildren, summarizeNodes, withChildFold,
+} from '../utils/chatTreeChildren';
+import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary } from '../utils/chatTreeChildren';
+import {
+  CONVERSATION_STEP_EVENT, ConversationStepDetail,
+  allConversationIds, listedConversationIds, stepConversationId,
+} from '../utils/conversationStep';
 import { formatAbsolute, formatRelativeShort } from '../utils/relativeTime';
 import {
   applyRecencyFilter, loadRecencyWindow, RECENCY_STORAGE_KEY, RECENCY_WINDOWS, RECENCY_WINDOW_LABELS,
+  customRecencyLabel, loadCustomRecency, saveCustomRecency,
 } from '../utils/chatTreeRecency';
-import type { RecencyWindow } from '../utils/chatTreeRecency';
+import type { CustomRecency, RecencyWindow } from '../utils/chatTreeRecency';
+import RecencyCustomPopover from './RecencyCustomPopover';
 import { useAppearancePrefs } from './AppearancePopover';
 import {
   chatListItemCount,
@@ -550,16 +570,18 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                   }}
                   onDoubleClick={handleLabelDoubleClick}
                 >
-                  {labelText}
+                  {/* Before the title: the title is ellipsis-clipped, and a badge
+                      after it vanished on a long title, a deep row or a narrow panel. */}
                   {handoffOrdinal && (
                     <Typography component="span" variant="caption"
                       title={`Segment ${handoffOrdinal.index} of ${handoffOrdinal.total} in this handoff chain`}
-                      sx={{ ml: 0.6, opacity: 0.75, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                      {handoffOrdinal.index > 1 ? '⛓ ' : ''}
+                      sx={{ mr: 0.6, opacity: 0.75, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                      {!inHandoffBracket && handoffOrdinal.index > 1 ? '⛓ ' : ''}
                       {handoffOrdinal.index}/{handoffOrdinal.total}
-                      {handoffOrdinal.index < handoffOrdinal.total ? ' ⇢' : ''}
+                      {!inHandoffBracket && handoffOrdinal.index < handoffOrdinal.total ? ' ⇢' : ''}
                     </Typography>
                   )}
+                  {labelText}
                   {isHandedOff && !handoffOrdinal && (
                     <Typography component="span" variant="caption" sx={{ ml: 0.5, opacity: 0.7 }} title="Continued in a later segment">⇢</Typography>
                   )}
@@ -962,11 +984,13 @@ function reanchorTaskPlanFolders(
     const fn = folderMap.get(fid);
     const srcId = fn?.taskPlan?.source_conversation_id;
     if (!srcId) continue;
-    const srcIdx = items.findIndex(n => n.id === `conv-${srcId}`);
+    // After the source's whole handoff chain, so a swarm folder never
+    // sits between two segments.
+    const srcIdx = chainAnchorIndex(items, `conv-${srcId}`);
     const curIdx = items.findIndex(n => n.id === fid);
     if (srcIdx !== -1 && curIdx !== -1 && curIdx !== srcIdx + 1) {
       items.splice(curIdx, 1);
-      const ns = items.findIndex(n => n.id === `conv-${srcId}`);
+      const ns = chainAnchorIndex(items, `conv-${srcId}`);
       items.splice(ns + 1, 0, fn);
     }
   }
@@ -1010,6 +1034,8 @@ function flattenVisibleNodes(
     ? nodes.filter(n => !(n.folder || n.taskPlan)).length
     : 0;
   let dividerEmitted = false;
+  const chainFolds = childFolding?.expandedChains
+    ? planChainFolds(nodes, childFolding.expandedChains, childFolding.ctx) : null;
   for (const node of nodes) {
     if (seen.has(node.id)) continue; // Skip circular references
     seen.add(node.id);
@@ -1026,6 +1052,19 @@ function flattenVisibleNodes(
         hasChildren: false, node: null, isDivider: true, dividerCount: rootChatCount,
       });
     }
+    // The folded middle of a long handoff chain: one line where its first
+    // hidden segment would be, then the hidden segments are skipped.
+    const chainFold = chainFolds?.markers.get(node.id);
+    if (chainFold) {
+      result.push({
+        id: `__chain-fold-${chainFold.rootId}-${chainFold.from}`, name: '', depth, isFolder: false,
+        isExpanded: false, hasChildren: false, node: null, isDivider: true, chainFold,
+      });
+    }
+    if (chainFolds?.hidden.has(node.id)) continue;
+    const childSummary = !isFolder && hasChildren && childFolding
+      ? summarizeChildren(node, childFolding.ctx) : null;
+    const childFold = childSummary && childFolding ? childFolding.folds[node.id] : undefined;
     result.push({
       id: node.id,
       name: node.name,
@@ -3298,11 +3337,11 @@ const MUIChatHistory = () => {
             const origFn = folderMap.get(fid);
             const srcId = origFn?.taskPlan?.source_conversation_id;
             if (!srcId) continue;
-            const srcIdx = items.findIndex(n => n.id === `conv-${srcId}`);
+            const srcIdx = chainAnchorIndex(items, `conv-${srcId}`);
             const curIdx = items.findIndex(n => n.id === fid);
             if (srcIdx !== -1 && curIdx !== -1 && curIdx !== srcIdx + 1) {
               const [moved] = items.splice(curIdx, 1);
-              const ns = items.findIndex(n => n.id === `conv-${srcId}`);
+              const ns = chainAnchorIndex(items, `conv-${srcId}`);
               items.splice(ns + 1, 0, moved);
             }
           }
@@ -3337,6 +3376,7 @@ const MUIChatHistory = () => {
     // Handoff chain ordinals (1/3 ⇢, ⛓ 2/3 …) — every segment stays a row;
     // this only labels the order.  See design/conversation-handoff.md.
     const segmentOrdinals = handoffSegmentOrdinals(activeConversations as any);
+    const chainInfo = handoffChainInfo(activeConversations as any, segmentOrdinals);
 
     // Map conv.id → tree node, for reparenting TaskPlan folders under source conversation
     const convNodeMap = new Map<string, any>();
@@ -3514,10 +3554,9 @@ const MUIChatHistory = () => {
     // the hierarchy, directly under its origin.  If the parent isn't present
     // in this view (filtered out / not yet synced), the branch is left at its
     // computed position so it never disappears entirely.
-    // Handoff continuations take the SAME placement as forks and branches:
-    // a child row under the source (marked ⛓; the source is dimmed with ⇢).
-    // An earlier design collapsed a chain into one row owned by the newest
-    // segment, which read as the source having vanished — rejected in use.
+    // Handoff continuations are nested here like everything else and then
+    // lifted back out by hoistHandoffChains below: a chain is drawn at one
+    // depth, so only a continuation that is NOT a chain link stays nested.
     activeConversations.forEach(conv => {
       const parentId = (conv as any).branchedFrom;
       if (!parentId) return;
@@ -3531,6 +3570,11 @@ const MUIChatHistory = () => {
         parentNode.children.push(childNode);
       }
     });
+
+    // A handoff chain is a sequence: its segments are siblings in the list
+    // that holds the first one, joined by a bracket (utils/handoffChains).
+    // One indent per hop clipped titles by the fourth segment.
+    hoistHandoffChains(rootItems, convNodeMap, chainInfo);
 
     // Build a map of source-conversation → max activity time across all
     // anchored TaskPlan folders.  This lets the parent conversation sort
@@ -3628,6 +3672,9 @@ const MUIChatHistory = () => {
     };
 
     let result = sortRecursive(rootItems);
+    // The sort ranks segments one by one; put each chain back together, in
+    // order, where its first-sorted segment landed.
+    regroupHandoffChains(result);
 
     // Re-anchor TaskPlan folders that sorting separated from their source
     reanchorTaskPlanFolders(result, anchoredFolderIds, folderMap);
@@ -3768,6 +3815,14 @@ const MUIChatHistory = () => {
     }
     return guides;
   }, [flatNodes]);
+  // Bracket joining the segments of a handoff chain, and the lighter rail
+  // hanging from a conversation down its children, per visible row.
+  const chainRailRows = useMemo(() => familyRails(flatNodes), [flatNodes]);
+  const renderChainRails = (index: number) => chainRailRows[index]?.map(rail => (
+    <div key={`rail-${rail.tone || 'chain'}-${rail.depth}`} data-testid="chain-rail" data-rail={rail.kind}
+      data-rail-tone={rail.tone || 'chain'}
+      style={chainRailStyle(rail) as React.CSSProperties} />
+  ));
 
   // Measure available height for the virtual list.
   //
@@ -4654,17 +4709,23 @@ const MUIChatHistory = () => {
                         }}
                       />
                     ))}
+                    {renderChainRails(index)}
                     <ChatTreeItem
                       nodeId={nodeId} labelText={labelText} isFolder={isFolder}
                       isTaskPlanFolder={isTaskPlanFolder} taskPlanProgress={taskPlanProgress}
                       delegateStatus={delegateStatus} isPinned={isPinned}
-                      isHandedOff={rowHandedOff} isHandoffContinuation={rowIsContinuation}
+                      isHandedOff={rowHandedOff} isHandoffContinuation={rowIsContinuation && !rowInBracket}
                       isForkChild={rowIsFork}
+                      isSpawnedChild={rowIsSpawned}
                       handoffOrdinal={rowOrdinal}
+                      inHandoffBracket={rowInBracket}
                       isCurrentItem={isCurrentItem} isGlobalItem={isGlobalItem}
                       isEphemeralItem={isEphemeralItem}
-                      isStreaming={isStreamingConv && !rowAwaitingApply} hasUnreadResponse={hasUnreadResponse}
+                      isStreaming={isStreamingConv && !rowAwaitingApply && !rowAwaitingRecovery && !rowAwaitingConsent} hasUnreadResponse={hasUnreadResponse}
+                      unreadMark={rowUnreadMark}
                       awaitingApply={rowAwaitingApply}
+                      awaitingRecovery={rowAwaitingRecovery}
+                      awaitingConsent={rowAwaitingConsent}
                       activityAt={isStreamingConv && convId ? getProcessingActivityAt(convId) : undefined}
                       isRunningTask={isRunningTaskConv}
                       taskBindings={rowTaskBindings}

@@ -58,6 +58,13 @@ export function computeStructuralHash(folders: any[], conversations: any[]): num
     sh.add(String(c.openBeadCount || 0));
     sh.add(String(c.openWorkItemCount || 0));
     sh.add(c.branchedFrom || '');
+    // With branchedFrom, these decide whether a row is a segment of a
+    // handoff chain (utils/handoffChains) or a nested child; either can
+    // arrive on a later sync than the row.
+    sh.add((c as any).lineageKind || '');
+    sh.add((c as any).handedOffTo || '');
+    // Selects the row's leading glyph; can arrive after the row exists.
+    sh.add((c as any).spawnedBy || '');
     sh.add((c.flags || []).join(','));
     sh.add(c.flagColor || '');
     // Drives the green "ready" checkmark.  loadConversation clears it
@@ -65,6 +72,8 @@ export function computeStructuralHash(folders: any[], conversations: any[]): num
     // holding the stale `true` and the mark reappears when the user
     // switches away.
     sh.add(c.hasUnreadResponse ? 'u' : '');
+    // Selects which mark is drawn (check, warning, error).
+    sh.add(c.hasUnreadResponse ? (c.unreadOutcome || '') : '');
   });
   return sh.value();
 }
