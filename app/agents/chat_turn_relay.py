@@ -474,8 +474,24 @@ async def _replay_from_disk(conversation_id: str) -> AsyncGenerator[str, None]:
         yield _sse({"type": "stream_end", "reason": "interrupted"})
 
 
-async def subscribe(conversation_id: str) -> AsyncGenerator[str, None]:
+def handoff_marker(token: str) -> str:
+    """The SSE comment that marks, in a stream already subscribed, the point
+    a handoff subscriber took over from (see ``subscribe``)."""
+    return f": ziya-handoff {token}\n\n"
+
+
+async def subscribe(conversation_id: str,
+                    handoff: Optional[str] = None) -> AsyncGenerator[str, None]:
     """Yield the turn's frames: buffered history first, then the live tail.
+
+    With ``handoff`` (a token): no history.  The subscriber gets the live
+    tail only, and ``handoff_marker(token)`` is put into every queue already
+    subscribed, under the same lock hold that registers this one.  A reader
+    of one of those streams that stops at the marker and continues from this
+    subscriber has every frame exactly once.  The marker is a comment frame,
+    never recorded, and ignored by readers that are not waiting for it.  A
+    turn that is finished or not in memory yields nothing: the stream being
+    handed off already carries all of it.
 
     Registration and the history snapshot happen under one lock hold, so
     the replay and the live queue partition the sequence exactly.  Leaving
@@ -487,17 +503,25 @@ async def subscribe(conversation_id: str) -> AsyncGenerator[str, None]:
     async with _lock:
         turn = _turns.get(conversation_id)
         if turn is not None:
+            if handoff is not None:
+                if turn.done:
+                    return
+                marker = handoff_marker(handoff)
+                for other in turn.subscribers:
+                    other.put_nowait(marker)
             turn.subscribers.add(q)
             if turn.grace_task and not turn.grace_task.done():
                 turn.grace_task.cancel()
                 turn.grace_task = None
-            history = list(turn.frames)
-            dropped = turn.dropped
+            history = [] if handoff is not None else list(turn.frames)
+            dropped = 0 if handoff is not None else turn.dropped
             already_done = turn.done
             logger.debug(
                 f"📡 CHAT_TURN_RELAY: subscriber for {conversation_id[:8]} "
                 f"({len(turn.subscribers)} total, {len(history)} replayed)")
     if turn is None:
+        if handoff is not None:
+            return
         async for frame in _replay_from_disk(conversation_id):
             yield frame
         return

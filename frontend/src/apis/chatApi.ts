@@ -1106,11 +1106,15 @@ export const sendPayload = async (
 
         setIsStreaming(true);
         let response = reattach
-            ? await fetch(`/api/chat/turn/${encodeURIComponent(conversationId)}/stream`, {
-                method: 'GET',
-                signal,
-            })
-            : await getApiResponse(messagesToSend, question, checkedItems, conversationId, signal, currentProject, activeSkillPrompts, undefined, undefined, resolvedModelPin);
+            // The conversation on screen keeps a stream of its own; turns in
+            // other conversations share one connection (utils/chatTurnMux.ts).
+            ? await (isStreamingToCurrentConversation
+                ? fetch(`/api/chat/turn/${encodeURIComponent(conversationId)}/stream`, {
+                    method: 'GET',
+                    signal,
+                })
+                : attachViaMux(conversationId, signal))
+            : await getApiResponse(messagesToSend, question, checkedItems, conversationId, signal, currentProject, activeSkillPrompts, undefined, undefined, resolvedModelPin, false, researchMode);
         console.log("Initial API response:", response.status, response.statusText);
 
         if (!response.ok) {
@@ -1136,6 +1140,16 @@ export const sendPayload = async (
             }
         }
 
+        if (!response.body) {
+            throw new Error('No body in response');
+        }
+
+        // A stream on its own connection is handed off to the shared one
+        // when its conversation leaves the screen (utils/chatTurnMux.ts).
+        // Same status, headers and bytes; a stream already shared is returned as is.
+        response = trackDedicatedStream(conversationId, response, signal);
+        // The assignment above discards the narrowing from the earlier
+        // check, so the wrapped response is checked again.
         if (!response.body) {
             throw new Error('No body in response');
         }
