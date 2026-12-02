@@ -258,6 +258,37 @@ class TestListSummaries:
         assert s.flags == []
         assert s.flagColor is None
 
+    def test_summaries_carry_pinned(self, storage):
+        # Same reason as flags: the sidebar builds its pinned set from the
+        # SUMMARY listing, so a pin made in another browser is invisible
+        # unless the summary declares the field.
+        self._write_raw(storage, "pinned", pinned=True)
+        self._write_raw(storage, "unpinned", pinned=False)
+        self._write_raw(storage, "never")
+        by_id = {s.id: s for s in storage.list_summaries()}
+        assert by_id["pinned"].pinned is True
+        assert by_id["unpinned"].pinned is False
+        assert by_id["never"].pinned is False
+        assert by_id["pinned"].model_dump()["pinned"] is True
+
+    def test_malformed_pinned_is_not_a_pin(self, storage):
+        # Only a real boolean true pins; a truthy string must not, and must
+        # not fail the listing.
+        self._write_raw(storage, "odd", pinned="yes")
+        s = next(s for s in storage.list_summaries() if s.id == "odd")
+        assert s.pinned is False
+
+    def test_api_summary_carries_pinned(self):
+        # The second summary builder (full Chat -> ChatSummary), used by the
+        # single-chat and global-chat paths.  Chat carries the field as an
+        # extra, so it has to be read from the dump.
+        from app.api.chats import _chat_to_summary
+        from app.models.chat import Chat
+        now = int(time.time() * 1000)
+        base = dict(id="c", title="t", messages=[], createdAt=now, lastActiveAt=now)
+        assert _chat_to_summary(Chat(**base, pinned=True)).pinned is True
+        assert _chat_to_summary(Chat(**base)).pinned is False
+
 
 # ── Update ─────────────────────────────────────────────────────────
 

@@ -8,10 +8,15 @@ import { useProject } from '../context/ProjectContext';
 import { useFolderContext } from '../context/FolderContext';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
+import { useResearchMode } from '../hooks/useResearchMode';
+import { ResearchComposerReminder, researchBorder } from './ResearchComposerReminder';
+import { DEFAULTS as RESEARCH_DEFAULTS } from '../utils/researchMode';
 import { Button, Dropdown, message, Tooltip } from 'antd';
 import { AudioOutlined, SendOutlined, PictureOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { ImageAttachment, DocumentAttachment } from '../utils/types';
 import { DocumentChip } from './FileChip';
+import { persistAttachments } from '../utils/attachmentStore';
+import { contentWithDocuments } from '../utils/messageBody';
 import ShadowSessionChip, { useAttachedShadowSessions } from './ShadowSessionChip';
 import WriteGrantsChip from './WriteGrantsChip';
 import { useTheme } from '../context/ThemeContext';
@@ -36,6 +41,7 @@ import {
   setEditorPlainText,
 } from '../utils/composerHistory';
 import { dispatchConversationJump } from '../utils/conversationJump';
+import { requestComposerShow } from '../hooks/useComposerTuck';
 import {
   captureEditorRange,
   chooseRecordingMimeType,
@@ -72,6 +78,10 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   const [feedbackStatus, setFeedbackStatus] = useState<'idle' | 'pending' | 'queued' | 'delivered' | 'resubmitting'>('idle');
   const [throttlingError, setThrottlingError] = useState<any>(null);
   const [showContinueButton, setShowContinueButton] = useState(false);
+  // A tucked composer comes back when it has something to show.
+  useEffect(() => {
+    if (throttlingError || showContinueButton || feedbackStatus !== 'idle') requestComposerShow();
+  }, [throttlingError, showContinueButton, feedbackStatus]);
   const [voiceStatus, setVoiceStatus] = useState<{
     available: boolean;
     install_hint?: string | null;
@@ -138,6 +148,16 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   // conversation's own pin wins over the agent's model, and turning an
   // agent on or off leaves a local, muted seam in the transcript.
   const { pin: activeModelPin } = useResolvedModelPin();
+  // Research mode of this conversation, for the reminder only.
+  const {
+    mode: researchMode, saved: researchSaved, saveAt: saveResearchAt, arm: armResearch,
+  } = useResearchMode();
+  // The × on a composer chip: that selector back to its default for this
+  // conversation; on the Exhaustive strip, disarm.
+  const resetResearch = (key: keyof typeof RESEARCH_DEFAULTS | 'armed') => {
+    if (key === 'armed') { armResearch(false); return; }
+    void saveResearchAt('conversation', { ...researchSaved, [key]: RESEARCH_DEFAULTS[key] });
+  };
   const noteAgentChange = useCallback(
     (kind: 'started' | 'ended', name: string, conversationId: string | null) => {
       if (!conversationId) return;
@@ -1353,18 +1373,6 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
       return;
     }
 
-    // Assemble document content into the message text
-    let fullContent = text;
-    if (attachedDocuments.length > 0) {
-      const docBlocks = attachedDocuments
-        .filter(d => d.text)
-        .map(d => `**📄 ${d.filename}:**\n\`\`\`\n${d.text}\n\`\`\``)
-        .join('\n\n');
-      if (docBlocks) {
-        fullContent = docBlocks + (text.trim() ? '\n\n' + text : '');
-      }
-    }
-
     // Don't allow sending while streaming
     if (isCurrentlyStreaming) {
       return;
@@ -1380,15 +1388,25 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
     setUserHasScrolled(false);
 
     try {
+      // Give each attached document a path first: the server references the
+      // matching project file or writes a copy, and one too large to send
+      // inline comes back without its text (design/attachment-handles.md).
+      const documents = attachedDocuments.length > 0
+        ? await persistAttachments(targetConversationId, attachedDocuments)
+        : [];
+
       // Add user message
       const userMessage = {
         role: 'human' as const,
         content: text,
         _timestamp: Date.now(),
         images: orderedImages.length > 0 ? orderedImages : undefined,
-        documents: attachedDocuments.length > 0 ? attachedDocuments : undefined,
+        documents: documents.length > 0 ? documents : undefined,
       };
       addMessageToConversation(userMessage, targetConversationId);
+      // What the model receives: the attachments (in full, or as a handle)
+      // followed by the typed text.
+      const fullContent = contentWithDocuments(userMessage);
 
       // Clear editor
       if (editorRef.current) editorRef.current.innerHTML = '';
@@ -1596,9 +1614,13 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
           ? '2px dashed #1890ff'
           : isCurrentlyStreaming
             ? (isDarkMode ? '1px solid #49aa19' : '1px solid #52c41a')
-            : (isDarkMode ? '1px solid #333' : '1px solid #e0e0e0'),
+            : (researchBorder(researchMode.rigor)
+                ?? (isDarkMode ? '1px solid #333' : '1px solid #e0e0e0')),
+        position: 'relative',
         transition: 'all 0.2s'
       }}>
+        {/* Non-default research mode; each chip's × turns it off (design/research-modes.md) */}
+        <ResearchComposerReminder mode={researchMode} onReset={resetResearch} />
         {/* Attached shadow terminals (design doc §9): what this chat can see / drive */}
         {attachedShadowSessions.length > 0 && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
@@ -1678,7 +1700,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
                 const bareRef = bareReferenceFromPaste(plain);
                 if (bareRef && currentProject?.id && currentConversationId) {
                   addReference(currentProject.id, currentConversationId, bareRef)
-                    .catch(err => console.debug('reference from paste not recorded', err));
+                    .catch(err => { console.debug('reference from paste not recorded', err); });
                 }
                 // Direct DOM insertion via Range API. execCommand('insertText')
                 // fires O(n) input events for large text, each triggering a
@@ -1901,7 +1923,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
               disabled={isDisabled}
               title={buttonTitle}
             >
-              Send
+              {researchMode.rigor === 'exhaustive' ? 'Send exhaustive' : 'Send'}
             </Button>
           )}
         </div>

@@ -75,6 +75,7 @@ export interface HandoffOrdinalLike {
     branchedFrom?: string;
     lineageKind?: string;
     handedOffTo?: string;
+    spawnedBy?: string;
 }
 
 export interface SegmentOrdinal {
@@ -105,6 +106,9 @@ export function handoffSegmentOrdinals(
     const out = new Map<string, SegmentOrdinal>();
     for (const c of conversations) {
         if (c.lineageKind !== 'handoff' || !c.branchedFrom) continue;
+        // A handoff-style spawned child carries a handoff document but is
+        // not a segment of a chain: its parent was never handed off.
+        if (c.spawnedBy) continue;
         const parent = byId.get(c.branchedFrom);
         if (!parent) {
             if (!out.has(c.id)) out.set(c.id, { index: 2, total: 2 });

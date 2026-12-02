@@ -39,6 +39,8 @@ export interface ProjectSettings {
   // scope: conversations/folders with no more-specific pin inherit it.
   // Absent = follow the server default.
   modelPreference?: string | null;
+  // Saved project-wide research selectors; the outermost research layer.
+  researchPreference?: Record<string, string> | null;
   // Deck-level (project-wide) Task Card permissions baseline.  Merged
   // additively with each card's own scope and every ancestor block's
   // scope (see app/models/task_card.py::merge_scopes and

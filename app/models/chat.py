@@ -161,6 +161,10 @@ class ChatSummary(BaseModel):
     lineageKind: Optional[str] = None
     handedOffTo: Optional[str] = None
     hasHandoff: bool = False
+    # Parent id when chat_spawn created this conversation.  On the summary
+    # so the sidebar can mark a spawned child with its own glyph: its
+    # lineageKind is 'fork' or 'handoff' depending only on the parent's size.
+    spawnedBy: Optional[str] = None
     # Conversation triage flags (frontend-authored; see
     # frontend/src/utils/conversationFlags.ts).  Declared HERE and not only
     # on Chat because the sidebar renders them from the SUMMARY listing:
@@ -173,6 +177,10 @@ class ChatSummary(BaseModel):
     # so a consumer never has to distinguish absent from empty.
     flags: List[str] = []
     flagColor: Optional[str] = None
+    # "Pin to Top" in the sidebar.  On the summary for the same reason as
+    # flags: the sidebar builds its pinned set from the listing.  Chat
+    # round-trips it as an extra field.
+    pinned: bool = False
     # Cheap derived "open work" counts for the sidebar indicators.  Always
     # present (default 0); recomputed from the chat record's _beads /
     # _work_items on each summary build.  openWorkItemCount is a correct

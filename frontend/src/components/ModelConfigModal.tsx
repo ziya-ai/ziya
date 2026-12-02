@@ -4,6 +4,8 @@ import { SettingOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useTheme } from '../context/ThemeContext';
 import { useProject } from '../context/ProjectContext';
 import UsageCostModal from './UsageCostModal';
+import { ResearchSettingsSection } from './ResearchSettingsSection';
+import { DEFAULTS as RESEARCH_DEFAULTS, changedSelectors, type ResearchSelectors } from '../utils/researchMode';
 import {
   selectorValue, applySelection, coerceThinkingSettings, reasoningIsOff, DEFAULT_THINKING_DISPLAY,
 } from '../utils/thinkingDisplay';
@@ -70,6 +72,16 @@ interface ModelConfigModalProps {
   folderAvailable?: boolean;
   /** Whether the currently-active pin is a saved (persistent) pref. */
   initialPersistent?: boolean;
+  /**
+   * Research selectors (design/research-modes.md): the saved selection the
+   * dialog opens with, whether Exhaustive is armed, and what Apply calls
+   * when either was changed.  Omitted: the section is not shown.
+   */
+  research?: {
+    value: ResearchSelectors;
+    armed: boolean;
+    onApply: (next: ResearchSelectors, scope: ModelScope, armed: boolean) => Promise<void>;
+  };
   capabilities: ModelCapabilities | null; // Use the imported type
   onSave: (settings: ModelSettings) => Promise<void>;
   currentSettings: ModelSettings;
@@ -148,7 +160,8 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
   initialPersistent,
   capabilities,
   onSave,
-  currentSettings
+  currentSettings,
+  research
 }) => {
   const { isDarkMode } = useTheme();
   const [form] = Form.useForm();
@@ -241,6 +254,19 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
       setPersist(!!initialPersistent);
     }
   }, [visible, initialScope, initialPersistent]);
+
+  // Research selectors, re-seeded each time the dialog opens.
+  const [researchSel, setResearchSel] = useState<ResearchSelectors>(research?.value ?? RESEARCH_DEFAULTS);
+  const [armExhaustiveNext, setArmExhaustiveNext] = useState<boolean>(!!research?.armed);
+  useEffect(() => {
+    if (visible) {
+      setResearchSel(research?.value ?? RESEARCH_DEFAULTS);
+      setArmExhaustiveNext(!!research?.armed);
+    }
+    // Seeded on open only: an edit in progress must not be reset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
+  const armingExhaustive = armExhaustiveNext && !research?.armed;
 
   // Debug logging for props and state changes
   const propsLoggedRef = useRef(false);
@@ -489,6 +515,12 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
       } else {
         console.log('Pin scope active — skipping global settings save');
       }
+      if (research) {
+        const changed = Object.keys(changedSelectors(researchSel, research.value)).length > 0;
+        if (changed || armExhaustiveNext !== research.armed) {
+          await research.onApply(researchSel, pinScope, armExhaustiveNext);
+        }
+      }
       onClose(); // Only close on successful save
     } catch (error: any) {
       console.error('Apply failed:', error);
@@ -513,8 +545,8 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
         <Button key="cancel" onClick={onClose}>
           Cancel
         </Button>,
-        <Button key="apply" type="primary" onClick={handleApply} loading={isUpdating}>
-          Apply
+        <Button key="apply" type="primary" danger={armingExhaustive} onClick={handleApply} loading={isUpdating}>
+          {armingExhaustive ? 'Apply and arm Exhaustive' : 'Apply'}
         </Button>
       ]}
       width={500}
@@ -948,6 +980,18 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
             </a>
           </div>
         </div>
+        {/* Last in the dialog and folded: most Applies do not touch it
+            (design/research-modes.md). */}
+        {research && (
+          <ResearchSettingsSection
+            value={researchSel}
+            onChange={setResearchSel}
+            armed={armExhaustiveNext}
+            onArmedChange={setArmExhaustiveNext}
+            savedTo={pinScope === 'conversation' ? 'this conversation'
+              : pinScope === 'folder' ? 'this folder' : 'this project'}
+          />
+        )}
       </Form>
       <UsageCostModal
         visible={showUsageCost}

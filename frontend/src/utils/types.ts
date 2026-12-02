@@ -148,7 +148,14 @@ export interface Conversation {
     isEphemeral?: boolean;
     messages: Message[];
     lastAccessedAt: number | null;
+    // When the conversation was started.  Server-authored (Chat.createdAt)
+    // and carried here by the sync merge; absent until the first sync.
+    // Read by the sidebar's custom recency range.
+    createdAt?: number;
     hasUnreadResponse?: boolean;
+    // How the turn behind hasUnreadResponse ended (utils/unreadOutcome.ts);
+    // absent on records marked before this field existed.
+    unreadOutcome?: 'complete' | 'interrupted' | 'error' | 'posted';
     _version?: number;
     isNew?: boolean;
     isActive: boolean;
@@ -161,6 +168,9 @@ export interface Conversation {
     // pin (frontend/src/utils/modelPins.ts) overrides it when present.
     // Absent/undefined = follow folder → project → server default.
     modelPreference?: string | null;
+    // Saved research selectors (any of rigor, evidence, posture, output);
+    // a selector left out inherits folder → project → default.
+    researchPreference?: Record<string, string> | null;
     // Cheap derived counts for the sidebar open-work indicators.  Populated
     // by the server summary path (ChatSummary) and carried through the sync
     // merge; never authored on the frontend.  openWorkItemCount is currently
@@ -197,6 +207,10 @@ export interface Conversation {
     };
     // Set on the SOURCE once a continuation exists (banner + dimming).
     handedOffTo?: string;
+    // Parent id when the model's chat_spawn created this conversation.
+    // Server-owned.  The sidebar marks such a row with SpawnGlyph whether
+    // its lineageKind is 'fork' or 'handoff'.
+    spawnedBy?: string;
     // The living handoff draft on a SOURCE conversation (same shape as
     // `handoff`), maintained by the model via handoff_write and editable in
     // the drawer.  Read via the handoff API today, not off this object.
@@ -212,6 +226,9 @@ export interface Conversation {
     // Single-select color flag id from conversationFlags.CONVERSATION_FLAG_COLORS,
     // or null/undefined for "no color".
     flagColor?: string | null;
+    // "Pin to Top" in the sidebar.  Versioned and synced like flags
+    // (mutateConversationMeta); absent means not pinned.
+    pinned?: boolean;
     // Lazy-load bookkeeping: a "shell" holds only recent messages (or none)
     // while the full history is hydrated from IndexedDB/server on demand.
     // See ChatContext.tsx's shell-hydration and dual-write-filter logic.
@@ -236,6 +253,11 @@ export interface ConversationFolder {
     // legacy ``useGlobalModel`` boolean (never wired; slated for removal) —
     // this is a real model alias, not a toggle.
     modelPreference?: string | null;
+    // Saved per-folder research selectors (see Conversation.researchPreference).
+    researchPreference?: Record<string, string> | null;
+    // "Pin to Top" in the sidebar.  Stored on the server group
+    // (ChatGroup.pinned), which the model's folder_update tool also sets.
+    pinned?: boolean;
 }
 
 // Add _edited and _truncatedAfter to Message type

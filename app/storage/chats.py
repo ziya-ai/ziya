@@ -246,11 +246,13 @@ class ChatStorage(BaseStorage[Chat]):
                 lineageKind=data.get('lineageKind'),
                 handedOffTo=data.get('handedOffTo'),
                 hasHandoff=isinstance(data.get('handoff'), dict),
+                spawnedBy=data.get('spawnedBy') if isinstance(data.get('spawnedBy'), str) else None,
                 # Read defensively: a hand-edited or pre-feature record can
                 # carry a non-list flags value, and a summary build must not
                 # fail the whole listing over one malformed field.
                 flags=data.get('flags') if isinstance(data.get('flags'), list) else [],
                 flagColor=data.get('flagColor'),
+                pinned=data.get('pinned') is True,
                 openBeadCount=open_beads,
                 openWorkItemCount=open_work_items,
                 **({'_version': version} if version else {})

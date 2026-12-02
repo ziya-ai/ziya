@@ -859,7 +859,10 @@ export const sendPayload = async (
     // The response is GET /api/chat/turn/{id}/stream — a replay of what
     // was missed followed by the live tail, in the same SSE shape — so
     // everything after the fetch is shared with a fresh send.
-    reattach: boolean = false
+    reattach: boolean = false,
+    // Research selectors for this turn (utils/researchMode.ts); null at the
+    // defaults, in which case nothing is sent.
+    researchMode: Record<string, string> | null = null
 ): Promise<string> => {
     // A fresh user turn clears the previous turn's ✦ pickups; a reattach
     // continues the same turn and keeps them (design/capabilities-hub.md).
@@ -1117,7 +1120,7 @@ export const sendPayload = async (
                 // Add a small delay before retrying
                 await new Promise(resolve => setTimeout(resolve, 2000));
                 // Retry the request once
-                let retryResponse = await getApiResponse(messagesToSend, question, checkedItems, conversationId, signal, currentProject, activeSkillPrompts, undefined, undefined, resolvedModelPin);
+                let retryResponse = await getApiResponse(messagesToSend, question, checkedItems, conversationId, signal, currentProject, activeSkillPrompts, undefined, undefined, resolvedModelPin, false, researchMode);
                 if (!retryResponse.ok) {
                     throw await handleStreamError(retryResponse);
                 }
@@ -3824,7 +3827,11 @@ async function getApiResponse(messages: any[], question: string, checkedItems: s
         conversation_id: conversationId,
         files: checkedItems,
         project_root: currentProject?.path,
+        ...(selection ? { selection } : {}),
         ...(modelPin ? { modelSelection: { model: modelPin.model } } : {}),
+        // Rigor / evidence / posture / output (design/research-modes.md).
+        // Absent at the defaults.
+        ...(researchMode ? { researchMode } : {}),
         // A turn beside the conversation's own: the server does not replace
         // the running turn with it (app/utils/background_turn.py).
         ...(background ? { background: true } : {})

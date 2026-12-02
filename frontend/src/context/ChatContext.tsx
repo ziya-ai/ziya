@@ -152,6 +152,8 @@ interface ChatContext {
     setDisplayMode: (conversationId: string, mode: 'raw' | 'pretty') => void;
     // Saved per-conversation model pin (alias, or null to clear).  Persists.
     setConversationModelPreference: (conversationId: string, model: string | null) => void;
+    // Saved per-conversation research selectors (or null to clear).  Persists.
+    setConversationResearchPreference: (conversationId: string, preference: Record<string, string> | null) => void;
     toggleMessageMute: (conversationId: string, messageIndex: number) => void;
     removeMessage: (conversationId: string, messageIndex: number) => void;
     replaceMessages: (conversationId: string, update: (messages: Message[]) => Message[], extra?: Partial<Conversation>) => void;
@@ -4822,6 +4824,26 @@ export function ChatProvider({ children }: ChatProviderProps) {
         });
     }, [queueSave]);
 
+    // Saved per-conversation research selectors (design/research-modes.md).
+    // Same shape as setConversationModelPreference: mutate the record and
+    // queueSave, so it syncs to the server and a server-started turn reads it.
+    const setConversationResearchPreference = useCallback((conversationId: string, preference: Record<string, string> | null) => {
+        setConversations(prev => {
+            const updated = prev.map(conv => {
+                if (conv.id === conversationId) {
+                    return {
+                        ...conv,
+                        researchPreference: preference,
+                        _version: Date.now(),
+                    };
+                }
+                return conv;
+            });
+            queueSave(updated, { changedIds: [conversationId] }).catch(console.error);
+            return updated;
+        });
+    }, [queueSave]);
+
     const toggleMessageMute = useCallback((conversationId: string, messageIndex: number) => {
         setConversations(prev => {
             const updated = prev.map(conv => {
@@ -5439,6 +5461,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         deleteFolder,
         setDisplayMode,
         setConversationModelPreference,
+        setConversationResearchPreference,
         moveConversationToFolder,
         dbError,
         hasLoadedConversations,
@@ -5508,6 +5531,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         deleteFolder,
         setDisplayMode,
         setConversationModelPreference,
+        setConversationResearchPreference,
         moveConversationToFolder,
         dbError,
         isLoadingConversation,

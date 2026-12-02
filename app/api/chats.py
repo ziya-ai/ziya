@@ -95,11 +95,14 @@ def _chat_to_summary(chat: Chat) -> ChatSummary:
         lineageKind=chat.lineageKind,
         handedOffTo=chat.handedOffTo,
         hasHandoff=chat.handoff is not None,
+        spawnedBy=chat_extra.get('spawnedBy')
+        if isinstance(chat_extra.get('spawnedBy'), str) else None,
         # Via the dump, not attribute access: Chat carries these as extras
         # (extra="allow"), so \`chat.flags\` raises AttributeError on any
         # record that has never been flagged.
         flags=chat_extra.get('flags') if isinstance(chat_extra.get('flags'), list) else [],
         flagColor=chat_extra.get('flagColor'),
+        pinned=chat_extra.get('pinned') is True,
         **({'_version': version} if version else {}),
         **({'isGlobal': True}),
     )
@@ -521,6 +524,14 @@ def bulk_sync_chats(project_id: str, data: ChatBulkSync):
                         merged['handoffDraftFor'] = existing_extra['handoffDraftFor']
                     else:
                         merged.pop('handoffDraftFor', None)
+                    # spawnedBy is written only by chat_spawn.  It drives the
+                    # spawn depth limit and the sidebar's spawned-child glyph,
+                    # so a push that omits it (a record minted from a summary)
+                    # must not erase it, and a push cannot add it.
+                    if existing_extra.get('spawnedBy') is not None:
+                        merged['spawnedBy'] = existing_extra['spawnedBy']
+                    else:
+                        merged.pop('spawnedBy', None)
                     # Bench fields are SERVER-OWNED: ``placements`` is written
                     # only by bench.place, ``loadedMcp`` only by
                     # mcp_ondemand.record_load.  The browser either omits them

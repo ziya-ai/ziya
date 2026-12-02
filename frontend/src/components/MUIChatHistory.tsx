@@ -6,6 +6,7 @@ import { ConversationHealthDebugModal } from './ConversationHealthDebug';
 import ExportConversationModal from './ExportConversationModal';
 import ConversationInfoModal from './ConversationInfoModal';
 import ForkGlyph from './ForkGlyph';
+import SpawnGlyph from './SpawnGlyph';
 import { useConversationList } from '../context/ConversationListContext';
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useStreamingContext } from '../context/StreamingContext';
@@ -174,9 +175,16 @@ interface ChatTreeItemProps {
   // Plain fork (lineageKind='fork'): child row under its source, marked
   // with ForkGlyph the way a continuation is marked with ⛓.
   isForkChild?: boolean;
+  // Started by the model's chat_spawn (spawnedBy on the record).  Takes
+  // the leading glyph ahead of ⛓ and ForkGlyph: a spawned child is one or
+  // the other by parent size alone.
+  isSpawnedChild?: boolean;
   // Position in a handoff chain (1-based / length).  Present on every
   // segment of a chain, including the root source.  Rows are never hidden.
   handoffOrdinal?: { index: number; total: number };
+  // The row is a segment of a chain drawn at one depth with a bracket
+  // (utils/handoffChains): the rail says "chain", so the badge drops ⛓ / ⇢.
+  inHandoffBracket?: boolean;
   onDelegateRetry?: (nodeId: string) => void;
   onDelegateSkip?: (nodeId: string) => void;
   isPinned?: boolean;
@@ -304,7 +312,9 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
     isHandedOff = false,
     isHandoffContinuation = false,
     isForkChild = false,
+    isSpawnedChild = false,
     handoffOrdinal,
+    inHandoffBracket = false,
     isPinned = false,
     isCurrentItem = false,
     onDelegateRetry,
@@ -509,6 +519,9 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                   {delegateStatus === 'ready' && '⏳'}
                   {delegateStatus === 'failed' && '❌'}
                 </span>
+              ) : isSpawnedChild ? (
+                <SpawnGlyph style={{ marginRight: 8, width: compact ? 16 : 20, fontSize: compact ? 16 : 20,
+                  justifyContent: 'center', flexShrink: 0 }} />
               ) : isHandoffContinuation ? (
                 /* Lineage glyph REPLACES the chat bubble in the leading slot
                    rather than sitting beside it inside the label, where a
@@ -1466,7 +1479,28 @@ const MUIChatHistory = () => {
   // Tracks the last conversation ID we auto-scrolled to, so expand/collapse
   // (which changes flatNodes) does not re-yank the scroll position.
   const lastScrolledConvIdRef = useRef<string | null>(null);
-  const [pinnedFolders, setPinnedFolders] = useState<Set<string>>(new Set());
+  // Pins are fields on the records (ConversationFolder.pinned,
+  // Conversation.pinned), so they sync to the server and show in every
+  // browser.  legacyPinnedFolders holds folder pins made before that,
+  // which lived only in this browser's localStorage: they still count,
+  // and the migration effect below moves them onto the folder record.
+  // Both sets keep their identity while membership is unchanged, because
+  // the records they derive from change identity on every streamed chunk.
+  const [legacyPinnedFolders, setLegacyPinnedFolders] = useState<Set<string>>(new Set());
+  const pinnedFoldersRef = useRef<Set<string>>(new Set());
+  const pinnedFolders = useMemo(() => {
+    const ids = new Set(legacyPinnedFolders);
+    (folders || []).forEach(f => { if (f.pinned) ids.add(f.id); });
+    pinnedFoldersRef.current = stableIdSet(pinnedFoldersRef.current, ids);
+    return pinnedFoldersRef.current;
+  }, [folders, legacyPinnedFolders]);
+  const pinnedConversationsRef = useRef<Set<string>>(new Set());
+  const pinnedConversations = useMemo(() => {
+    const ids: string[] = [];
+    (conversationsRef.current || []).forEach(c => { if (c.pinned) ids.push(c.id); });
+    pinnedConversationsRef.current = stableIdSet(pinnedConversationsRef.current, ids);
+    return pinnedConversationsRef.current;
+  }, [conversations]);
   const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -1617,12 +1651,12 @@ const MUIChatHistory = () => {
     }, 300);
   }, [performSearch]);
 
-  // Load pinned folders from localStorage on mount
+  // Load browser-local (pre-sync) folder pins from localStorage on mount
   useEffect(() => {
     try {
       const savedPinnedFolders = localStorage.getItem('ZIYA_PINNED_FOLDERS');
       if (savedPinnedFolders) {
-        setPinnedFolders(new Set(JSON.parse(savedPinnedFolders)));
+        setLegacyPinnedFolders(new Set(JSON.parse(savedPinnedFolders)));
       }
     } catch (error) {
       console.error('Error loading pinned folders:', error);
@@ -2521,26 +2555,65 @@ const MUIChatHistory = () => {
     };
   }, []); // Empty dependency array - only run on unmount
 
-  // Function to toggle pin status
-  const togglePinFolder = (folderId: string) => {
-    setPinnedFolders(prev => {
-      const newPinned = new Set(prev);
-      if (newPinned.has(folderId)) {
-        newPinned.delete(folderId);
-        message.info('Folder unpinned');
-      } else {
-        newPinned.add(folderId);
-        message.success('Folder pinned to top');
+  // Toggle a folder's pin.  Written to the folder record, which
+  // updateFolder saves locally and pushes to the server.
+  const togglePinFolder = async (folderId: string) => {
+    const folder = folders.find(f => f.id === folderId);
+    if (!folder) return;
+    const next = !pinnedFolders.has(folderId);
+    try {
+      await updateFolder({ ...folder, pinned: next });
+      if (!next) {
+        // A browser-local pin would keep the row pinned after the unpin.
+        setLegacyPinnedFolders(prev => {
+          if (!prev.has(folderId)) return prev;
+          const s = new Set(prev);
+          s.delete(folderId);
+          return s;
+        });
       }
-      return newPinned;
-    });
-  }
+      if (next) message.success('Folder pinned to top'); else message.info('Folder unpinned');
+    } catch (error) {
+      console.error('Error toggling folder pin:', error);
+      message.error('Failed to update pin');
+    }
+  };
+
+  // Toggle a conversation's pin.  Same path as flags: the unified
+  // metadata mutation persists, broadcasts cross-tab and pushes to the
+  // server, and state is updated functionally because a stream may commit
+  // messages while the mutation is awaited.
+  const togglePinConversation = async (nodeId: string) => {
+    const conversationId = nodeId.substring(5);
+    const conv = conversationsRef.current.find(c => c.id === conversationId);
+    const next = !conv?.pinned;
+    try {
+      const { mutateConversationMeta } = await import('../utils/conversationMutations');
+      const result = await mutateConversationMeta(
+        conversationId, { pinned: next }, { projectId: currentProject?.id, fallback: conv }
+      );
+      if (!result.ok) throw result.error;
+      setConversations(prev => prev.map(c =>
+        c.id === conversationId ? { ...c, pinned: next, _version: result.conversation?._version } : c
+      ));
+      if (next) message.success('Conversation pinned to top'); else message.info('Conversation unpinned');
+    } catch (error) {
+      console.error('Error toggling conversation pin:', error);
+      message.error('Failed to update pin');
+    }
+  };
+
+  // Row "Pin to Top" handler for both kinds of row.
+  const togglePin = (id: string) => {
+    if (id.startsWith('conv-')) void togglePinConversation(id);
+    else void togglePinFolder(id);
+  };
 
   // Handle edit actions
   const handleEdit = (id: string) => {
     if (id.startsWith('conv-')) {
       const conversationId = id.substring(5);
-      const conversation = conversations.find(c => c.id === conversationId);
+      const conversation = conversationsRef.current.find(c => c.id === conversationId);
       if (conversation) {
         setEditValue(conversation.title);
         setEditingId(conversationId);
@@ -3475,11 +3548,12 @@ const MUIChatHistory = () => {
       // Sort the cloned arrays (safe — we own these copies)
       const resortRecursive = (nodes: any[], _d = 0): any[] => {
         if (_d > 20) return nodes;
-        nodes.sort((a, b) => sortComparator(a, b, taskPlanBoost, activeConvIds));
+        nodes.sort((a, b) => sortComparator(a, b, taskPlanBoost, activeConvIds, pinnedConversations));
         nodes.forEach(n => { if (n.children?.length) n.children = resortRecursive(n.children, _d + 1); });
         return nodes;
       };
       resortRecursive(tree);
+      regroupHandoffChains(tree);
 
       // Re-anchor TaskPlan folders after sort
       if (anchoredFolderIds.size > 0) {
@@ -3814,7 +3888,7 @@ const MUIChatHistory = () => {
     // Sort using extracted comparator shared with the fast path
     const sortRecursive = (nodes: any[], _depth = 0): any[] => {
       if (_depth > 20) return nodes;
-      const sorted = nodes.sort((a, b) => sortComparator(a, b, taskPlanBoost, activeConvIds));
+      const sorted = nodes.sort((a, b) => sortComparator(a, b, taskPlanBoost, activeConvIds, pinnedConversations));
       sorted.forEach(node => {
         if (node.children && node.children.length > 0) {
           node.children = sortRecursive(node.children, _depth + 1);
@@ -4722,7 +4796,9 @@ const MUIChatHistory = () => {
                 if (delegateStatus && !isFolder) labelText = labelText.replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*/u, '');
                 if (isTaskPlanFolder) labelText = labelText.replace(/^⚡\s*/, '');
 
-                const isPinned = isFolder && pinnedFolders.has(nodeId);
+                const isPinned = isFolder
+                  ? pinnedFolders.has(nodeId)
+                  : nodeId.startsWith('conv-') && pinnedConversations.has(nodeId.substring(5));
                 const isCurrentItem = isFolder
                   ? false : nodeId.startsWith('conv-') && nodeId.substring(5) === currentConversationId;
                 const isTargetFolder = isTargetFolderRow(isFolder, nodeId, currentFolderId);
@@ -4899,12 +4975,13 @@ const MUIChatHistory = () => {
                       isGlobalByInheritanceOnly={isGlobalByInheritanceOnly}
                       openBeadCount={openBeadCount} openWorkItemCount={openWorkItemCount}
                       conversationCount={conversationCount} subfolderCount={subfolderCount}
+                      folderRollup={folderRollup}
                       isTargetFolder={isTargetFolder}
                       flags={rowFlags} flagColor={rowFlagColor}
                       lastActiveAt={isFolder ? undefined : (node.conversation?.lastActiveAt || node.conversation?.lastAccessedAt || undefined)}
                       onToggleFlag={handleToggleFlag} onSetFlagColor={handleSetFlagColor}
                       onEdit={handleEdit} onDelete={handleDelete} onInfo={handleShowInfo} onAddChat={handleAddChat}
-                      onExport={handleExportConversation} onPin={togglePinFolder}
+                      onExport={handleExportConversation} onPin={togglePin}
                       onConfigure={handleConfigureFolder} onFork={handleForkConversation} onHandoff={handleHandoffConversation}
                       onCompress={handleCompressConversation} onMove={handleMoveConversation}
                       onDelegateRetry={delegateStatus === 'failed' || delegateStatus === 'interrupted' ? handleDelegateRetry : undefined}

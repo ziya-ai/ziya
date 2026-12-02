@@ -19,6 +19,8 @@ import { useCallback, useRef } from 'react';
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useStreamedContentRef } from '../context/StreamedContentContext';
 import { useProject } from '../context/ProjectContext';
+import { useResearchMode } from './useResearchMode';
+import { requestMode, takeArmed } from '../utils/researchMode';
 import { useFolderContext } from '../context/FolderContext';
 import { useResolvedModelPin } from './useResolvedModelPin';
 import { sendPayload } from '../apis/chatApi';
@@ -80,6 +82,8 @@ export function useSendPayload(): SendPayloadHandle {
     // Effective model-pin resolver (conversation → folder → project →
     // server), layering tab pins over saved record prefs.
     const { resolveFor: resolveModelPinFor } = useResolvedModelPin();
+    // Research selectors, resolved from the same records.
+    const { resolveFor: resolveResearchFor } = useResearchMode();
 
     // Store everything in a ref so the returned `send` callback is
     // truly stable — its closure reads .current at call time.
@@ -88,11 +92,12 @@ export function useSendPayload(): SendPayloadHandle {
         checkedKeys,
         project,
         resolveModelPinFor,
+        resolveResearchFor,
     });
-    ref.current = { activeChat, checkedKeys, project, resolveModelPinFor };
+    ref.current = { activeChat, checkedKeys, project, resolveModelPinFor, resolveResearchFor };
 
     const send = useCallback(async (options: SendPayloadOptions): Promise<string> => {
-        const { activeChat: ac, checkedKeys: ck, project: pj, resolveModelPinFor: rmp } = ref.current;
+        const { activeChat: ac, checkedKeys: ck, project: pj, resolveModelPinFor: rmp, resolveResearchFor: rrf } = ref.current;
 
         const conversationId = options.conversationId ?? ac.currentConversationId;
         const messages = options.messages ?? ac.currentMessages.filter(m => !m.muted);
@@ -104,6 +109,11 @@ export function useSendPayload(): SendPayloadHandle {
         // Resolve the effective pin for THIS conversation (not necessarily
         // the active one — delegates/background sends target others).
         const resolvedModelPin = rmp(conversationId);
+        // Research mode for this turn.  An armed Exhaustive is spent by
+        // this send.  A reattach rejoins a running turn and sends nothing.
+        const armed = !options.reattach && takeArmed(conversationId);
+        const saved = rrf(conversationId);
+        const researchMode = options.reattach ? null : requestMode(armed ? { ...saved, rigor: 'exhaustive' } : saved);
 
         return sendPayload(
             messages,
@@ -124,6 +134,7 @@ export function useSendPayload(): SendPayloadHandle {
             pj.currentProject ?? null,
             resolvedModelPin,
             options.reattach ?? false,
+            researchMode as Record<string, string> | null,
         );
     }, []); // stable — reads from ref.current
 

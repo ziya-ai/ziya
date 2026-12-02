@@ -28,7 +28,8 @@ const getApiResponse = () => body('\nasync function getApiResponse(', "return fe
 describe('background turn flag', () => {
     it('getApiResponse takes the flag and puts it in the payload only when set', () => {
         const fn = getApiResponse();
-        expect(fn.slice(0, fn.indexOf(') {'))).toMatch(/\bbackground\?: boolean$/);
+        // researchMode follows it since 2026-11-22 (utils/researchMode.ts).
+        expect(fn.slice(0, fn.indexOf(') {'))).toMatch(/\bbackground\?: boolean, researchMode\?: /);
         const payload = fn.slice(fn.indexOf('const payload = {'));
         expect(payload).toContain('...(background ? { background: true } : {})');
     });

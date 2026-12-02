@@ -1,0 +1,164 @@
+/**
+ * Seams between the research-mode store and the code that must use it
+ * (design/research-modes.md, "Where the controls are").  Static, like the
+ * other wiring tests: the components need the full context stack to render.
+ *
+ * Each hop: record -> hook -> send -> request body, and the three places
+ * a mode is shown or set (footer pulldown, composer, settings dialog).
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+
+const SRC = path.resolve(__dirname, '..', '..');
+const read = (f: string) => fs.readFileSync(path.join(SRC, f), 'utf8');
+
+describe('a selected mode reaches the request', () => {
+  const api = read('apis/chatApi.ts');
+
+  it('the request body carries it beside the model pin, and only when set', () => {
+    const at = api.indexOf('const payload = {');
+    const payload = api.slice(at, api.indexOf("return fetch('/api/chat'", at));
+    expect(payload).toContain('modelSelection: { model: modelPin.model }');   // control
+    expect(payload).toContain('...(researchMode ? { researchMode } : {})');
+  });
+
+  it('sendPayload passes it to the first request and to the 503 retry', () => {
+    expect(api.match(/resolvedModelPin, false, researchMode\)/g)?.length).toBe(2);
+  });
+
+  it('a background turn is given none', () => {
+    const at = api.indexOf('export async function runBackgroundTurn');
+    const body = api.slice(at, api.indexOf('async function getApiResponse', at));
+    expect(body).not.toContain('researchMode');
+  });
+
+  it('useSendPayload resolves it per conversation and spends an armed Exhaustive once', () => {
+    const hook = read('hooks/useSendPayload.ts');
+    expect(hook).toContain('useResearchMode()');
+    expect(hook).toMatch(/const armed = !options\.reattach && takeArmed\(conversationId\);/);
+    expect(hook).toMatch(/requestMode\(armed \? \{ \.\.\.saved, rigor: 'exhaustive' \} : saved\)/);
+    // A reattach rejoins a running turn; it sends no request of its own.
+    expect(hook).toMatch(/options\.reattach \? null : requestMode\(/);
+  });
+});
+
+describe('a saved preference survives the round trip', () => {
+  it('the conversation setter saves like the model preference does', () => {
+    const ctx = read('context/ChatContext.tsx');
+    const at = ctx.indexOf('const setConversationResearchPreference = useCallback(');
+    expect(at).toBeGreaterThan(-1);
+    const body = ctx.slice(at, ctx.indexOf('const toggleMessageMute = useCallback(', at));
+    expect(body).toContain('researchPreference: preference');
+    expect(body).toContain('queueSave(updated, { changedIds: [conversationId] })');
+    expect(ctx.match(/^\s+setConversationResearchPreference,$/gm)?.length).toBe(2);
+  });
+
+  it('folders read from the server keep the field', () => {
+    const sync = read('api/folderSyncApi.ts');
+    expect(sync.match(/modelPreference: g\.modelPreference \?\? null,/g)?.length).toBe(2);   // control
+    expect(sync.match(/researchPreference: g\.researchPreference \?\? null,/g)?.length).toBe(2);
+  });
+
+  it('the record types declare it', () => {
+    expect(read('utils/types.ts').match(/researchPreference\?:/g)?.length).toBe(2);
+    expect(read('types/project.ts')).toMatch(/researchPreference\?:/);
+  });
+});
+
+describe('where a mode is set and shown', () => {
+  it('the footer shows effort and depth as two labelled pulldowns on their own line', () => {
+    // 2026-11-23: a bare word after the model name read as the model's
+    // effort setting.  Both are shown, each with its label and heading.
+    const tree = read('components/FolderTree.tsx');
+    expect(tree).not.toContain('RigorPulldown');
+    expect(fs.existsSync(path.join(SRC, 'components/RigorPulldown.tsx'))).toBe(false);
+    expect(tree.split('<FooterModePulldowns />').length - 1).toBe(1);
+    // Below the model row, above the token bar.
+    expect(tree.indexOf('<FooterModePulldowns />')).toBeGreaterThan(tree.indexOf('<ModelConfigButton modelId={modelId} />'));
+    expect(tree.indexOf('<FooterModePulldowns />')).toBeLessThan(tree.indexOf('<TokenCountDisplay />'));
+    const foot = read('components/FooterModePulldowns.tsx');
+    expect(foot).toContain('Effort:');
+    expect(foot).toContain('Depth:');
+    expect(foot).toContain('Model effort · all conversations');
+    expect(foot).toContain('Ziya research depth · this conversation');
+  });
+
+  it('depth offers four levels; Exhaustive is confirmed before it is armed', () => {
+    const foot = read('components/FooterModePulldowns.tsx');
+    expect(foot).toMatch(/const DEPTHS: Rigor\[\] = \['quick', 'standard', 'deep', 'exhaustive'\];/);
+    const at = foot.indexOf('const pickDepth');
+    const pick = foot.slice(at, foot.indexOf('const pickEffort', at));
+    expect(pick).toContain('Modal.confirm(');
+    expect(pick).toMatch(/onOk: \(\) => arm\(true\)/);
+    // The other levels are saved on the conversation, without a prompt.
+    expect(pick).toContain('void setRigor(level)');
+    expect(foot).not.toContain('saveAt(');
+  });
+
+  it('effort is shown only for a model that has it and is saved with the other settings', () => {
+    const foot = read('components/FooterModePulldowns.tsx');
+    expect(foot).toContain('supports_adaptive_thinking');
+    expect(foot).toContain('effortSettingsBody(');
+    expect(foot).toContain("fetch('/api/model-settings'");
+    expect(foot).toMatch(/efforts\.length > 0 && \(/);
+  });
+
+  it('the composer shows a reminder whose only control turns a selector off', () => {
+    const box = read('components/SendChatContainer.tsx');
+    expect(box).toContain('<ResearchComposerReminder mode={researchMode} onReset={resetResearch} />');
+    expect(box).toContain('researchBorder(researchMode.rigor)');
+    expect(box).toContain("researchMode.rigor === 'exhaustive' ? 'Send exhaustive' : 'Send'");
+    // The ×: disarm, or that selector back to its default on the conversation.
+    const at = box.indexOf('const resetResearch =');
+    const reset = box.slice(at, at + 400);
+    expect(reset).toContain('armResearch(false)');
+    expect(reset).toContain("saveResearchAt('conversation', { ...researchSaved, [key]: RESEARCH_DEFAULTS[key] })");
+    const reminder = read('components/ResearchComposerReminder.tsx');
+    expect(reminder).not.toMatch(/onChange|<select|Dropdown/);
+    expect(reminder).toContain('onReset(key)');
+    expect(reminder).toContain('isDefaultMode(mode)');
+  });
+
+  it('the dialog applies the selectors at the chosen scope and arms on Apply', () => {
+    const modal = read('components/ModelConfigModal.tsx');
+    expect(modal).toContain('<ResearchSettingsSection');
+    const at = modal.indexOf('const handleApply = async () => {');
+    const apply = modal.slice(at, modal.indexOf('onClose(); // Only close on successful save', at));
+    expect(apply).toMatch(/await research\.onApply\(researchSel, pinScope, armExhaustiveNext\)/);
+    expect(modal).toContain("'Apply and arm Exhaustive'");
+    const button = read('components/ModelConfigButton.tsx');
+    expect(button).toMatch(/await research\.saveAt\(scope, next\)/);
+    expect(button).toMatch(/research\.arm\(arm\)/);
+  });
+
+  it('each piece is mounted or spread exactly once', () => {
+    // 2026-11-23: the dialog showed the Research section twice and the
+    // request payload spread researchMode twice (a diff applied twice).
+    const count = (f: string, needle: string) => read(f).split(needle).length - 1;
+    expect(count('components/ModelConfigModal.tsx', '<ResearchSettingsSection')).toBe(1);
+    expect(count('apis/chatApi.ts', '...(researchMode ? { researchMode } : {})')).toBe(1);
+    expect(count('components/SendChatContainer.tsx', '<ResearchComposerReminder')).toBe(1);
+  });
+
+  it('the section is last in the dialog, folded, and not headed "Research"', () => {
+    // 2026-11-23: it sat above the endpoint and model fields, open.
+    const modal = read('components/ModelConfigModal.tsx');
+    const at = modal.indexOf('<ResearchSettingsSection');
+    expect(at).toBeGreaterThan(modal.indexOf('Usage &amp; cost'));
+    expect(at).toBeGreaterThan(modal.indexOf('name="max_input_tokens"'));
+    expect(at).toBeLessThan(modal.indexOf('</Form>'));
+    const section = read('components/ResearchSettingsSection.tsx');
+    expect(section).toMatch(/const \[open, setOpen\] = useState\(armed\);/);
+    expect(section).toContain("display: open ? undefined : 'none'");
+    expect(section).toContain('Depth &amp; style');
+    expect(section).not.toMatch(/>Research</);
+    // Folded, the header still says what is selected.
+    expect(section).toContain('data-testid="research-settings-summary"');
+  });
+
+  it('the Exhaustive description is shown only while its switch is on', () => {
+    const section = read('components/ResearchSettingsSection.tsx');
+    expect(section).toMatch(/\{armed && \(/);
+    expect(section).toContain('Exhaustive, next question only');
+  });
+});

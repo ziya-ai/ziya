@@ -8,6 +8,8 @@ import { useActiveChat } from '../context/ActiveChatContext';
 import { useProject } from '../context/ProjectContext';
 import { useChatContext } from '../context/ChatContext';
 import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
+import { useResearchMode } from '../hooks/useResearchMode';
+import { changedSelectors } from '../utils/researchMode';
 import {
   setConversationModelPin, setFolderModelPin,
   setProjectModelPin, clearContextModelPins,
@@ -32,6 +34,8 @@ export const ModelConfigButton = ({ modelId }: ModelConfigButtonProps): JSX.Elem
   const { folders, updateFolder, setConversationModelPreference } = useChatContext();
   // Effective pin + the active conversation's folder id (for folder scope).
   const { pin: activePin, folderId: activeFolderId } = useResolvedModelPin();
+  // Research selectors for the dialog's Research section.
+  const research = useResearchMode();
   const [settings, setSettings] = useState<ModelSettings>({
     temperature: 0,
     top_k: 15,
@@ -628,6 +632,18 @@ export const ModelConfigButton = ({ modelId }: ModelConfigButtonProps): JSX.Elem
         availableModels={availableModels}
         onModelChange={handleModelChange}
         onSave={handleSaveSettings}
+        research={{
+          value: research.saved,
+          armed: research.armed,
+          onApply: async (next, scope, arm) => {
+            // Only a changed selection is written: an Apply that just arms
+            // Exhaustive must not copy this conversation's mode outward.
+            if (Object.keys(changedSelectors(next, research.saved)).length > 0) {
+              await research.saveAt(scope, next);
+            }
+            research.arm(arm);
+          },
+        }}
         currentSettings={settings}
       />
     </>
