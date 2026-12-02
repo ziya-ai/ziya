@@ -10,6 +10,7 @@ This follows the SkillMesh / Claude Skills pattern:
   catalog (cheap)  →  model decides  →  load full prompt (on-demand)
 """
 
+import asyncio
 import os
 from typing import Any, Dict, List
 
@@ -53,6 +54,28 @@ class GetSkillDetailsTool(BaseMCPTool):
     # Skill results are internal guidance, not user-facing output
     is_internal: bool = True
 
+    @staticmethod
+    def _find_discovered_skill(skill_id: str, workspace):
+        """Return ``(skill, activation_body)`` for a file-discovered skill
+        matching ``skill_id``, or None.
+
+        Synchronous and slow (scans every skill root, tokenizes every
+        SKILL.md body); ``execute`` runs it through ``asyncio.to_thread``.
+        """
+        from app.services import skill_discovery
+        from app.services.token_service import TokenService
+        from app.utils.skill_match import skill_key, skill_matches
+        from app.utils.skill_resources import skill_activation_body
+
+        want_key = skill_key(skill_id)
+        for ds in skill_discovery.discover_all_skills(
+            workspace, TokenService(), load_body=True,
+        ):
+            ds_kw = [skill_key(k) for k in (ds.keywords or [])]
+            if skill_matches(skill_id, ds) or want_key in ds_kw:
+                return ds, skill_activation_body(ds)
+        return None
+
     async def execute(self, **kwargs) -> Dict[str, Any]:
         skill_id = (kwargs.get("skill_name") or "").strip().lower()
         # Strip common prefixes the model might add
@@ -90,9 +113,6 @@ class GetSkillDetailsTool(BaseMCPTool):
         if not skill:
             try:
                 from app.context import get_project_root_or_none
-                from app.services.skill_discovery import discover_all_skills
-                from app.services.token_service import TokenService
-                from app.utils.skill_match import skill_key, skill_matches
 
                 # The CALLER's project, not the server's startup env: a
                 # task-card body (project_root set on its context) or a
@@ -104,23 +124,18 @@ class GetSkillDetailsTool(BaseMCPTool):
                     or os.environ.get("ZIYA_USER_CODEBASE_DIR", "")
                     or None
                 )
-                want_key = skill_key(skill_id)
-                for ds in discover_all_skills(
-                    workspace, TokenService(), load_body=True,
-                ):
-                    ds_kw = [skill_key(k) for k in (ds.keywords or [])]
-                    if skill_matches(skill_id, ds) or want_key in ds_kw:
-                        logger.info(f"🎓 SKILL_ACTIVATED ({ds.source}): {ds.name}")
-                        from app.utils.capability_usage import record_skill_use
-                        record_skill_use(ds.name)
-                        # agentskills.io: give the skill's directory and list
-                        # its bundled files so relative references in the
-                        # body ("scripts/x.py") resolve.
-                        from app.utils.skill_resources import skill_activation_body
-                        return {
-                            "content": f"[Skill: {ds.name}]\n\n"
-                                       f"{skill_activation_body(ds)}"
-                        }
+                # Off the event loop; the activation body carries the
+                # skill's directory and bundled-file list (agentskills.io)
+                # so relative references in it ("scripts/x.py") resolve.
+                found = await asyncio.to_thread(
+                    self._find_discovered_skill, skill_id, workspace,
+                )
+                if found is not None:
+                    ds, body = found
+                    logger.info(f"🎓 SKILL_ACTIVATED ({ds.source}): {ds.name}")
+                    from app.utils.capability_usage import record_skill_use
+                    record_skill_use(ds.name)
+                    return {"content": f"[Skill: {ds.name}]\n\n{body}"}
             except Exception as e:
                 logger.debug(f"Skill lookup failed: {e}")
 

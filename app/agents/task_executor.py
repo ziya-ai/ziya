@@ -736,7 +736,10 @@ async def execute_task_block(
     # Skills: resolve ids to prompt bodies and prepend to system.
     # ``effective_root`` is the code workspace root — required for
     # file-discovered skills (.agents/skills, .ziya/skills, …) to resolve.
-    skill_prompts, skill_warnings = _load_skill_prompts(
+    # Off the event loop: constructing SkillStorage scans every skill root
+    # and tokenizes every SKILL.md body, which held the loop for seconds.
+    skill_prompts, skill_warnings = await asyncio.to_thread(
+        _load_skill_prompts,
         project_id, scope_skills, project_root=effective_root,
     )
     for p in skill_prompts:

@@ -56,6 +56,37 @@ ProgressCallback = Callable[
 
 DEFAULT_MAX_CONCURRENCY = 8
 
+
+def _resolve_delegate_skill_prompt(
+    project_dir: Path, skill_id: str, project_root: Optional[str],
+) -> str:
+    """Return the ``[Active Skill: …]`` block for a delegate's skill, or "".
+
+    Synchronous and slow (skill discovery plus tokenization); callers on the
+    event loop run it through ``asyncio.to_thread``.
+    """
+    try:
+        from app.storage.skills import SkillStorage
+        from app.services.token_service import TokenService
+        # ``workspace_path`` is the CODE root; without it SkillStorage skips
+        # project discovery of file-backed SKILL.md skills (.agents/skills,
+        # .ziya/skills, …) and a delegate's assigned skill silently resolves
+        # to nothing.
+        skill_storage = SkillStorage(
+            project_dir, TokenService(),
+            workspace_path=project_root or None,
+        )
+        skill = skill_storage.get(skill_id)
+        if skill:
+            from app.utils.skill_resources import skill_activation_body
+            return (
+                f"[Active Skill: {skill.name}]\n"
+                f"{skill_activation_body(skill)}")
+    except (ImportError, KeyError, AttributeError, OSError) as e:
+        logger.warning(f"Could not resolve skill {skill_id}: {e}")
+    return ""
+
+
 class DelegateManager:
     """
     Manages the lifecycle of parallel delegate threads within a TaskPlan.
@@ -1124,35 +1155,25 @@ class DelegateManager:
         _delegate_model_override = (
             spec.model_name or spec.model_tier
         ) if not spec.model_id_override else None
-        executor = StreamingToolExecutor(
+        # Off the event loop: the first executor for a model builds its
+        # Bedrock client (boto3 session, STS identity call).
+        executor = await asyncio.to_thread(
+            StreamingToolExecutor,
             profile_name=state.get("aws_profile"),
             region=state.get("aws_region", "us-west-2"),
             model_id=spec.model_id_override,
             model_override=_delegate_model_override,
         )
 
-        # Resolve skill prompt if delegate has an assigned skill
+        # Resolve skill prompt if delegate has an assigned skill.  Off the
+        # event loop: constructing SkillStorage scans every skill root and
+        # tokenizes every SKILL.md body.
         skill_prompt = ""
         if spec.skill_id:
-            try:
-                from app.storage.skills import SkillStorage
-                from app.services.token_service import TokenService
-                # ``workspace_path`` is the CODE root; without it
-                # SkillStorage skips project discovery of file-backed
-                # SKILL.md skills (.agents/skills, .ziya/skills, …) and a
-                # delegate's assigned skill silently resolves to nothing.
-                skill_storage = SkillStorage(
-                    self.project_dir, TokenService(),
-                    workspace_path=project_root or None,
-                )
-                skill = skill_storage.get(spec.skill_id)
-                if skill:
-                    from app.utils.skill_resources import skill_activation_body
-                    skill_prompt = (
-                        f"[Active Skill: {skill.name}]\n"
-                        f"{skill_activation_body(skill)}")
-            except (ImportError, KeyError, AttributeError, OSError) as e:
-                logger.warning(f"Could not resolve skill {spec.skill_id}: {e}")
+            skill_prompt = await asyncio.to_thread(
+                _resolve_delegate_skill_prompt,
+                self.project_dir, spec.skill_id, project_root,
+            )
 
         conv_id = spec.conversation_id or f"delegate_{spec.delegate_id}"
         # See app/server.py stream_chunks for rationale: this can run

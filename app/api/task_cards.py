@@ -13,6 +13,7 @@ which the header re-polls on every window focus.  Only ``launch_task_card``
 awaits.  tests/test_task_cards_api_not_event_loop_blocking.py enforces this.
 """
 
+import asyncio
 import os
 from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -849,8 +850,13 @@ async def _launch_run_for_card(
     # ``cli_card_runner.run_card`` / ``ziya task --strict``.
     try:
         from ..context import get_project_root_or_none as _get_root2
-        from ..utils.task_card_preflight import run_preflight
-        _pre = run_preflight(card, project_id=project_id, project_root=_get_root2())
+        from ..utils import task_card_preflight as _preflight
+        # Off the event loop: the skill check builds a SkillStorage, which
+        # scans every skill root and tokenizes every SKILL.md body.
+        _pre = await asyncio.to_thread(
+            _preflight.run_preflight, card,
+            project_id=project_id, project_root=_get_root2(),
+        )
     except Exception as e:  # noqa: BLE001 — a preflight fault must never block a launch
         logger.warning(f"📋 TASK_LAUNCH: preflight skipped: {e}")
         _pre = None
