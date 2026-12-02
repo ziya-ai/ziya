@@ -77,6 +77,9 @@ python ziya_build.py
 twine upload dist/*.whl
 ```
 
+### Profiling Tools
+Check for stalls with built-in traces with ZIYA_STALL_DUMP=5
+
 ### FAQ
 #### To install a specific version of a package
 ```bash
