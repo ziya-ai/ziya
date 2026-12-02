@@ -3064,6 +3064,19 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         setCurrentConversationId(mostRecent.id);
                         setTabState('ZIYA_CURRENT_CONVERSATION_ID', mostRecent.id);
                         activeId = mostRecent.id;
+                    } else {
+                        // Nothing here to select (a project just created
+                        // from a folder, or one with no conversations yet).
+                        // The id still names the conversation of the project
+                        // being left, and with an empty list currentMessages
+                        // keeps its previous array until the id changes, so
+                        // that transcript stayed on screen with no sidebar
+                        // entry.  Point at an unused placeholder, as the
+                        // empty-list effect does at startup; no record is
+                        // created until the user sends something.
+                        const placeholderId = uuidv4();
+                        placeholderConversationIdRef.current = placeholderId;
+                        setCurrentConversationId(placeholderId);
                     }
 
                     // Hydrate the active conversation's body from IDB right away.
