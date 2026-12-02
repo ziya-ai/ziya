@@ -32,6 +32,7 @@ from app.providers.base import (
 )
 from app.utils.logging_utils import get_mode_aware_logger
 from app.utils import service_tier as _service_tier
+from app.utils.pool_read import POOL_QUEUE_MAX_WAIT_S, PoolRead, pool_full_message
 
 logger = get_mode_aware_logger(__name__)
 
@@ -46,7 +47,7 @@ logger = get_mode_aware_logger(__name__)
 # expires while the callable has not begun to run, so new turns stall
 # indefinitely and present as a deadlock rather than a timeout.
 # See the extended note in app/providers/bedrock.py.
-_POOL_SIZE = int(os.environ.get("BEDROCK_THREAD_POOL_SIZE", "64"))
+_POOL_SIZE = int(os.environ.get("BEDROCK_THREAD_POOL_SIZE", "256"))
 _oai_executor = concurrent.futures.ThreadPoolExecutor(
     max_workers=_POOL_SIZE, thread_name_prefix="oai-bedrock-io"
 )
@@ -273,11 +274,8 @@ class OpenAIBedrockProvider(LLMProvider):
                         return next(i)
                     except StopIteration:
                         return None
-                pending = asyncio.ensure_future(
-                    asyncio.get_event_loop().run_in_executor(
-                        _oai_executor, _nxt
-                    )
-                )
+                pool_read = PoolRead(asyncio.get_event_loop(), _oai_executor, _nxt)
+                pending = pool_read.future
 
             try:
                 try:
@@ -285,7 +283,23 @@ class OpenAIBedrockProvider(LLMProvider):
                         asyncio.shield(pending), timeout=poll
                     )
                 except asyncio.TimeoutError:
-                    silence += poll
+                    if pool_read.queued:
+                        # Waiting for a reader thread, not for the model.
+                        waited = pool_read.queued_for()
+                        if waited < POOL_QUEUE_MAX_WAIT_S:
+                            continue
+                        pending.cancel()
+                        pending = None
+                        yield ErrorEvent(
+                            message=pool_full_message(waited, _POOL_SIZE),
+                            error_type=ErrorType.READ_TIMEOUT,
+                            retryable=True,
+                        )
+                        return
+                    silence += pool_read.silence_step(poll)
+                    if silence < poll:
+                        # A worker took the read partway through this window.
+                        continue
                     pending.cancel()
                     pending = None
                     yield ErrorEvent(

@@ -44,6 +44,7 @@ from app.utils.logging_utils import get_mode_aware_logger
 from app.utils.install_integrity import is_missing_ca_file_error
 from app.providers.bedrock_region_router import BedrockRegionRouter
 from app.utils import service_tier as _service_tier
+from app.utils.pool_read import POOL_QUEUE_MAX_WAIT_S, PoolRead, pool_full_message
 
 from app.config.env_registry import ziya_env
 from app.utils.retention_diagnostics import log_retention_diagnosis, remediation_hint, user_summary
@@ -130,7 +131,7 @@ def heal_retention_gate(model_config: Dict[str, Any], region: str,
 # cheap.  BEDROCK_THREAD_POOL_SIZE still sizes the read pool (the one that
 # must exceed peak concurrent conversations); BEDROCK_CONNECT_POOL_SIZE
 # sizes connects independently.
-_BEDROCK_POOL_SIZE = int(os.environ.get("BEDROCK_THREAD_POOL_SIZE", "64"))
+_BEDROCK_POOL_SIZE = int(os.environ.get("BEDROCK_THREAD_POOL_SIZE", "256"))
 _bedrock_executor = concurrent.futures.ThreadPoolExecutor(
     max_workers=_BEDROCK_POOL_SIZE, thread_name_prefix="bedrock-io"
 )
@@ -1061,6 +1062,7 @@ class BedrockProvider(LLMProvider):
         # keep awaiting the same task until it completes or the total silence budget
         # is exhausted.
         pending_read: Optional[asyncio.Task] = None
+        pool_read: Optional[PoolRead] = None
 
         while True:
             try:
@@ -1072,9 +1074,8 @@ class BedrockProvider(LLMProvider):
                         except StopIteration:
                             return None
                     loop = asyncio.get_event_loop()
-                    pending_read = asyncio.ensure_future(
-                        loop.run_in_executor(_bedrock_executor, _next_event)
-                    )
+                    pool_read = PoolRead(loop, _bedrock_executor, _next_event)
+                    pending_read = pool_read.future
 
                 try:
                     event = await asyncio.wait_for(
@@ -1082,10 +1083,28 @@ class BedrockProvider(LLMProvider):
                         timeout=poll_interval,
                     )
                 except asyncio.TimeoutError:
+                    if pool_read.queued:
+                        # No worker has taken the read: every reader thread
+                        # is parked on another stream.  That is this server
+                        # waiting, not the provider being silent, so it is
+                        # not counted as a stall.
+                        waited = pool_read.queued_for()
+                        if waited >= POOL_QUEUE_MAX_WAIT_S:
+                            pending_read.cancel()
+                            pending_read = None
+                            yield ErrorEvent(
+                                message=pool_full_message(waited, _BEDROCK_POOL_SIZE),
+                                error_type=ErrorType.READ_TIMEOUT,
+                                retryable=True,
+                            )
+                            return
+                        yield ProcessingEvent(elapsed_seconds=waited, phase="processing")
+                        continue
+
                     # The read is still in-flight in the thread pool — do NOT
                     # cancel it or start another one.  Just update silence
                     # tracking and emit a heartbeat.
-                    silence_elapsed += poll_interval
+                    silence_elapsed += pool_read.silence_step(poll_interval)
 
                     if silence_elapsed >= max_silence:
                         # Give up waiting — cancel the dangling read
