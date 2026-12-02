@@ -314,6 +314,10 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             conversation_id=ctx.conversation_id, tool=_gate_tool,
             cancel_requested=_cancel_check,
             project_root=ctx.project_root,
+            # A background turn (app/utils/background_turn.py) has nobody at
+            # a panel: its stream is drained and discarded by the client.  A
+            # call that would ask is refused, not parked for 24 h.
+            headless=getattr(executor, "_background_turn", False) is True,
         ):
             if _ev.get("type") == _consent.DECISION_EVENT:
                 _decision = _ev
@@ -455,8 +459,17 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             # ran for this path. That let a builtin tool (e.g.
             # context_add_file) retry an unrecoverable error indefinitely
             # within a single turn. Apply the same two guards here.
+            # A background turn (app/utils/background_turn.py) runs beside
+            # the conversation's own turn and is counted under its own key:
+            # it neither spends that turn's budget nor is refused by a turn
+            # that has already reached the ceiling.  The executor resets the
+            # key when the background turn starts.
+            _guard_key = ctx.conversation_id
+            if getattr(executor, "_background_turn", False) is True:
+                from app.utils.background_turn import feedback_key as _bg_key
+                _guard_key = _bg_key(ctx.conversation_id) or ctx.conversation_id
             if ctx.mcp_manager is not None:
-                if ctx.mcp_manager._exceeds_turn_ceiling(ctx.conversation_id):
+                if ctx.mcp_manager._exceeds_turn_ceiling(_guard_key):
                     result = {
                         "error": True,
                         "message": (
@@ -467,7 +480,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                         ),
                         "code": -32001,
                     }
-                elif ctx.mcp_manager._is_repetitive_call(ctx.actual_tool_name, ctx.args, ctx.conversation_id):
+                elif ctx.mcp_manager._is_repetitive_call(ctx.actual_tool_name, ctx.args, _guard_key):
                     result = {
                         "error": True,
                         "message": (

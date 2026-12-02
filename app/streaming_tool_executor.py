@@ -3157,8 +3157,11 @@ class StreamingToolExecutor:
         # F-010: reset the per-turn tool-call ceiling at the start of every
         # turn so the circuit breaker bounds a single runaway burst rather
         # than lifetime usage (which would lock long conversations out).
+        # A background turn is counted under its own key (app/tool_execution.py)
+        # and resets that key; the conversation's own turn's count is left alone.
         if conversation_id and hasattr(mcp_manager, "reset_turn_tool_count"):
-            mcp_manager.reset_turn_tool_count(conversation_id)
+            mcp_manager.reset_turn_tool_count(
+                _fb_key if self._background_turn else conversation_id)
 
         # Build conversation from messages
         conversation, system_content = self._build_conversation_from_messages(messages)

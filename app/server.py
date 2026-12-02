@@ -2058,53 +2058,57 @@ async def _keepalive_wrapper(async_gen, interval: float = 15.0):
     keep the TCP connection alive.
     """
 
-    sentinel = object()
+    # ONE task drives the whole generator.  The earlier shape created a new
+    # task per frame (``ensure_future(gen.__anext__())``), and a task runs in
+    # a copy of the creator's context: a ContextVar set inside the generator
+    # (``set_conversation_id`` / ``set_project_root`` at the top of
+    # stream_chunks, before its first yield) was gone by the second frame.
+    # Every tool that resolves the record from app.context -- handoff_write
+    # first of all -- then failed with "no conversation_id is set".  Turns
+    # through chat_turn_relay were immune (``_pump`` is one task); the
+    # background turn (app/utils/background_turn.py) and the one-shot path
+    # come through here and were not.  The queue holds one frame, so the
+    # generator is never run ahead of the client.
+    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
 
-    pending_task = None
-
-    while True:
-        # Reuse an in-flight read task if one is still pending from a
-        # previous keepalive timeout (wait_for cancels, so we must NOT
-        # use it — we need the task to survive across iterations).
-        if pending_task is None:
-            async def _next(gen=async_gen, _s=sentinel):
-                try:
-                    return await gen.__anext__()
-                except StopAsyncIteration:
-                    return _s
-            pending_task = asyncio.ensure_future(_next())
-
+    async def _pump(gen=async_gen):
         try:
-            done, _ = await asyncio.wait({pending_task}, timeout=interval)
-        except asyncio.CancelledError:
-            pending_task.cancel()
-            raise
-
-        if not done:
-            # Timeout — no data within the interval, send keepalive.
-            # The pending_task stays alive for the next iteration.
-            yield ": keepalive\n\n"
-            continue
-
-        try:
-            result = pending_task.result()
+            async for item in gen:
+                await queue.put(("item", item))
         except (asyncio.CancelledError, KeyboardInterrupt, SystemExit, GeneratorExit):
             raise
         # BaseException: ServiceInfraError is one by design, and reaching
         # here uncaught ended the response with no error frame.
         except BaseException as exc:  # Intentionally broad: wraps entire SSE stream
-            # Any unhandled error must produce a client-visible error event, not a silent drop
-            logger.error(f"_keepalive_wrapper: stream_chunks raised: {exc!r}", exc_info=True)
-            yield f"data: {json.dumps({'error': sanitize_client_error(exc), 'error_type': 'stream_error'})}\n\n"
-            yield "data: {\"type\": \"stream_end\"}\n\n"
-            break
+            await queue.put(("error", exc))
+        else:
+            await queue.put(("end", None))
 
-        pending_task = None
-
-        if result is sentinel:
-            break
-
-        yield result
+    pump = asyncio.ensure_future(_pump())
+    try:
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(queue.get(), timeout=interval)
+            except asyncio.TimeoutError:
+                # No data within the interval: keepalive, the pump stays alive.
+                yield ": keepalive\n\n"
+                continue
+            if kind == "item":
+                yield payload
+            elif kind == "error":
+                # Any unhandled error must produce a client-visible error event, not a silent drop
+                logger.error(f"_keepalive_wrapper: stream_chunks raised: {payload!r}",
+                             exc_info=(type(payload), payload, payload.__traceback__))
+                yield f"data: {json.dumps({'error': sanitize_client_error(payload), 'error_type': 'stream_error'})}\n\n"
+                yield "data: {\"type\": \"stream_end\"}\n\n"
+                break
+            else:
+                break
+    finally:
+        # The response is gone (client disconnect, or this generator closed):
+        # cancel the pump so the inner generator ends with it.
+        if not pump.done():
+            pump.cancel()
 
 async def stream_chunks(body):
     """Stream chunks from the agent executor."""

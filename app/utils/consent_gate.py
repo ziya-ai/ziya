@@ -435,6 +435,7 @@ async def consent_gate(
     cancel_requested: Optional[Callable[[], bool]] = None,
     ttl_ms: int = DEFAULT_TTL_MS,
     project_root: Optional[str] = None,
+    headless: bool = False,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Yield stream events, ending with a ``DECISION_EVENT``.
 
@@ -442,6 +443,13 @@ async def consent_gate(
     "answer": {...} | None, "asked": bool}``.  ``asked`` is False when the
     gate did not need to consult anyone (mode off/always, or a standing
     grant), so callers can tell "approved silently" from "approved by hand".
+
+    ``headless``: the turn has a conversation but nobody who can answer a
+    request made under it -- a background turn (app/utils/background_turn.py)
+    whose stream the client drains and discards.  A call that would ask is
+    refused instead of parked: parked, it waits ``ttl_ms`` (24 h) behind SSE
+    keepalives, which is the handoff drawer's spinner never returning.
+    Standing grants still apply.
     """
     inst = _unwrap(tool)
     op = op_for_call(inst, args, conversation_id)
@@ -522,10 +530,12 @@ async def consent_gate(
                    "remembered_paths": True}
             return
 
-    if not conversation_id:
+    if not conversation_id or headless:
         # No conversation → nowhere for an answer to arrive (no relay, no
         # panel).  Refuse rather than hang: an ``ask``-mode tool with no human
-        # reachable is by definition not approved.
+        # reachable is by definition not approved.  A headless turn has a
+        # conversation but no surface that renders its request (see the
+        # docstring), so it is refused the same way.
         if outside:
             answer = {"decision": "reject", "answered_by": ANSWERED_BY_POLICY, "scope": SCOPE_ONCE,
                       "answer": ("these paths are outside the write policy and there is no "
