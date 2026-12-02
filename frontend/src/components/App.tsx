@@ -522,6 +522,61 @@ export const App: React.FC = () => {
     }, []);
 
     const { isDarkMode, toggleTheme, themeAlgorithm } = useTheme();
+    // Tucked: the dock stays mounted (the draft survives) and is hidden by class.
+    const composerDockClass = `ziya-composer-dock${composerTuck.tucked ? ' ziya-composer-tucked' : ''}`;
+    const composerTuckControl = (
+        <div className="ziya-composer-tuck-row">
+            <button className="ziya-composer-tuck" onClick={composerTuck.tuck}
+                aria-label="Hide composer" title="Hide composer (Ctrl+Shift+H)"
+                data-testid="composer-tuck">
+                <span aria-hidden>▾</span>
+            </button>
+        </div>
+    );
+    // The brand mark: in the header, and the one piece of branding left in
+    // full-screen view.  Keyed on the theme so the gradients re-apply.
+    const brandMark = (
+        <>
+            <span
+                key={`z-${isDarkMode ? 'dark' : 'light'}`}
+                style={{
+                background: isDarkMode
+                    ? 'linear-gradient(90deg, #b32ca8 0%, #2dd4bf 100%)'
+                    : 'linear-gradient(90deg, #b32ca8 0%, #0d9488 100%)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                backgroundClip: 'text',
+                color: 'transparent',
+                filter: isDarkMode
+                    ? 'drop-shadow(0 0 12px rgba(179, 44, 168, 0.4))'
+                    : 'drop-shadow(0 0 8px rgba(179, 44, 168, 0.2))',
+                fontWeight: 800,
+                fontSize: '1.3em',
+                letterSpacing: '-0.02em',
+                fontFamily: 'Georgia, "Times New Roman", serif',
+                verticalAlign: 'middle',
+                lineHeight: 1,
+            }}>ℤ</span>
+            <span
+                key={`iya-${isDarkMode ? 'dark' : 'light'}`}
+                style={{
+                fontWeight: 700,
+                letterSpacing: '0.10em',
+                marginLeft: '4px',
+                fontSize: '0.92em',
+                position: 'relative' as const,
+                top: '1px',
+                fontFamily: "'Avenir Next', Avenir, Montserrat, 'Trebuchet MS', sans-serif",
+                background: isDarkMode
+                    ? 'linear-gradient(90deg, #8b3aaa 0%, #2dd4bf 100%)'
+                    : 'linear-gradient(90deg, #8b2a9a 0%, #0d9488 100%)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                backgroundClip: 'text',
+                color: 'transparent',
+            }}>iya</span>
+        </>
+    );
     const chatContainerContent = isTopToBottom ? (
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
             {/* Not a scroll container: `overflow: auto` here made THIS div
@@ -540,17 +595,19 @@ export const App: React.FC = () => {
             </div>
             {/* Dock: the collapsed-panel strip rides with the composer so it
                 never scrolls away from it (design/visual-refresh.md). */}
-            <div className="ziya-composer-dock">
+            <div className={composerDockClass}>
                 {isPanelCollapsed && <CollapsedPanelStrip />}
                 <SendChatContainer fixed={true} />
+                {composerTuckControl}
             </div>
             <div ref={sentinelRef} style={{ height: '1px', width: '100%' }} />
         </div>
     ) : (
         <div className="chat-content-with-fixed-input">
             <div ref={sentinelRef} style={{ height: '1px', width: '100%' }} />
-            <div className="ziya-composer-dock">
+            <div className={composerDockClass}>
                 <SendChatContainer fixed={true} />
+                {composerTuckControl}
                 {isPanelCollapsed && <CollapsedPanelStrip />}
             </div>
             <StreamedContent key="stream" />
