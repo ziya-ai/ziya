@@ -28,6 +28,7 @@ import { ChatProvider } from '../context/ChatContext';
 import { FolderProvider } from '../context/FolderContext';
 import { QuestionProvider } from '../context/QuestionContext';
 import ZiyaLinkNavigator from './ZiyaLinkNavigator';
+import { ConversationSelectionSync } from './ConversationSelectionSync';
 
 /**
  * Exact match (ignoring a trailing slash) rather than a prefix test, so a
@@ -64,6 +65,9 @@ export const AppProviders: React.FC<AppProvidersProps> = ({
                     Project + ActiveChat + ConversationList, hence this slot. */}
                 <ZiyaLinkNavigator />
                 <FolderProvider>
+                    {/* The checked files follow the conversation on screen
+                        (design/context-scopes.md, step 4). */}
+                    <ConversationSelectionSync />
                     <QuestionProvider>
                         {children}
                     </QuestionProvider>
