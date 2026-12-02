@@ -68,6 +68,14 @@ def _died_of_lapse(cid):
     _write(B, cid, raw)
 
 
+def _finished(cid):
+    """The record as a turn that ran to its end leaves it."""
+    raw = _disk(B, cid)
+    raw["messages"].append({"id": f"a-done-{len(raw['messages'])}", "role": "assistant",
+                            "content": "done", "turnStatus": "complete", "timestamp": 2})
+    _write(B, cid, raw)
+
+
 async def _hours_of_lapse(poke, start=T0, hours=THREE_HOURS, step=600.0):
     """Passes every ten minutes while the lapse lasts; the poke is a
     recorder, so a probed turn never runs and the record stays as it was."""
@@ -135,6 +143,7 @@ async def test_once_the_service_is_back_the_probe_restarts_it_and_the_run_goes_o
     _src, parent = env
     one, two = await _tree(parent, start_turn=starter(LAPSED))
     sj.note_report(two, parent)
+    _finished(two)                           # two's reporting turn ended complete
     calls, poke = _recorder()
     now, _r = await _hours_of_lapse(poke, hours=1800.0)         # one probe is spent
     assert len(calls) == 1 and not sj._joins[parent].children[one].failed

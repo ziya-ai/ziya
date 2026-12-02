@@ -28,8 +28,11 @@ acts on what it finds:
                                                (``resume_outage``)
   a child created over the running cap         left queued; started when a
   (chat_spawn: "queued")                       running turn ends
-  a parent whose children are all settled      resumed (the join's wake); a
-                                               wake that raises is retried
+  a parent whose children have all reported    resumed (the join's wake); a
+  or been given up on                          wake that raises is retried
+  a child that has reported and is still       not waited on; followed until
+  working, or whose turn was cut off after     its turn ends cleanly, and
+  its report                                   restarted if it was cut off
   a node that was handed off, by a person      its continuation takes its
   or by the harness                            place (``replace``)
   a root whose run has ended                   one completion check against
@@ -137,6 +140,13 @@ class _Root:
     # A node of the tree died of an expired credential and none has been
     # released since: the passes check the credential (AUTH_CHECK_S).
     auth_wait: bool = False
+    # Children whose parent was resumed with their report in hand while
+    # they were still working: id -> the join's _Child.  Followed until the
+    # turn ends cleanly; the tree stays open meanwhile.
+    aftercare: Dict[str, Any] = field(default_factory=dict)
+    # Per-parent batches after the early join wake. Posts accumulate here;
+    # one follow-up wake consumes them once all of that parent's children settle.
+    addenda: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 _roots: Dict[str, _Root] = {}
@@ -226,6 +236,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
                 "probes": c.probes, "since": c.since, "lastCause": c.last_cause,
                 "failed": c.failed, "reason": c.reason,
                 "busy": list(c.busy), "resumes": c.resumes,
+                "after": c.after,
             } for cid, c in join.children.items()],
         })
     return {
@@ -237,6 +248,12 @@ def _serialize(root_id: str) -> Dict[str, Any]:
             "checked": root.checked, "retried": root.retried, "failed": root.failed,
             "outageAt": root.outage_at, "outageKind": root.outage_kind,
             "outageTold": root.outage_told, "authWait": root.auth_wait,
+            "addenda": root.addenda,
+            "aftercare": [{
+                "id": cid, "title": c.title, "pokes": c.pokes, "probes": c.probes,
+                "since": c.since, "lastCause": c.last_cause, "busy": list(c.busy),
+                "resumes": c.resumes, "after": c.after,
+            } for cid, c in root.aftercare.items()],
         },
         "joins": joins,
         # Who took over whose place (replace, automatic handoff), so a
@@ -286,6 +303,17 @@ def _restore(state: Dict[str, Any]) -> None:
         failed=[f for f in (rs.get("failed") or []) if isinstance(f, dict)],
         outage_at=rs.get("outageAt"), outage_kind=str(rs.get("outageKind") or ""),
         outage_told=bool(rs.get("outageTold")), auth_wait=bool(rs.get("authWait")))
+    _roots[root_id].addenda = {
+        str(pid): dict(batch) for pid, batch in (rs.get("addenda") or {}).items()
+        if isinstance(batch, dict)}
+    for c in rs.get("aftercare") or []:
+        if isinstance(c, dict) and c.get("id"):
+            _roots[root_id].aftercare[str(c["id"])] = sj._Child(
+                title=c.get("title") or "untitled", reported=True,
+                pokes=int(c.get("pokes") or 0), probes=int(c.get("probes") or 0),
+                since=c.get("since"), last_cause=str(c.get("lastCause") or ""),
+                busy=[str(b) for b in (c.get("busy") or [])],
+                resumes=int(c.get("resumes") or 0), after=str(c.get("after") or "open"))
     for old, new in (state.get("aliases") or {}).items():
         sj._aliases.setdefault(str(old), str(new))
     for j in state.get("joins") or []:
@@ -303,7 +331,10 @@ def _restore(state: Dict[str, Any]) -> None:
                 since=c.get("since"), last_cause=str(c.get("lastCause") or ""),
                 failed=bool(c.get("failed")), reason=str(c.get("reason") or ""),
                 busy=[str(b) for b in (c.get("busy") or [])],
-                resumes=int(c.get("resumes") or 0))
+                resumes=int(c.get("resumes") or 0),
+                # A file from before ``after`` existed: a child that had
+                # reported then is not looked at again.
+                after=str(c.get("after", "done" if c.get("reported") else "")))
         sj._joins[parent] = sj._Join(
             parent, children, root_id=root_id, wakes=int(j.get("wakes") or 0),
             next_wake_at=float(j.get("nextWakeAt") or 0.0),
@@ -382,6 +413,18 @@ def on_change(root_id: Optional[str]) -> None:
     save(root_id)
 
 
+def on_addendum(source_id: str, target_id: str) -> None:
+    """Called only after a peer post is saved. Initial reports have no batch."""
+    for root in _roots.values():
+        batch = root.addenda.get(target_id)
+        if batch is not None and source_id in batch["children"]:
+            batch["posts"] += 1
+            save(root.root_id)
+            if _auto:
+                request_pass()
+            return
+
+
 def on_transfer(old_id: str, new_id: str) -> None:
     """An automatic handoff: ``new_id`` took over ``old_id``'s role.  The
     join has already renamed it; a root is renamed here."""
@@ -395,6 +438,14 @@ def on_transfer(old_id: str, new_id: str) -> None:
         except OSError:
             pass
         _log(new_id, "root_transferred", source=old_id)
+    for rt in _roots.values():
+        batch = rt.addenda.pop(old_id, None)
+        if batch is not None:
+            rt.addenda[new_id] = batch
+        for batch in rt.addenda.values():
+            batch["children"] = [new_id if cid == old_id else cid
+                                 for cid in batch["children"]]
+        save(rt.root_id)
     save(sj.root_of(new_id))
 
 
@@ -517,6 +568,9 @@ def _infra_waiting(root_id: str) -> List[Tuple[str, Any]]:
     root = _roots.get(root_id)
     if root is not None and root.last_cause == "infra" and root.since is not None:
         out.append((root_id, root))
+    if root is not None:
+        out += [(cid, c) for cid, c in root.aftercare.items()
+                if c.last_cause == "infra" and c.since is not None]
     return out
 
 
@@ -588,13 +642,30 @@ def _exhausted(cause: str, outcome: Dict[str, Any], pokes: int) -> str:
     return f"its turn {_how(outcome)}" + (f"; restarted {pokes} time(s)" if pokes else "")
 
 
-def poke_text(cause: str, outcome: Dict[str, Any], attempt: int, has_parent: bool) -> str:
-    """The notice a restarted or reminded node reads."""
-    report = ('post your report to the conversation that started you with '
-              'chat_post(chat_id="parent", mode="context"): what you established, the '
-              'evidence for each point, anything blocked and why'
-              if has_parent else
-              "give your answer; the children's reports are the posts above")
+def poke_text(cause: str, outcome: Dict[str, Any], attempt: int, has_parent: bool,
+              reported: bool = False) -> str:
+    """The notice a restarted or reminded node reads.  ``reported``: it has
+    already posted its report and was working on after that."""
+    if reported:
+        report = ('if that leaves you with anything to add to the report you already posted, '
+                  'post only what is new to the conversation that started you with '
+                  'chat_post(chat_id="parent", mode="context"), as an addendum. It has your '
+                  'report and is not waiting for you. If there is nothing to add, say so and '
+                  'end the turn')
+    else:
+        report = _report_phrase(has_parent)
+    return _poke_text(cause, outcome, attempt, report)
+
+
+def _report_phrase(has_parent: bool) -> str:
+    return ('post your report to the conversation that started you with '
+            'chat_post(chat_id="parent", mode="context"): what you established, the '
+            'evidence for each point, anything blocked and why'
+            if has_parent else
+            "give your answer; the children's reports are the posts above")
+
+
+def _poke_text(cause: str, outcome: Dict[str, Any], attempt: int, report: str) -> str:
     if cause == "incomplete":
         return (f"{NOTICE_PREFIX}: completion check. The user did not type this.]\n"
                 "Every child conversation has finished, and your answer was compared with "
@@ -784,7 +855,19 @@ def _nodes() -> Set[str]:
     for join in sj._joins.values():
         out.add(join.parent_id)
         out.update(join.children)
+    for root in _roots.values():
+        out.update(root.aftercare)
     return out
+
+
+def _root_for(conversation_id: str) -> str:
+    """``spawn_join.root_of``, also for a child followed after its report
+    whose parent's join has closed."""
+    from app.utils import spawn_join as sj
+    for root_id, root in _roots.items():
+        if conversation_id in root.aftercare:
+            return root_id
+    return sj.root_of(conversation_id)
 
 
 def _bottom_up() -> List[str]:
@@ -810,13 +893,17 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
                      slot: Callable[[str], bool] = lambda _cid: True,
                      root: Optional[_Root] = None,
                      probe_gate: Callable[[], bool] = lambda: True,
-                     released: bool = False) -> Tuple[str, str]:
+                     released: bool = False,
+                     reported: bool = False) -> Tuple[str, str]:
     """Act on a node whose turn has ended and that is not settled.
 
     ``root`` is the tree, for the outage reading (``read_in_outage``);
     ``probe_gate`` says whether a probe may go out now (one per tree per
     pass while the tree is in outage).  ``released``: the tree's outage
     waits are lifted (``_release``), so a probe is due at once.
+    ``reported``: the node has already reported; a turn that completed is
+    then "done" (nothing to remind it of), and a restart asks only for an
+    addendum.
 
     Returns ``(action, detail)``: "" (nothing to do), "wait" (not due yet),
     "poked" (a turn was started; detail is the cause), "poke_failed"
@@ -852,6 +939,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
                 return "work_ended", "", {
                     **oc, "work": [w for w in items if str(w.get("id")) in node.busy]}
         if cause == "complete":
+            if reported:
+                return "done", "", oc
             if not has_parent:
                 return "complete", "", oc
             cause = "unreported"
@@ -873,7 +962,7 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         waited = list(node.busy)
         node.resumes += 1
         node.busy, node.since = [], None
-        text = poke_text("work_ended", oc, node.resumes, has_parent)
+        text = poke_text("work_ended", oc, node.resumes, has_parent, reported)
         try:
             await poke(conversation_id, "work_ended", text, sj.turn_mode(conversation_id))
         except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
@@ -921,7 +1010,7 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         node.probes = 0
         attempt = node.pokes
     node.since = None
-    text = poke_text(node.last_cause, oc, attempt, has_parent)
+    text = poke_text(node.last_cause, oc, attempt, has_parent, reported)
     try:
         await poke(conversation_id, node.last_cause, text, sj.turn_mode(conversation_id))
     except Exception as exc:  # noqa: BLE001 -- the attempt is spent; the next waits its delay
@@ -1076,7 +1165,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             if info and not info[1] and info[0] >= HUNG_S:
                 if await cancel(cid):
                     out["cancelled"].append(cid)
-                    _log(sj.root_of(cid), "cancelled_hung", node=cid, idle_s=int(info[0]))
+                    _log(_root_for(cid), "cancelled_hung", node=cid, idle_s=int(info[0]))
 
     # Trees waiting out an expired credential: once it is valid, every
     # waiting node is due in this pass.
@@ -1095,6 +1184,43 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
     for stale in [r for r, until in _released.items() if until <= now or r not in _roots]:
         _released.pop(stale, None)
 
+    async def after_report(root_id: str, root: Optional[_Root], cid: str, node: Any,
+                           active: Set[str]) -> bool:
+        """Follow a child that has reported and whose turn has ended.  Cut
+        off, it is restarted to finish; its parent is not made to wait.
+        Returns whether anything changed."""
+        if node.after == "":
+            # What it spent getting to its report is not held against it.
+            node.pokes, node.probes, node.since, node.last_cause = 0, 0, None, ""
+            node.busy, node.after = [], "open"
+        before = (node.since, node.pokes, node.probes)
+        action, detail = await _follow_up(
+            cid, node, now, has_parent=True, on=True, outcome=outcome, poke=poke, work=work,
+            slot=slot, root=root, probe_gate=probe_gate(root_id, node),
+            released=lifted(root_id), reported=True)
+        if action in ("done", "terminal"):
+            node.after, node.since = "done", None
+            if action == "terminal":
+                _log(root_id, "after_report_ended", node=cid, reason=detail)
+        elif action == "poked":
+            node.started = True
+            active.add(cid)
+            out["poked"].append(cid)
+            if root is not None and detail != "infra":
+                root.retried += 1
+            _log(root_id, "poked", node=cid, cause=detail, after_report=True,
+                 attempt=node.probes if detail == "infra" else node.pokes)
+        elif action == "poke_failed":
+            _log(root_id, "poke_failed", node=cid, attempt=node.pokes, error=detail)
+        elif action == "busy":
+            _log(root_id, "waiting_on_work", node=cid, work=detail)
+        elif action == "resumed":
+            node.started = True
+            active.add(cid)
+            out["resumed"].append(cid)
+            _log(root_id, "resumed_after_work", node=cid, resume=node.resumes)
+        return action not in ("", "wait") or before != (node.since, node.pokes, node.probes)
+
     # A handoff moves the responsibility: the continuation is what is waited
     # on, followed and reported to from here on.
     out["followed"] = await _follow_handoffs(set(active_ids()))
@@ -1110,7 +1236,21 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
         root = _roots.get(join.root_id)
         dirty = False
         for cid, child in list(join.children.items()):
-            if sj.child_state(cid, child, active) != "silent":
+            state = sj.child_state(cid, child, active)
+            if (state not in ("running", "waiting", "queued") and root is not None
+                    and (root.addenda.get(cid) or {}).get("posts")):
+                # Its own children's addendum batch will resume it, not a
+                # reminder competing with that follow-up turn.
+                continue
+            if state == "reported" and on and child.after != "done":
+                # Its report is in; how its turn then ended is still its
+                # business, and the parent's wake does not depend on it.
+                if await after_report(join.root_id, root, cid, child, active):
+                    dirty = True
+                continue
+            if state != "silent":
+                if state == "reported":
+                    continue
                 if child.since is not None or child.busy:
                     child.since, child.busy, dirty = None, [], True
                 continue
@@ -1147,14 +1287,26 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             dirty = True
 
         st = sj.states(join, active)
-        if (all(s in sj._SETTLED for s in st.values()) and parent_id not in active
+        if (all(sj.owes_nothing(s, join.children[c]) for c, s in st.items())
+                and parent_id not in active
                 and now >= join.next_wake_at and slot(parent_id)
                 and not (await outcome(parent_id)).get("elsewhere")):
             # Removed first: the resumed turn may spawn and register again.
             sj._joins.pop(parent_id, None)
+            # Register before awaiting the wake: a child can post during it.
+            new_batch = root is not None and on and parent_id not in root.addenda
+            if new_batch:
+                root.addenda[parent_id] = {
+                    "children": list(join.children), "posts": 0, "mode": join.mode,
+                    "wakes": 0, "nextWakeAt": 0.0}
+            if root is not None and parent_id in root.addenda and not new_batch:
+                batch = root.addenda[parent_id]
+                batch["children"] = list(dict.fromkeys(batch["children"] + list(join.children)))
             try:
                 await wake(join, sj.notice_text(join, st, True), True)
             except Exception as exc:  # noqa: BLE001 -- one parent must not stop the others
+                if new_batch:
+                    root.addenda.pop(parent_id, None)
                 from app.utils.infra_errors import is_infra_error
                 if is_infra_error(exc):
                     # The service, not the parent: wait and try again, with
@@ -1184,6 +1336,12 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                         out["closed"].append(join.root_id)
             else:
                 out["woken"].append(parent_id)
+                if root is not None and on:
+                    # Still working, or being restarted, after reporting:
+                    # followed from the tree now that the join is closed.
+                    for cid, child in join.children.items():
+                        if child.reported and child.after != "done":
+                            root.aftercare[cid] = child
                 if root is not None and join.root_id == parent_id:
                     root.resumed, root.since = True, None
                 _log(join.root_id, "woken", node=parent_id,
@@ -1193,13 +1351,93 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
         if dirty:
             save(join.root_id)
 
+    # Children followed after their report, their parent already resumed.
+    for root_id, root in list(_roots.items()):
+        if not root.aftercare:
+            continue
+        if not on:
+            root.aftercare.clear()
+            save(root_id)
+            continue
+        active = set(active_ids())
+        changed = False
+        for cid, node in list(root.aftercare.items()):
+            if (cid in active or sj.pending(cid)
+                    or (root.addenda.get(cid) or {}).get("posts")):
+                if node.since is not None:
+                    node.since, changed = None, True
+                continue
+            if await after_report(root_id, root, cid, node, active):
+                changed = True
+            if node.after == "done":
+                root.aftercare.pop(cid, None)
+                changed = True
+        if changed:
+            save(root_id)
+
+    # Batch addendums per parent, never interrupting a running parent or
+    # waking once per post. Keep a failed wake pending on the normal schedule.
+    for root_id, root in list(_roots.items()):
+        for parent_id, batch in list(root.addenda.items()):
+            active = set(active_ids())
+            if any(cid in active or cid in root.aftercare or sj.pending(cid)
+                   for cid in batch["children"]):
+                continue
+            elsewhere = False
+            for cid in batch["children"]:
+                if (await outcome(cid)).get("elsewhere"):
+                    elsewhere = True
+                    break
+            if elsewhere:
+                continue
+            if not batch["posts"] or not on:
+                root.addenda.pop(parent_id, None)
+                save(root_id)
+                continue
+            if (parent_id in active or sj.pending(parent_id) or not slot(parent_id)
+                    or now < batch["nextWakeAt"]):
+                continue
+            oc = await outcome(parent_id)
+            if oc.get("elsewhere"):
+                continue
+            if classify(oc)[0] in _TERMINAL:
+                root.addenda.pop(parent_id, None)
+                _log(root_id, "addenda_not_resumed", node=parent_id, reason=oc.get("status"))
+                save(root_id)
+                continue
+            text = (f"{NOTICE_PREFIX}: the children have finished their follow-up work. "
+                    "The user did not type this.]\n"
+                    "At least one child posted an addendum after your initial reports arrived. "
+                    "Read the later child posts above and incorporate useful corrections or "
+                    "additional findings into your answer. Do not redo completed work.")
+            join = sj._Join(parent_id, root_id=root_id, mode=batch.get("mode"))
+            try:
+                await wake(join, text, True)
+            except Exception as exc:  # noqa: BLE001 -- leave other parents runnable
+                from app.utils.infra_errors import is_infra_error
+                if is_infra_error(exc):
+                    batch["nextWakeAt"] = now + INFRA_PROBE_S
+                else:
+                    batch["wakes"] += 1
+                    batch["nextWakeAt"] = now + WAKE_DELAYS[
+                        min(batch["wakes"] - 1, len(WAKE_DELAYS) - 1)]
+                    if batch["wakes"] >= MAX_WAKES:
+                        root.addenda.pop(parent_id, None)
+                _log(root_id, "addenda_wake_failed", node=parent_id, error=str(exc)[:300])
+            else:
+                root.addenda.pop(parent_id, None)
+                root.since = None
+                out["woken"].append(parent_id)
+                _log(root_id, "addenda_woken", node=parent_id, posts=batch["posts"])
+            save(root_id)
+
     # Roots: a tree with no open join has only its root left to finish.
     for root_id in list(_roots):
         root = _roots.get(root_id)
         if root is None:
             continue
         if any(j.root_id == root_id for j in sj._joins.values()) \
-                or root_id in set(active_ids()):
+                or root_id in set(active_ids()) or root_id in out["woken"]:
             root.since = None
             continue
         if not root.resumed:
@@ -1247,6 +1485,10 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                     await _close(root_id, "complete; the completion check could not resume it")
                     out["closed"].append(root_id)
                     continue
+            elif root.aftercare or root.addenda:
+                # Complete, but children are still adding to their reports:
+                # the tree stays open so they are followed.
+                pass
             else:
                 await _close(root_id, "complete")
                 out["closed"].append(root_id)
@@ -1914,7 +2156,10 @@ async def adopt(conversation_id: str) -> Dict[str, Any]:
         for k in kids:
             if k["id"] in join.children:
                 continue
-            join.children[k["id"]] = sj._Child(title=k["title"], reported=k["reported"])
+            # A report found on the record was made before supervision: how
+            # that turn ended since is not taken up.
+            join.children[k["id"]] = sj._Child(title=k["title"], reported=k["reported"],
+                                               after="done" if k["reported"] else "")
             added += 1
             reported += 1 if k["reported"] else 0
     if merged and not added:
@@ -1966,6 +2211,7 @@ def status(conversation_id: Optional[str] = None, compact: bool = False) -> List
                     counts[s] = counts.get(s, 0) + 1
             out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
                         "retried": root.retried, "joins": joins_n, "children": counts,
+                        "afterReport": len(root.aftercare),
                         "failed": list(root.failed), "outage": outage,
                         "log": str(_log_path(root_id))})
             continue
@@ -1976,10 +2222,16 @@ def status(conversation_id: Optional[str] = None, compact: bool = False) -> List
             joins.append({"parent": join.parent_id, "wakes": join.wakes, "children": [
                 {"id": cid, "title": c.title, "state": sj.child_state(cid, c, active),
                  "pokes": c.pokes, "probes": c.probes, "lastCause": c.last_cause,
-                 "reason": c.reason, "waitingOn": list(c.busy)}
+                 "reason": c.reason, "waitingOn": list(c.busy),
+                 "reported": c.reported, "afterReport": c.after}
                 for cid, c in join.children.items()]})
         out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
                     "checked": root.checked, "retried": root.retried,
                     "failed": list(root.failed), "outage": outage, "joins": joins,
+                    # Reported, parent resumed, still working or being restarted.
+                    "afterReport": [
+                        {"id": cid, "title": c.title, "running": cid in active,
+                         "pokes": c.pokes, "probes": c.probes, "lastCause": c.last_cause}
+                        for cid, c in root.aftercare.items()],
                     "log": str(_log_path(root_id))})
     return out

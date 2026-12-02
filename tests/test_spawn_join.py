@@ -135,16 +135,18 @@ async def test_the_real_wake_is_the_default_and_starts_a_server_turn(env, monkey
 
 
 async def test_a_running_child_holds_the_join_and_a_running_parent_is_not_interrupted(env):
+    """A running child holds the join until it has reported.  Once it has,
+    its still-running turn does not (tests/test_spawn_supervisor_after_report.py)."""
     _src, parent = env
     _out, (one, two) = await _spawn_reporting(parent)
     sj.note_report(one, parent)
-    sj.note_report(two, parent)
     calls = []
 
     async def wake(join, notice, final):
         calls.append((join.parent_id, final))
 
     assert await sj.tick(active_ids=lambda: [two], wake=wake) == []          # child running
+    sj.note_report(two, parent)
     assert await sj.tick(active_ids=lambda: [parent], wake=wake) == []       # parent busy
     assert sj.pending(parent) and calls == []
     assert await sj.tick(active_ids=lambda: [], wake=wake) == [parent]       # control

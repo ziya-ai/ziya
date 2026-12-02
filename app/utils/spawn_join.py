@@ -19,13 +19,18 @@ A child's state, as its parent sees it:
             (app/utils/chat_spawn.py); it starts when a running turn ends
   running   its turn is running
   waiting   its turn has ended and it is waiting on children of its own
-  reported  it posted to the parent at least once
+  reported  it posted to the parent at least once.  The parent stops
+            waiting on it then, whether or not its turn has ended: what it
+            adds later is another post on the parent's record, and the
+            supervisor follows it until its turn ends cleanly
   silent    its turn ended without a post; the supervisor restarts or
             reminds it
   failed    the supervisor gave up on it (stopped by a person, out of
             context, or over its budget); the reason is kept
 
-``reported`` and ``failed`` are settled.
+``reported`` and ``failed`` are settled.  A child that has reported and is
+still ``running`` (or ``waiting``) does not hold its parent either
+(``owes_nothing``).
 
 ``waiting`` is what makes several levels work: a child that spawned its own
 reporting children ends its first turn without a report, is resumed by its
@@ -78,6 +83,21 @@ class _Child:
     # ended, and how often it was resumed because such work finished.
     busy: List[str] = field(default_factory=list)
     resumes: int = 0
+    # After its report: "" (its turn has not been looked at since), "open"
+    # (it is still working, or its turn was cut off and is being restarted;
+    # the parent does not wait for it), "done" (nothing more to follow).
+    after: str = ""
+
+
+def owes_nothing(state: str, child: "_Child") -> bool:
+    """Whether a parent need not wait on this child any longer: it is
+    settled, or it has reported and is carrying on (anything it adds reaches
+    the parent as a later post)."""
+    return state in _SETTLED or child.reported
+
+
+def still_working(state: str, child: "_Child") -> bool:
+    return child.reported and (state in ("running", "waiting") or child.after == "open")
 
 
 @dataclass
@@ -220,6 +240,8 @@ def note_report(source_id: str, target_id: str) -> Optional[Dict[str, int]]:
     """A post from ``source_id`` landed on ``target_id``.  If that is a
     child reporting to a parent with a pending join, count it."""
     source_id, target_id = _current(source_id), _current(target_id)
+    from app.utils import spawn_supervisor
+    spawn_supervisor.on_addendum(source_id, target_id)
     join = _joins.get(target_id)
     child = join.children.get(source_id) if join else None
     if child is None:
@@ -274,22 +296,35 @@ _STATE_TEXT = {
 
 
 def notice_text(join: _Join, st: Dict[str, str], final: bool = True) -> str:
-    """The notice a resumed parent reads.  Written only when every child is
-    settled; ``final`` is kept for callers that pass it."""
+    """The notice a resumed parent reads.  Written when no child is owed a
+    wait any longer; ``final`` is kept for callers that pass it."""
     from app.utils.ziya_links import chat_link
     total = len(st)
     reported = sum(1 for c in join.children.values() if c.reported)
     failed = sum(1 for s in st.values() if s == "failed")
+    working = 0
     lines = []
     for cid, child in join.children.items():
         why = _STATE_TEXT[st[cid]]
         if st[cid] == "failed":
             why = f"did not deliver ({child.reason or 'no report'}); read it with chat_read"
+        elif still_working(st[cid], child):
+            working += 1
+            why = ("reported; still working after its report (or being restarted because "
+                   "that work was cut off). Anything it adds will be posted here later")
         lines.append(f"- \u201c{child.title}\u201d ({chat_link(cid)}): {why}")
-    head = (f"{JOIN_PREFIX}: all {total} have finished; {reported} of {total} reported. "
-            "The user did not type this.]")
+    if working:
+        head = (f"{JOIN_PREFIX}: {reported} of {total} reported; {working} of them "
+                f"{'is' if working == 1 else 'are'} still working. The user did not type this.]")
+    else:
+        head = (f"{JOIN_PREFIX}: all {total} have finished; {reported} of {total} reported. "
+                "The user did not type this.]")
     tail = ("Their reports are the posts above in this conversation. Carry on with the "
             "work that was waiting on them.")
+    if working:
+        tail += (" Do not wait for the ones still working: a later post from one of them is "
+                 "an addendum to its report. Once all children finish their follow-up work, "
+                 "you are resumed once more if any addendum arrived.")
     if failed:
         tail += (f" {failed} did not deliver, so what you have is incomplete: say so in your "
                  "own report, naming them. For each one, decide whether to do its part "
@@ -375,7 +410,9 @@ def report_footer(parent_title: str, parent_id: str) -> str:
         f"post your findings to it with chat_post(chat_id=\"{REPORT_TARGET}\", mode=\"context\"): "
         "what you established, the evidence for each point (file and line, command, query), "
         "anything blocked and why, and any further avenues you recommend. Write it to stand "
-        "alone. Post once, at the end. For long work, keep progress in a status file under "
+        "alone. Post once, at the end. The conversation that started you stops waiting for "
+        "you when you post; if you go on working after that, post only what is new, as an "
+        "addendum. For long work, keep progress in a status file under "
         ".ziya/ and name it in the post. If you start a long background job or Task Card "
         "run, wait on it inside this turn where you can (job_wait). If you end the turn "
         "while it is still running, you are left alone until it ends and are resumed then "

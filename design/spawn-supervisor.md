@@ -81,6 +81,8 @@ human message has no answer after it.
 | Out of context with no automatic continuation | failed | - |
 | Over its budget | failed, with what happened | - |
 | Parent, every child reported or failed, not running | resume: the join notice, then a turn | 5 attempts, 1, 5, 15, 15 min apart |
+| Reported, turn still running | none; its parent does not wait ("After a report") | - |
+| Reported, turn then cut off | restart, asking only for an addendum | 3, after 1, 5, 15 min; then dropped, not failed |
 | Parent that could not be resumed in 5 attempts | failed in its own parent's join; a root is closed | - |
 | Root, no open join, resumed turn died | restart, as a child | 3 |
 | Root, no open join, resumed turn complete | completion check, then close | once |
@@ -113,6 +115,45 @@ automatically is not acted on: the handoff moved its place in the joins to
 the continuation, and a root that is handed off takes its tree with it.
 
 The per-parent heartbeat turns of the first join are gone.
+
+## After a report
+
+A child's report ends its parent's wait (`owes_nothing` in
+`spawn_join.py`): the parent is resumed when every child has reported or
+been given up on, whether or not a reported child's turn has ended. User
+report, 2026-12-01: five children posted their reports and went on working
+in the same turn (the completeness check sent them back for an open item).
+Those turns then died, two of an unreachable endpoint and three cancelled
+as hung. The parent was held for eighteen minutes after the last report,
+then told "all 6 have finished", each "finished; reported". How a reported
+child's turn ended was never read, so nothing was restarted and the outage
+went unrecorded, while the sidebar, which reads how the last turn ended,
+showed the five in red.
+
+- A reported child whose turn has ended is looked at once (`_Child.after`).
+  Complete: nothing more. Cut off (error, interrupted, an outage): it is
+  restarted on the ordinary schedules with a notice asking only for an
+  addendum, its budget starting again from the report. Out of budget,
+  stopped by a person or out of context, it is dropped (logged
+  `after_report_ended`), not failed: its report stands.
+- When the parent is resumed, children that reported and are still running
+  or being restarted move to the tree (`_Root.aftercare`, saved with it)
+  and are followed there. The join notice names them ("still working …
+  anything it adds will be posted here later") and says not to wait.
+- A later post from such a child is an ordinary context post on the
+  parent's record. It starts no immediate turn. After all children in that
+  parent's follow-up batch have settled, the parent is resumed once more
+  if at least one addendum arrived after the early wake. Multiple posts
+  are combined into that one follow-up; no addendum means no extra turn.
+  A running parent is left alone until it ends, and a user-stopped parent
+  is not restarted. The batch, its post count and wake retry state survive
+  a restart; a parent handoff moves the batch to the continuation.
+- The tree stays open while any child is followed; a root whose run is
+  complete closes when the last one ends and any addendum wake is handled.
+- A hung turn of a followed child is cancelled as any node's is, and an
+  outage death is recorded on the tree and released with the rest.
+- Not taken up: a report found by `adopt`, and a reported child in a state
+  file written before 2026-12-02.
 
 ## Root completion check
 

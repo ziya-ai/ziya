@@ -30,7 +30,7 @@ from tests.test_server_turn import (  # noqa: F401 -- env is a fixture
 from tests.test_spawn_supervisor import (
     T0, _hand_off, _log_actions, _real_poke, _recorder, _standin, _tree, _wake,
 )
-from tests.test_spawn_supervisor_credential_lapse import LAPSE, _died_of_lapse
+from tests.test_spawn_supervisor_credential_lapse import LAPSE, _died_of_lapse, _finished
 
 THREE = ITEMS + [{"title": "Direction three", "instruction": "Pursue direction three."}]
 
@@ -119,6 +119,7 @@ async def test_a_cut_off_turn_long_after_the_outage_is_a_restart_again(env):
     # The outage ends; one's probe turn ran and it reported.  Much later two
     # dies with no error text: a death of its own.
     sj.note_report(one, parent)
+    _finished(one)
     _cut_off(two)
     later = T0 + sup.OUTAGE_WINDOW_S + 7200
     await _passes(poke, start=later, hours=0.5)
