@@ -12,8 +12,8 @@ import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
 import { folderTotalTokens, expandCheckedKeysToFiles } from '../utils/contextTokenTotals';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
 import { publishPanelStatus } from '../utils/panelStatus';
-import { TokenBreakdownBar, fmtK } from './TokenBreakdownBar';
-import { HANDOFF_WARNING_RATIO, handoffAffordance, handoffPressureTier } from '../utils/handoffPressure';
+import { FoldedMapIcon, TokenBreakdownBar, fmtK } from './TokenBreakdownBar';
+import { HANDOFF_WARNING_RATIO, foldedSendRatio, handoffAffordance, handoffPressureTier } from '../utils/handoffPressure';
 import { getHandoffState } from '../api/handoffApi';
 import { elideInlineImages } from '../utils/elideInlineImages';
 import { BENCH_CHANGED_EVENT, MCP_STATUS_CHANGED_EVENT } from '../hooks/useBench';
@@ -121,6 +121,10 @@ export const TokenCountDisplay = memo(() => {
     // ahead of the client estimate when a turn's tool results grew the
     // submitted context, so the Hand off affordance gates on max(client, server).
     const [serverPressure, setServerPressure] = useState<number | null>(null);
+    // The same turn as SENT, after the tributary fold.  serverPressure counts
+    // the conversation as if nothing were folded; this is the smaller prompt
+    // the provider received once folding starts.
+    const [sentPressure, setSentPressure] = useState<number | null>(null);
     // A living draft also earns the affordance, below the pressure gate.
     const [hasHandoffDraft, setHasHandoffDraft] = useState(false);
     useEffect(() => {
@@ -130,12 +134,13 @@ export const TokenCountDisplay = memo(() => {
             .then(s => {
                 if (cancelled) return;
                 setServerPressure(s.contextPressure ?? null);
+                setSentPressure(s.sentPressure ?? null);
                 setHasHandoffDraft(!!s.draft);
             })
-            .catch(() => { if (!cancelled) { setServerPressure(null); setHasHandoffDraft(false); } });
+            .catch(() => { if (!cancelled) { setServerPressure(null); setSentPressure(null); setHasHandoffDraft(false); } });
         return () => { cancelled = true; };
     }, [currentConversationId, isStreaming]);
-    useEffect(() => { setServerPressure(null); setHasHandoffDraft(false); }, [currentConversationId]);
+    useEffect(() => { setServerPressure(null); setSentPressure(null); setHasHandoffDraft(false); }, [currentConversationId]);
 
     const [chatTokenCount, setChatTokenCount] = useState(0);
     const [isLoading, setIsLoading] = useState(false);
@@ -657,6 +662,13 @@ export const TokenCountDisplay = memo(() => {
     const zoneNote = serverAboveEstimate
         ? ` — the last send used about ${Math.round(serverPressure * 100)}% of the context; this estimate is lower than what was actually sent`
         : '';
+    // Folded send: the bar measures the whole conversation (it is what
+    // muting changes); when older tool output is folded the prompt sent is
+    // smaller, and the bar hatches the part that was not sent.
+    const foldedSent = foldedSendRatio(serverPressure, sentPressure);
+    const foldNote = foldedSent !== null
+        ? ` — older tool output is folded behind handles, so the last prompt sent was about ${Math.round(foldedSent * 100)}% of the context`
+        : '';
 
     // The collapsed-panel strip (CollapsedPanelStrip) shows this breakdown
     // while the footer is unmounted; publish the figures as computed here so
@@ -667,8 +679,9 @@ export const TokenCountDisplay = memo(() => {
             files: fileTokens, chat: chatTokenCount, ast: astCountsInTotal ? astTokenCount : 0,
             tools: toolTokens, total: combinedTokenCount, limit: tokenLimit, cacheWorking,
             warning: budgetTier === 'warning', danger: budgetTier === 'danger',
+            sentRatio: foldedSent,
         } });
-    }, [fileTokens, chatTokenCount, astCountsInTotal, astTokenCount, toolTokens, combinedTokenCount, tokenLimit, cacheWorking, budgetTier]);
+    }, [fileTokens, chatTokenCount, astCountsInTotal, astTokenCount, toolTokens, combinedTokenCount, tokenLimit, cacheWorking, budgetTier, foldedSent]);
 
     const performTokenCalculation = useCallback(() => {
         // Pure helper so the rule is unit-tested; see utils/contextTokenTotals.ts
@@ -1113,27 +1126,32 @@ export const TokenCountDisplay = memo(() => {
                 {/* design/visual-refresh.md: the budget bar is stacked by what is
                     spending it, and the legend carries the matching swatches.  The
                     same TokenBreakdownBar renders in the collapsed strip. */}
-                <Tooltip title={`${combinedTokenCount.toLocaleString()} of ${tokenLimit.toLocaleString()} maximum input tokens used${zoneNote}`} mouseEnterDelay={0.5}>
+                <Tooltip title={`${combinedTokenCount.toLocaleString()} of ${tokenLimit.toLocaleString()} maximum input tokens used${zoneNote}${foldNote}`} mouseEnterDelay={0.5}>
                     <div>
                         <TokenBreakdownBar
                             breakdown={{ files: fileTokens, chat: chatTokenCount, tools: toolTokens,
                                 ast: astCountsInTotal ? astTokenCount : 0, limit: tokenLimit }}
-                            warning={budgetTier === 'warning'} danger={budgetTier === 'danger'} />
+                            warning={budgetTier === 'warning'} danger={budgetTier === 'danger'}
+                            sentRatio={foldedSent} />
                     </div>
                 </Tooltip>
                 <div className="ziya-tok-legend">
                     {breakdownItems}
                 </div>
                 <div className={`ziya-tok-total ${budgetTier}`} data-testid="token-total-row">
-                    <Tooltip title={`${combinedTokenCount.toLocaleString()} of ${tokenLimit.toLocaleString()} tokens${zoneNote}`}>
+                    <Tooltip title={`${combinedTokenCount.toLocaleString()} of ${tokenLimit.toLocaleString()} tokens${zoneNote}${foldNote}`}>
                         <span><b>{fmtK(combinedTokenCount)}</b> / {fmtK(tokenLimit)}</span>
                     </Tooltip>
-                    <span className="pct">{tokenLimit > 0 ? Math.round((combinedTokenCount / tokenLimit) * 100) : 0}%</span>
+                    <span className="pct">{tokenLimit > 0 ? Math.round((combinedTokenCount / tokenLimit) * 100) : 0}%
+                        {foldedSent !== null && (
+                            <span className="sent" data-testid="token-sent-note" title={foldNote.replace(/^ — /, '')}> · <FoldedMapIcon /> {Math.round(foldedSent * 100)}%</span>
+                        )}
+                    </span>
                 </div>
             </div>
         </div>
     ), [isLoading, combinedTokenCount, breakdownItems, tokenLimit, fileTokens, chatTokenCount, toolTokens,
-        astCountsInTotal, astTokenCount, budgetTier, zoneNote]);
+        astCountsInTotal, astTokenCount, budgetTier, zoneNote, foldedSent, foldNote]);
 
     return (
         <>

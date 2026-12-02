@@ -39,19 +39,39 @@ export function segmentPercents(b: TokenBreakdown): Record<TokenSegment, number>
 }
 
 /** `warning` / `danger` draw the budget zone as an outline on the whole bar
- *  (theme-tokens.css); danger wins when both are set. */
-export const TokenBreakdownBar: React.FC<{ breakdown: TokenBreakdown; warning?: boolean; danger?: boolean; className?: string }> =
-    ({ breakdown, warning = false, danger = false, className }) => {
+ *  (theme-tokens.css); danger wins when both are set.  `sentRatio` (0..1 of
+ *  the limit) is the size of the last prompt as sent, for a conversation
+ *  whose older tool output is folded: the filled bar past it is hatched. */
+export const TokenBreakdownBar: React.FC<{ breakdown: TokenBreakdown; warning?: boolean; danger?: boolean; className?: string; sentRatio?: number | null }> =
+    ({ breakdown, warning = false, danger = false, className, sentRatio = null }) => {
         const pct = segmentPercents(breakdown);
         const zone = danger ? 'danger' : warning ? 'warning' : '';
+        const used = TOKEN_SEGMENTS.reduce((sum, s) => sum + pct[s], 0);
+        const sent = typeof sentRatio === 'number' && isFinite(sentRatio) && sentRatio > 0
+            ? sentRatio * 100 : null;
+        const folded = sent !== null && sent < used ? used - sent : 0;
         return (
             <span className={`ziya-tok-bar ${zone} ${className || ''}`} data-testid="token-breakdown-bar" aria-hidden>
                 {TOKEN_SEGMENTS.map(s => (
                     <span key={s} className={s} data-testid={`tok-seg-${s}`} style={{ width: `${pct[s]}%` }} />
                 ))}
+                {folded > 0 && (
+                    <span className="folded" data-testid="tok-sent-mark"
+                        style={{ left: `${sent}%`, width: `${folded}%` }} />
+                )}
             </span>
         );
     };
+
+/** Folded map: marks a figure as the size after the tributary fold. */
+export const FoldedMapIcon: React.FC<{ size?: number }> = ({ size = 12 }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth={2} strokeLinejoin="round" strokeLinecap="round"
+        style={{ verticalAlign: '-2px' }} aria-hidden>
+        <path d="M1 6v16l7-4 8 4 7-4V2l-7 4-8-4-7 4z" />
+        <path d="M8 2v16M16 6v16" />
+    </svg>
+);
 
 export const TokenBreakdownLegend: React.FC<{ breakdown: TokenBreakdown }> = ({ breakdown }) => (
     <div className="ziya-tok-legend" data-testid="token-breakdown-legend">

@@ -24,6 +24,9 @@ export interface PanelTokenStatus {
     warning?: boolean;
     /** Past TokenCountDisplay's danger threshold; the bar's track turns red. */
     danger?: boolean;
+    /** Fraction of the limit the last prompt used as sent, when older tool
+     *  output is folded (foldedSendRatio); null or absent otherwise. */
+    sentRatio?: number | null;
 }
 
 export interface PanelModelStatus {

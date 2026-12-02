@@ -74,3 +74,25 @@ def test_the_drawer_reads_the_same_number(monkeypatch, storage):
                         lambda pid, cid: (storage, pid, storage._read_json(storage._chat_file(cid))))
     out = api.get_handoff_state("P", CID)
     assert out["contextPressure"] >= 0.9
+
+
+def test_the_state_also_reports_the_folded_size_that_was_sent(monkeypatch, storage):
+    """The token bar draws both: the conversation's size and, when folds are
+    active, the smaller prompt that was actually sent."""
+    import app.api.handoff as api
+    _write(storage, CID)
+    monkeypatch.setattr(api, "_resolve_source",
+                        lambda pid, cid: (storage, pid, storage._read_json(storage._chat_file(cid))))
+    _record_folded_turn(650_000, saved_chars=900_000)
+    out = api.get_handoff_state("P", CID)
+    assert out["sentPressure"] == pytest.approx(0.65, abs=0.001)
+    assert out["contextPressure"] - out["sentPressure"] >= 0.25
+    # Nothing folded: the two are the same figure.
+    thr.clear_fold_savings()
+    _record_folded_turn(650_000, saved_chars=0)
+    out = api.get_handoff_state("P", CID)
+    assert out["sentPressure"] == out["contextPressure"] == pytest.approx(0.65, abs=0.001)
+    # Never measured: both absent, not zero.
+    hp.clear_pressure_cache()
+    out = api.get_handoff_state("P", CID)
+    assert out["sentPressure"] is None and out["contextPressure"] is None

@@ -42,3 +42,22 @@ export function handoffAffordance(
   if (tier !== 'none') return tier;
   return hasDraft ? 'draft' : 'none';
 }
+
+/** Smallest gap between the conversation's size and the sent prompt that
+ *  is drawn; below it the two figures round to the same percent. */
+export const FOLD_VISIBLE_GAP = 0.02;
+
+/**
+ * The fraction of the limit the last prompt used AS SENT, when the
+ * tributary fold made it smaller than the conversation; null otherwise.
+ * `contextPressure` counts the conversation as if nothing were folded and
+ * `sentPressure` is the folded payload (both from the /handoff GET).
+ */
+export function foldedSendRatio(
+  contextPressure: number | null | undefined,
+  sentPressure: number | null | undefined,
+): number | null {
+  if (typeof contextPressure !== 'number' || !isFinite(contextPressure)) return null;
+  if (typeof sentPressure !== 'number' || !isFinite(sentPressure) || sentPressure <= 0) return null;
+  return contextPressure - sentPressure >= FOLD_VISIBLE_GAP ? sentPressure : null;
+}

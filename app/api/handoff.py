@@ -31,7 +31,7 @@ from pydantic import BaseModel
 
 from app.utils.handoff_prelude import (
     DRAFT_FIELD, HANDOFF_FIELD, LINEAGE_KIND_HANDOFF, get_context_pressure,
-    predecessor_chain,
+    get_handoff_pressure, predecessor_chain,
 )
 from app.utils.logging_utils import logger
 from app.utils.paths import get_project_dir
@@ -112,7 +112,10 @@ def get_handoff_state(project_id: str, chat_id: str):
     messages = raw.get("messages") or []
     draft = raw.get(DRAFT_FIELD)
     handoff = raw.get(HANDOFF_FIELD)
-    pressure = get_context_pressure(chat_id)
+    pressure = get_handoff_pressure(chat_id)
+    # The prompt as sent, after the tributary fold.  Equal to ``pressure``
+    # until folding starts; the token bar draws both when they differ.
+    sent = get_context_pressure(chat_id)
     predecessors = [
         {"id": p.get("id"), "title": p.get("title"),
          "messageCount": len(p.get("messages") or []) if p.get("messages") is not None else None}
@@ -131,6 +134,7 @@ def get_handoff_state(project_id: str, chat_id: str):
         "openBeads": _open_beads(storage, chat_id),
         "additionalFiles": raw.get("additionalFiles") or [],
         "contextPressure": round(pressure, 3) if pressure is not None else None,
+        "sentPressure": round(sent, 3) if sent is not None else None,
     }
 
 

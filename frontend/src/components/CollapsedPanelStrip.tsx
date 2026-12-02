@@ -16,7 +16,7 @@ import { useActiveSkillRows } from './ActiveContextBar';
 import { ModelConfigButton } from './ModelConfigButton';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
 import { useActiveChatOptional } from '../context/ActiveChatContext';
-import { TokenBreakdownBar, fmtK } from './TokenBreakdownBar';
+import { FoldedMapIcon, TokenBreakdownBar, fmtK } from './TokenBreakdownBar';
 import { useConversationReferences } from '../hooks/useConversationReferences';
 import { useProjectOptional } from '../context/ProjectContext';
 
@@ -75,9 +75,16 @@ export const CollapsedPanelStrip: React.FC = () => {
             {tokens && (
                 <span className="ziya-strip-tokens" data-testid="strip-tokens"
                     title={`files ${fmtK(tokens.files)} · chat ${fmtK(tokens.chat)} · ast ${fmtK(tokens.ast)} · tools ${fmtK(tokens.tools)}`}>
-                    <TokenBreakdownBar breakdown={tokens} warning={tokens.warning} danger={tokens.danger} />
+                    <TokenBreakdownBar breakdown={tokens} warning={tokens.warning} danger={tokens.danger}
+                        sentRatio={tokens.sentRatio} />
                     <span data-testid="strip-token-total">{fmtK(tokens.total)} / {fmtK(tokens.limit)}</span>
                     <span className="ziya-strip-muted">{Math.round(pct)}%</span>
+                    {typeof tokens.sentRatio === 'number' && (
+                        <span className="ziya-strip-muted" data-testid="strip-sent-note"
+                            title={`Older tool output is folded behind handles, so the last prompt sent was about ${Math.round(tokens.sentRatio * 100)}% of the context`}>
+                            <FoldedMapIcon /> {Math.round(tokens.sentRatio * 100)}%
+                        </span>
+                    )}
                     {conversationId && (
                         <button type="button" className="ziya-strip-handoff" onClick={() => dispatchHandoffOpen(conversationId)}
                             title="Hand this conversation off to a fresh continuation">⇢ hand off</button>
