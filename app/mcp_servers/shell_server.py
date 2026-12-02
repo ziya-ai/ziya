@@ -491,15 +491,28 @@ def _split_raw_words(segment: str) -> list:
     return words
 
 
-def _normalize_command_word(segment: str) -> tuple:
+def _is_path_offering(word: str) -> bool:
+    """Whether *word* is an executable file in a directory PATH lists."""
+    if not (os.path.isfile(word) and os.access(word, os.X_OK)):
+        return False
+    here = os.path.realpath(os.path.dirname(word))
+    return any(os.path.isabs(d) and os.path.realpath(d) == here
+               for d in os.environ.get('PATH', '').split(os.pathsep) if d)
+
+
+def _normalize_command_word(segment: str, untrusted=None) -> tuple:
     """Unquote a segment's command word for allowlist matching.
 
     Returns ``(segment_for_matching, display_word)``.  Patterns anchor on
     the literal first word, so ``"ls" -la`` and ``/bin/ls -la`` were refused
     although ``ls`` is allowlisted.  The word is unquoted, and an absolute
-    path is reduced to its basename ONLY when PATH lookup for that basename
-    resolves to the same file: ``/tmp/ls`` (a script the model could have
-    written) is not ``ls``.  A word containing an expansion or glob is left
+    path is reduced to its basename ONLY when it is a file PATH offers under
+    that name: the one PATH lookup picks, or the same name in another PATH
+    directory (``/opt/homebrew/bin/python3`` when a pyenv ``python3`` comes
+    first).  ``/tmp/ls`` (a script the model could have written) is not
+    ``ls``: /tmp is not on PATH, and ``untrusted(path)`` -- the caller's
+    "the write policy lets the model write this file" -- excludes a PATH
+    directory that is.  A word containing an expansion or glob is left
     as is -- its value is not known here.  A path that keeps whitespace after
     unquoting is not substituted (later checks split on spaces); only the
     display word changes, so a refusal names the whole path.
@@ -523,6 +536,8 @@ def _normalize_command_word(segment: str) -> tuple:
         base = os.path.basename(word)
         found = shutil.which(base) if base else None
         if found and os.path.realpath(found) == os.path.realpath(word):
+            word = base
+        elif base and _is_path_offering(word) and not (untrusted and untrusted(word)):
             word = base
     if word == raw or any(ch.isspace() for ch in word):
         return segment, word
@@ -563,6 +578,63 @@ def _env_prefix_denial(segment: str, env: dict) -> str:
     if old and os.path.realpath(old) == os.path.realpath(new):
         return ""
     return f"PATH= prefix would run '{new}' as '{word}', not the allowlisted command"
+
+
+# Builtins that can write a variable whose NAME is computed at run time
+# (``read "$V"``, ``printf -v "$V"``), and IFS, which changes how an unquoted
+# ``$P`` is split.  A command using any of them gets no command-word
+# variable resolution (_literal_command_vars).
+_VAR_WRITER_RE = re.compile(
+    r'(?<![\w$-])(?:read|getopts|declare|typeset|local|export|readonly|unset|eval|'
+    r'source|mapfile|readarray|trap|IFS)(?![\w-])|\bprintf\s+-v\b')
+# ``${V:=x}`` / ``${!V=x}`` assign from inside an expansion.
+_BRACE_ASSIGN_RE = re.compile(r'\$\{[^}]*=')
+# A value that is one word however it is expanded: nothing to split, glob,
+# expand or unquote.
+_LITERAL_VAR_VALUE_RE = re.compile(r'[A-Za-z0-9_@%+:,./-]+')
+_COMMAND_VAR_WORD_RE = re.compile(
+    r'(")?\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})(?(1)")')
+
+
+def _has_unquoted_char(raw: str, chars: str) -> bool:
+    """Whether *raw* contains one of *chars* outside quotes and unescaped."""
+    i, n = 0, len(raw)
+    in_sq = in_dq = False
+    while i < n:
+        ch = raw[i]
+        if ch == '\\' and not in_sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq and ch in chars:
+            return True
+        i += 1
+    return False
+
+
+def _resolve_command_var(segment: str, cmd_vars: dict) -> str:
+    """Replace a command word that is exactly ``$P`` / ``${P}`` / ``"$P"``.
+
+    ``cmd_vars`` comes from ``ShellServer._literal_command_vars``: names
+    whose value at every use is a known literal word.  The result is what
+    the allowlist, the PATH= check and the aws/curl/IaC guards then judge;
+    execution still runs the original text.  Anything else (an unknown
+    name, ``$P/bin/x``, ``'$P'``) is returned unchanged and refused as an
+    unresolved ``$`` word, as before.
+    """
+    if not cmd_vars:
+        return segment
+    lead = len(segment) - len(segment.lstrip())
+    body = segment[lead:]
+    raw = _consume_raw_word(body)
+    m = _COMMAND_VAR_WORD_RE.fullmatch(raw)
+    name = (m.group(2) or m.group(3)) if m else None
+    if name not in cmd_vars:
+        return segment
+    return segment[:lead] + cmd_vars[name] + body[len(raw):]
 
 
 def _unquoted_redirect_words(segment: str) -> list:
@@ -1271,6 +1343,84 @@ class ShellServer:
             remaining = remaining[len(raw_tok):].lstrip()
         return remaining, env, ""
 
+    def _model_writable(self, path: str) -> bool:
+        """Whether the write policy lets a shell command write *path*."""
+        try:
+            return bool(self.write_checker._is_write_allowed(path))
+        except Exception:
+            return True
+
+    def _literal_command_vars(self, command: str) -> dict:
+        """Variables whose value is a known literal word wherever they are read.
+
+        ``P=/opt/x/python3; for s in a b; do $P $s.py; done`` was refused
+        with ``'$P' is not allowed``: the command word held an expansion, so
+        nothing could be matched.  The value can be known statically, but
+        only when no other reading of the command gives ``$P`` a different
+        value -- or none: an unset ``$P`` expands to nothing and the NEXT
+        word runs (``false && P=ls; $P rm -rf x`` runs ``rm``).  A name
+        qualifies when all of these hold:
+
+        * it is assigned once, as a bare ``NAME=value`` segment (no command
+          after it) joined by ``;`` or a newline, not ``&&`` / ``||``, and
+          not a member of a pipeline;
+        * that segment comes before any compound keyword, ``(``, ``)``,
+          ``{`` or ``}``, so it is not inside a branch, loop, function or
+          subshell;
+        * the value is a single literal word (_LITERAL_VAR_VALUE_RE);
+        * the name does not occur before the assignment, and every later
+          occurrence is ``$NAME`` or ``${NAME}`` (``read P``, ``for P in``,
+          ``P+=x``, ``${P:-x}`` all disqualify it);
+        * the command uses nothing that can write a variable under a
+          computed name (_VAR_WRITER_RE, _BRACE_ASSIGN_RE).
+
+        Both execution routes then agree with the value: ``sh -c`` by shell
+        semantics, and the shell=False orchestrator because it records a
+        bare assignment in ``shell_vars`` and expands ``$P`` from it.
+        """
+        if '$' not in command or _BRACE_ASSIGN_RE.search(command):
+            return {}
+        text = _strip_shell_comments(_strip_heredoc_bodies(command))
+        if _VAR_WRITER_RE.search(text):
+            return {}
+        segments = self._split_by_shell_operators(text)
+        found: dict = {}
+        for i, (op, seg) in enumerate(segments):
+            if seg.split()[0] in _SHELL_KEYWORDS or _has_unquoted_char(seg, '(){}'):
+                break
+            if op not in ('', ';'):
+                continue
+            if i + 1 < len(segments) and segments[i + 1][0] == '|':
+                continue
+            rest, env, reason = self._peel_env_prefix(seg)
+            if reason or rest.strip():
+                continue
+            for name, value in env.items():
+                if name not in found and _LITERAL_VAR_VALUE_RE.fullmatch(value):
+                    found[name] = (value, i)
+
+        def _is_read(seg: str, m: 're.Match') -> bool:
+            s, e = m.start(), m.end()
+            return seg[s - 1:s] == '$' or (s >= 2 and seg[s - 2:s] == '${' and seg[e:e + 1] == '}')
+
+        out: dict = {}
+        for name, (value, at) in found.items():
+            token = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])')
+            ok = True
+            for i, (_op, seg) in enumerate(segments):
+                hits = list(token.finditer(seg))
+                if i < at:
+                    ok = not hits
+                elif i == at:
+                    ok = len(hits) == 1
+                else:
+                    ok = all(_is_read(seg, m) for m in hits)
+                if not ok:
+                    break
+            if ok:
+                out[name] = value
+        return out
+
     def _is_compound_command(self, command: str) -> bool:
         """Check if any pipeline segment is a compound shell construct.
 
@@ -1295,7 +1445,7 @@ class ShellServer:
                 return True
         return False
 
-    def _validate_compound_body(self, command: str) -> tuple:
+    def _validate_compound_body(self, command: str, cmd_vars: dict | None = None) -> tuple:
         """Validate commands inside a compound shell construct.
 
         Splits the compound into segments, strips shell keywords, and
@@ -1359,6 +1509,8 @@ class ShellServer:
                 rest, env, reason = self._peel_env_prefix(' '.join(words[idx:]))
                 if reason:
                     return False, reason
+                # ``FOO= $P args``: judge the command $P names.
+                rest = _resolve_command_var(rest, cmd_vars)
                 reason = _env_prefix_denial(rest, env)
                 if reason:
                     return False, reason
@@ -1372,7 +1524,8 @@ class ShellServer:
 
             # Validate the command against the allowlist, with its command
             # word unquoted / PATH-resolved (see _normalize_command_word).
-            test_cmd, shown_word = _normalize_command_word(' '.join(words[idx:]))
+            test_cmd, shown_word = _normalize_command_word(
+                _resolve_command_var(' '.join(words[idx:]), cmd_vars), self._model_writable)
             segment_ok = any(
                 re.match(p, test_cmd, re.IGNORECASE | re.DOTALL)
                 for p in self.safe_command_patterns.values()
@@ -1384,13 +1537,13 @@ class ShellServer:
         # nesting-aware extractor (handles ) inside quoted bodies, nested
         # $( ), and backtick subs that the old masking+findall missed).
         for sub in _extract_command_substitutions(command):
-            sub_ok, sub_reason = self.is_command_allowed(sub.strip())
+            sub_ok, sub_reason = self.is_command_allowed(sub.strip(), cmd_vars)
             if not sub_ok:
                 return False, sub_reason
         # Substitutions the shell expands inside unquoted heredoc bodies
         # (stripped from ``command`` above, so not yet seen).
         for sub in _heredoc_body_commands(raw_command):
-            sub_ok, sub_reason = self.is_command_allowed(sub.strip())
+            sub_ok, sub_reason = self.is_command_allowed(sub.strip(), cmd_vars)
             if not sub_ok:
                 return False, f"(in heredoc substitution) {sub_reason}"
 
@@ -1983,16 +2136,22 @@ class ShellServer:
         lines.append(''.join(current))
         return lines, (in_single or in_double)
     
-    def is_command_allowed(self, command: str) -> tuple:
+    def is_command_allowed(self, command: str, _cmd_vars: dict | None = None) -> tuple:
         """
         Check if a command matches any of the allowed patterns.
         Also validates all commands in chains (&&, ||, ;, |) and substitutions.
         Returns (allowed: bool, denial_reason: str).
+
+        ``_cmd_vars`` is internal: the literal variables of the WHOLE command
+        (_literal_command_vars), handed down when a part of it is validated
+        on its own so a ``$P`` command word there can still be resolved.
         """
         if not command or not command.strip():
             return False, "Empty command"
         
         command = command.strip()
+        if _cmd_vars is None:
+            _cmd_vars = self._literal_command_vars(command)
 
         # Refuse a command whose quote state is still open at end-of-input,
         # on EVERY route.  Two problems converge here:
@@ -2062,7 +2221,7 @@ class ShellServer:
                 hd_line = hd_line.strip()
                 if not hd_line or hd_line.startswith('#'):
                     continue
-                ok, reason = self.is_command_allowed(hd_line)
+                ok, reason = self.is_command_allowed(hd_line, _cmd_vars)
                 if not ok:
                     return False, reason
             # An UNQUOTED delimiter means the shell expands ``$(...)`` and
@@ -2070,7 +2229,7 @@ class ShellServer:
             # and stripping the body had hidden them from the allowlist:
             # ``cat <<EOF\n$(cmd)\nEOF`` ran ``cmd`` unvalidated.
             for sub in _heredoc_body_commands(command):
-                ok, reason = self.is_command_allowed(sub.strip())
+                ok, reason = self.is_command_allowed(sub.strip(), _cmd_vars)
                 if not ok:
                     return False, f"(in heredoc substitution) {reason}"
             return True, ""
@@ -2118,7 +2277,7 @@ class ShellServer:
         # the body commands rather than naively splitting on `;`.
         if self._is_compound_command(command):
             if not self.yolo_mode:
-                return self._validate_compound_body(command)
+                return self._validate_compound_body(command, _cmd_vars)
             # In yolo mode, fall through to the normal always_blocked check
             # (the block below handles it)
 
@@ -2160,6 +2319,10 @@ class ShellServer:
             peeled_segment, _peeled_env, peel_reason = self._peel_env_prefix(cmd_segment)
             if peel_reason:
                 return False, peel_reason
+            # A command word that is a literal variable of this command
+            # (``P=python3; $P x``) is judged as the command it names --
+            # before the PATH= check and the guards below.
+            peeled_segment = _resolve_command_var(peeled_segment, _cmd_vars)
             path_reason = _env_prefix_denial(peeled_segment, _peeled_env)
             if path_reason:
                 return False, path_reason
@@ -2170,7 +2333,8 @@ class ShellServer:
             # Unquote / PATH-resolve the command word BEFORE the guards
             # below, so ``"/usr/bin/curl" <imds-url>`` meets the curl guard
             # exactly as ``curl <imds-url>`` does.
-            normalized_segment, shown_word = _normalize_command_word(cmd_segment)
+            normalized_segment, shown_word = _normalize_command_word(
+                cmd_segment, self._model_writable)
             if normalized_segment != cmd_segment:
                 print(f"Normalized command word; validating: '{normalized_segment}'", file=sys.stderr)
                 cmd_segment = normalized_segment
@@ -2204,7 +2368,7 @@ class ShellServer:
             if not cmd_segment.strip():
                 original = segments[i][1]
                 for sub_cmd in _extract_command_substitutions(original):
-                    sub_ok, sub_reason = self.is_command_allowed(sub_cmd)
+                    sub_ok, sub_reason = self.is_command_allowed(sub_cmd, _cmd_vars)
                     if not sub_ok:
                         return False, f"'{sub_cmd.strip().split()[0]}' (in command substitution) is not allowed"
                 continue
@@ -2219,7 +2383,7 @@ class ShellServer:
                 # were never actually validated here.
                 for sub_cmd in _extract_command_substitutions(cmd_segment):
                     print(f"Validating command substitution: '{sub_cmd}'", file=sys.stderr)
-                    sub_ok, _sub_reason = self.is_command_allowed(sub_cmd)
+                    sub_ok, _sub_reason = self.is_command_allowed(sub_cmd, _cmd_vars)
                     if not sub_ok:
                         print(f"Command substitution '{sub_cmd}' is not allowed", file=sys.stderr)
                         first_word = sub_cmd.strip().split()[0] if sub_cmd.strip() else sub_cmd
