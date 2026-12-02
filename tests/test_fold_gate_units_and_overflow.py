@@ -181,10 +181,16 @@ def test_executor_records_the_rejection_as_pressure_on_both_surfaces():
     i = src.index('"prompt is too long" in error_str')
     assert "_record_overflow_pressure(conversation_id, error_str)" in src[i:i + 3000]
     # The ErrorEvent path: the non-retryable branch that surfaces the error.
+    # The record sits in the CONTEXT_LIMIT check directly above it (it moved
+    # there when auto_handoff.on_rejection was added between the two), and
+    # runs before on_rejection can re-send.
     j = src.index("# Non-retryable (e.g. CONTEXT_LIMIT)")
-    branch = src[j:j + 600]
-    assert "ErrorType.CONTEXT_LIMIT" in branch
-    assert "_record_overflow_pressure(conversation_id, stream_event.message)" in branch
+    c = src.rindex("if stream_event.error_type == ErrorType.CONTEXT_LIMIT:", 0, j)
+    branch = src[c:j]
+    assert branch.count("if stream_event.error_type ==") == 1, \
+        "the CONTEXT_LIMIT check is the one feeding the non-retryable branch"
+    record = branch.index("_record_overflow_pressure(conversation_id, stream_event.message)")
+    assert record < branch.index("auto_handoff.on_rejection(")
     # And the helper itself does the recording.
     k = src.index("def _record_overflow_pressure(")
     assert "record_context_overflow(conversation_id, error_str, int(_ceiling))" in src[k:k + 2500]
