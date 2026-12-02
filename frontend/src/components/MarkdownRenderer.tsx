@@ -12,6 +12,7 @@ import { useActiveChat } from '../context/ActiveChatContext';
 import { useStreamedContent } from '../context/StreamedContentContext';
 import { parseToolCall, formatToolCallForDisplay } from '../utils/toolCallParser';
 import { removeThinkingTags } from '../utils/thinkingParser';
+import { stripBeadRecords } from '../utils/beadRecordStrip';
 import { THINKING_MARKER_RE } from '../utils/thinkingBlocks';
 import type { ThinkingBlockData } from '../utils/thinkingBlocks';import { useFolderContext } from '../context/FolderContext';
 import {
@@ -7301,6 +7302,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdow
     // <thinking-data> tags inside message.content and would otherwise
     // render them raw.
     processedMarkdown = removeThinkingTags(processedMarkdown);
+
+    // A bead record the model typed into its reply is not content.  Human
+    // messages are exempt: a user may paste one in a bug report.
+    if (role !== 'human') {
+        processedMarkdown = stripBeadRecords(processedMarkdown);
+    }
 
     // Escape backticks inside diff code blocks before markdown parsing
     // This prevents backticks in diff content from being interpreted as fence delimiters
