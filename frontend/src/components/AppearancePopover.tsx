@@ -90,13 +90,43 @@ export const AppearancePanel: React.FC = () => {
     );
 };
 
-export const AppearancePopover: React.FC = () => (
-    <Popover trigger="click" placement="bottomRight" content={<AppearancePanel />} destroyTooltipOnHide>
-        <Tooltip title="Appearance">
-            <Button className="ziya-header-btn" type="text" icon={<BulbOutlined />} aria-label="Appearance"
-                data-testid="appearance-button" />
-        </Tooltip>
-    </Popover>
-);
+const INSIDE = '.ziya-appearance-popover, [data-testid="appearance-button"]';
+
+export const AppearancePopover: React.FC = () => {
+    const [open, setOpen] = useState(false);
+
+    // antd closes a click popover on window mousedown.  Some presses never
+    // produce one: a disabled control gets pointerdown only, and a press
+    // inside an iframe reaches this window as a blur.  Close on those too.
+    useEffect(() => {
+        if (!open) return;
+        const onPointerDown = (e: Event) => {
+            const t = e.target;
+            if (!(t instanceof Element) || !t.closest(INSIDE)) setOpen(false);
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setOpen(false);
+        };
+        const onBlur = () => setOpen(false);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('blur', onBlur);
+        return () => {
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('blur', onBlur);
+        };
+    }, [open]);
+
+    return (
+        <Popover trigger="click" placement="bottomRight" content={<AppearancePanel />} destroyTooltipOnHide
+            open={open} onOpenChange={setOpen} rootClassName="ziya-appearance-popover">
+            <Tooltip title="Appearance">
+                <Button className="ziya-header-btn" type="text" icon={<BulbOutlined />} aria-label="Appearance"
+                    data-testid="appearance-button" />
+            </Tooltip>
+        </Popover>
+    );
+};
 
 export default AppearancePopover;
