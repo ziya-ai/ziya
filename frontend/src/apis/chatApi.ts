@@ -205,11 +205,8 @@ interface ErrorResponse {
     originalRequestData?: any;
 }
 
-const isValidMessage = (message: any) => {
-    if (!message || typeof message !== 'object') return false;
-    if (!message.content || typeof message.content !== 'string') return false;
-    return message.content.trim().length > 0;
-};
+// A turn with only attachments has empty text and is still a message.
+const isValidMessage = (message: any) => isSendableMessage(message);
 
 /**
  * Extract error information from SSE message content
