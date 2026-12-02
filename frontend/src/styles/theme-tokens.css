@@ -1,3 +1,29 @@
+/* Evidence markers returned by /api/ledger/render. */
+.ziya-claim {
+  position: relative;
+  border-bottom: 1px dotted var(--z-border-strong);
+}
+.ziya-claim-ref a {
+  color: var(--z-accent-ink);
+  text-decoration: none;
+  margin-left: 0.15em;
+}
+.ziya-claim[data-tip]:hover::after,
+.ziya-claim[data-tip]:focus-within::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  z-index: 20;
+  width: max-content;
+  max-width: min(32rem, 80vw);
+  padding: 0.5em 0.75em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--z-text);
+  background: var(--z-surface);
+  border: 1px solid var(--z-border-strong);
+}
 /* Theme tokens — design/visual-refresh.md.
    Loaded AFTER index.css.  Selectors here are written to win on specificity
    (body.dark … vs index.css's .dark …) so the legacy hardcoded colours do

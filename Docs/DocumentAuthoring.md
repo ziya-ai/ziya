@@ -329,12 +329,17 @@ The median affected host loses {{claim:s1.per_unit.distribution.median|fmt=,.0f|
   citation that names a recorded claim is substituted while one that does
   not is left as written. The model's summary of the shown file carries the
   citation count and the missing and flagged ids, not the values.
-- A reply in the chat that cites a claim is shown the same way: the value
-  with its superscript and tooltip, and an Evidence table under the reply.
-  This is done when the reply is displayed (`POST /api/ledger/render`), so
-  the saved message keeps the citation and always shows the claim's current
-  value. A citation that names no recorded claim, or sits in a code span, is
-  left as written; your own messages are never rewritten.
+- `POST /api/ledger/render` accepts `{"text": "..."}` and returns display
+  text with resolved citations plus an evidence summary. Citation-bearing
+  requests require `X-Project-Root` naming an existing absolute directory;
+  there is no fallback to the server's startup project. Unknown citations
+  and citations in code remain literal; flagged claims display warnings.
+  Rendering writes no citations or verdicts and does not modify messages.
+  Completed non-human chat replies use this API automatically; streaming
+  replies and nested document renders do not. Results are cached by project
+  and text for one minute and refreshed on mount or window focus once expired.
+  Failed requests leave the original text visible. Saved messages retain
+  their citation syntax; displayed values do not automatically verify evidence.
 - An HTML report with an `evidence:` block gets the values, superscripts,
   hover tooltips (CSS only) and an Evidence table at the end.
 

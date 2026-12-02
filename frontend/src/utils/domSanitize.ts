@@ -56,7 +56,12 @@ if (typeof DOMPurify.addHook === 'function') {
     DOMPurify.addHook('afterSanitizeAttributes', (node: Element) => {
         if (node.tagName === 'A' && node.getAttribute('href')) {
             node.setAttribute('rel', 'noopener noreferrer');
-            node.setAttribute('target', '_blank');
+            if (node.getAttribute('href')!.startsWith('#')) {
+                // Evidence references navigate within the rendered reply.
+                node.removeAttribute('target');
+            } else {
+                node.setAttribute('target', '_blank');
+            }
         }
     });
 }

@@ -1,11 +1,14 @@
 """``/api/ledger`` — the evidence ledger over HTTP (design/evidence-ledger.md, step 2).
 
-The one caller is a process the shell MCP server spawned: ``ziya ledger …``
-or the stdlib helper in ``app/utils/ziya_ledger_client.py``.  Every request
-carries the scope token the shell server put in its environment
+The record, query and verify endpoints serve shell-spawned processes:
+``ziya ledger …`` or ``app/utils/ziya_ledger_client.py``. These requests
+carry the scope token the shell server put in their environment
 (``X-Ziya-Ledger-Scope``).  The token names the project (which ledger) and
 the provenance stamped on each record; the request body never does.  No
 token, or a bad or expired one, is 401.
+
+The read-only render endpoint instead requires an explicit project header.
+It substitutes display citations without writing citations or verdicts.
 
 Thin wrappers over ``app/utils/evidence/service.py``, the same logic the
 ``ledger_*`` builtin tools use, so a claim recorded from a shell script and
@@ -14,9 +17,10 @@ one recorded by the model are indistinguishable except for ``provenance.via``.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -28,6 +32,31 @@ router = APIRouter(prefix="/api/ledger", tags=["ledger"])
 class RecordBody(BaseModel):
     observation: Optional[Dict[str, Any]] = None
     claim: Optional[Dict[str, Any]] = None
+
+
+class RenderBody(BaseModel):
+    text: str
+
+
+@router.post("/render")
+def ledger_render(body: RenderBody, x_project_root: Optional[str] = Header(None)):
+    """Display-only rendering; FastAPI runs this handler in its worker pool."""
+    from app.utils.evidence.citations import CITATION_RE, render_citations
+
+    if not CITATION_RE.search(body.text):
+        return {"text": body.text, "evidence": None}
+    # Never silently consult the server's startup project. Browser requests
+    # name their project; shell writes retain their separate signed scope.
+    if (not x_project_root or not os.path.isabs(x_project_root)
+            or not os.path.isdir(x_project_root)):
+        raise HTTPException(
+            status_code=400,
+            detail="Citation rendering requires X-Project-Root naming an existing absolute directory.",
+        )
+    text, evidence = render_citations(
+        body.text, project_root=os.path.realpath(x_project_root),
+    )
+    return {"text": text, "evidence": evidence}
 
 
 class QueryBody(BaseModel):

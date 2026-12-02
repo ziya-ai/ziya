@@ -16,6 +16,12 @@
  */
 import { sanitizeModelHtml } from '../domSanitize';
 
+// Request-helper tests use the window's project mirror. Avoid importing the
+// application's database dependencies; provider behavior is tested separately.
+jest.mock('../../context/ProjectContext', () => ({
+    useProjectOptional: () => undefined,
+}));
+
 const MARK = '<span class="ziya-claim ziya-claim-flag" data-tip="main.mcp&#95;always&#95;tok@v1 &#183; drifted&#10;'
     + 'Population: tools (n&#61;143)">⚠ 18,250 tokens<sup class="ziya-claim-ref"><a href="#ev8e1d8a-2">2</a></sup></span>';
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, memo, useMemo, useCallback, useRef, useId, useLayoutEffect } from 'react';
+import { useClaimCitations } from '../utils/claimCitations';
 import { DOCUMENT_CAPTION_PREFIX, parseDocumentCaption } from '../utils/renderToolPart';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { d3TypeForFenceLang } from '../utils/d3FenceLang';
@@ -7048,7 +7049,8 @@ function firstProseToolCall(
     return null;
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdown, enableCodeApply, isStreaming: externalStreaming = false, forceRender = false, isSubRender = false, breaks = false, onOpenShellConfig, role, superseded = false }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdown: rawMarkdown, enableCodeApply, isStreaming: externalStreaming = false, forceRender = false, isSubRender = false, breaks = false, onOpenShellConfig, role, superseded = false }) => {
+    const markdown = useClaimCitations(rawMarkdown, !externalStreaming && !isSubRender && role !== 'human');
     const { isDarkMode } = useTheme();
     const containerRef = useRef<HTMLDivElement>(null);
 
