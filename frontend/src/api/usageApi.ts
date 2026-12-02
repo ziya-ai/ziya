@@ -91,10 +91,16 @@ export function fetchUsageRollup(by: RollupKey, filters: RollupFilters = {}): Pr
   return getJson<RollupResponse>(`/api/usage/rollup${qs({ by, ...filters })}`);
 }
 
-/** Totals for one conversation, priced.  Rollup by status so the
- *  estimate/actual split is the grouping itself. */
+/** One conversation's rows, priced and grouped by the model that answered
+ *  each call.  The estimate/actual split is on `totals`. */
 export function fetchConversationCost(conversationId: string): Promise<RollupResponse> {
-  return fetchUsageRollup('status', { conversation_id: conversationId });
+  return fetchUsageRollup('model', { conversation_id: conversationId });
+}
+
+/** Short model name for a by-model group, whose key is `provider/model_id`. */
+export function modelGroupLabel(g: Pick<RollupGroup, 'key' | 'provider'>): string {
+  const p = g.provider ?? '';
+  return p && g.key.startsWith(p + '/') ? g.key.slice(p.length + 1) : g.key;
 }
 
 // ── Pure presentation helpers (tested in __tests__/usageApi.test.ts) ─────

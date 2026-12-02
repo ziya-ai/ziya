@@ -206,3 +206,160 @@ def test_no_project_dir_still_reports_attributed_rows():
     rep = conversation_cost(CHAT, project_dir=None)
     assert [r["run_id"] for r in rep["runs"]] == ["r1"]
     assert rep["totals"]["records"] == 1
+
+
+# ── per-model breakdown ───────────────────────────────────────────────
+
+def test_models_split_the_total_by_the_model_that_answered(tmp_path):
+    """A conversation that changed models: each model's share is listed, and
+    the shares add up to the total (chat rows, an attributed run and a
+    binding-only run, none counted twice)."""
+    led = get_ledger()
+    led.append(_row(model_id="opus", dims={"input": 100}))
+    led.append(_row(model_id="sonnet", dims={"input": 10}))
+    led.append(_row(model_id="sonnet", dims={"input": 10}, source="cli"))
+    led.append(_row(model_id="opus", source="task", run_id="run-new", dims={"input": 1000}))
+    led.append(_row(model_id="haiku", provider="anthropic", source="task", run_id="run-old",
+                    conversation_id="run-old", dims={"input": 5}))
+    led.append(_row(model_id="opus", conversation_id="other", dims={"input": 9}))
+    pdir = _project_dir(tmp_path, [], [
+        {"id": "b1", "chat_id": CHAT, "card_id": "c1", "run_id": "run-old", "created_at": 1},
+    ])
+    rep = conversation_cost(CHAT, project_dir=pdir)
+
+    by_key = {g["key"]: g for g in rep["models"]}
+    assert set(by_key) == {"bedrock/opus", "bedrock/sonnet", "anthropic/haiku"}
+    assert by_key["bedrock/opus"]["records"] == 2
+    assert by_key["bedrock/opus"]["dims"] == {"input": 1100}
+    assert by_key["bedrock/sonnet"]["records"] == 2
+    assert by_key["anthropic/haiku"]["records"] == 1
+    assert by_key["anthropic/haiku"]["provider"] == "anthropic"
+    assert by_key["bedrock/opus"]["provider"] == "bedrock"
+    assert sum(g["records"] for g in rep["models"]) == rep["totals"]["records"] == 5
+    assert sum(g["dims"]["input"] for g in rep["models"]) == rep["totals"]["dims"]["input"]
+
+
+def test_models_is_empty_when_nothing_was_recorded():
+    rep = conversation_cost("no-such-conversation", project_dir=None)
+    assert rep["models"] == [] and rep["totals"]["records"] == 0
+
+
+# ── roll-up of spawned child conversations ────────────────────────────
+
+def _chats_dir(tmp_path, chats, bindings=None):
+    """A project data dir holding chat records (``chats``: list of dicts
+    with id and optional spawnedBy / branchedFrom) and per-chat bindings."""
+    import json
+    pdir = tmp_path / "pdir"
+    (pdir / "chats").mkdir(parents=True, exist_ok=True)
+    (pdir / "task_runs").mkdir(exist_ok=True)
+    now = int(time.time() * 1000)
+    for i, c in enumerate(chats):
+        rec = {"title": c["id"], "messages": [], "createdAt": now + i, "lastActiveAt": now}
+        rec.update(c)
+        (pdir / "chats" / f"{c['id']}.json").write_text(json.dumps(rec))
+    for chat_id, rows in (bindings or {}).items():
+        (pdir / "chats" / f"{chat_id}.bindings.json").write_text(json.dumps(rows))
+    return pdir
+
+
+def test_rollup_adds_spawned_descendants_but_not_forks(tmp_path):
+    led = get_ledger()
+    led.append(_row(dims={"input": 100}))                                   # parent
+    led.append(_row(conversation_id="kid-a", dims={"input": 10}))
+    led.append(_row(conversation_id="kid-a", dims={"input": 10}))
+    led.append(_row(conversation_id="kid-b", dims={"input": 20}))
+    led.append(_row(conversation_id="grandkid", dims={"input": 5}))
+    led.append(_row(conversation_id="fork", dims={"input": 999}))           # user's fork
+    led.append(_row(conversation_id="stranger", dims={"input": 999}))
+    pdir = _chats_dir(tmp_path, [
+        {"id": CHAT},
+        {"id": "kid-a", "spawnedBy": CHAT},
+        {"id": "kid-b", "spawnedBy": CHAT},
+        {"id": "grandkid", "spawnedBy": "kid-a"},
+        {"id": "fork", "branchedFrom": CHAT, "lineageKind": "fork"},
+        {"id": "stranger"},
+    ])
+    rep = conversation_cost(CHAT, project_dir=pdir)
+
+    # The parent's own figure is unchanged.
+    assert rep["totals"]["records"] == 1 and rep["totals"]["dims"] == {"input": 100}
+    # Children depth-first, each with its parent and depth.
+    assert [(c["conversation_id"], c["parent_id"], c["depth"]) for c in rep["children"]] == [
+        ("kid-a", CHAT, 1), ("grandkid", "kid-a", 2), ("kid-b", CHAT, 1)]
+    by_id = {c["conversation_id"]: c for c in rep["children"]}
+    assert by_id["kid-a"]["cost"]["dims"] == {"input": 20}                 # own only
+    assert by_id["kid-a"]["subtree"]["dims"] == {"input": 25}              # + grandkid
+    assert by_id["grandkid"]["subtree"]["dims"] == {"input": 5}
+    # Roll-up: parent + three descendants; fork and stranger excluded.
+    assert rep["rollup"]["conversations"] == 4
+    assert rep["rollup"]["totals"]["records"] == 5
+    assert rep["rollup"]["totals"]["dims"] == {"input": 100 + 20 + 20 + 5}
+    assert "_model_parts" not in rep and all("_model_parts" not in c for c in rep["children"])
+
+
+def test_rollup_counts_a_childs_runs_and_each_run_once(tmp_path):
+    led = get_ledger()
+    led.append(_row(dims={"input": 1}))
+    led.append(_row(conversation_id="kid", dims={"input": 2}))
+    # A run launched from the child (attributed rows).
+    led.append(_row(conversation_id="kid", source="task", run_id="kid-run", dims={"input": 30}))
+    # A pre-fix run bound to BOTH chats: counted at the parent only.
+    led.append(_row(conversation_id="shared", source="task", run_id="shared", dims={"input": 400}))
+    pdir = _chats_dir(tmp_path, [{"id": CHAT}, {"id": "kid", "spawnedBy": CHAT}], bindings={
+        CHAT: [{"id": "b1", "chat_id": CHAT, "card_id": "c", "run_id": "shared", "created_at": 1}],
+        "kid": [{"id": "b2", "chat_id": "kid", "card_id": "c", "run_id": "shared", "created_at": 2}],
+    })
+    rep = conversation_cost(CHAT, project_dir=pdir)
+    kid = rep["children"][0]
+    assert kid["runs"] == 1 and kid["cost"]["dims"] == {"input": 32}
+    assert [r["run_id"] for r in rep["runs"]] == ["shared"]
+    assert rep["rollup"]["totals"]["records"] == 4
+    assert rep["rollup"]["totals"]["dims"] == {"input": 1 + 2 + 30 + 400}
+
+
+def test_rollup_models_add_up_to_rollup_totals(tmp_path):
+    led = get_ledger()
+    led.append(_row(model_id="opus", dims={"input": 100}))
+    led.append(_row(model_id="haiku", conversation_id="kid", dims={"input": 7}))
+    led.append(_row(model_id="opus", conversation_id="kid", dims={"input": 3}))
+    pdir = _chats_dir(tmp_path, [{"id": CHAT}, {"id": "kid", "spawnedBy": CHAT}])
+    rep = conversation_cost(CHAT, project_dir=pdir)
+    by_key = {g["key"]: g for g in rep["rollup"]["models"]}
+    assert by_key["bedrock/opus"]["records"] == 2 and by_key["bedrock/opus"]["dims"] == {"input": 103}
+    assert by_key["bedrock/haiku"]["provider"] == "bedrock"
+    assert sum(g["records"] for g in rep["rollup"]["models"]) == rep["rollup"]["totals"]["records"] == 3
+    # The parent's own per-model list still excludes the child.
+    assert {g["key"] for g in rep["models"]} == {"bedrock/opus"}
+
+
+def test_rollup_survives_a_spawnedby_cycle(tmp_path):
+    led = get_ledger()
+    led.append(_row(dims={"input": 1}))
+    led.append(_row(conversation_id="kid", dims={"input": 2}))
+    pdir = _chats_dir(tmp_path, [{"id": CHAT, "spawnedBy": "kid"},
+                                 {"id": "kid", "spawnedBy": CHAT}])
+    rep = conversation_cost(CHAT, project_dir=pdir)
+    assert [c["conversation_id"] for c in rep["children"]] == ["kid"]
+    assert rep["rollup"]["totals"]["records"] == 2
+
+
+def test_rollup_without_project_dir_equals_totals():
+    get_ledger().append(_row(dims={"input": 4}))
+    rep = conversation_cost(CHAT, project_dir=None)
+    assert rep["children"] == [] and rep["rollup"]["conversations"] == 1
+    assert rep["rollup"]["totals"]["records"] == rep["totals"]["records"] == 1
+
+
+def test_route_returns_the_rollup(tmp_path):
+    """The seam the Info modal reads: /api/usage/conversation resolves the
+    project dir and returns children + rollup."""
+    from app.routes.usage_routes import usage_conversation
+    get_ledger().append(_row(dims={"input": 1}))
+    get_ledger().append(_row(conversation_id="kid", dims={"input": 2}))
+    pdir = _chats_dir(tmp_path, [{"id": CHAT}, {"id": "kid", "spawnedBy": CHAT}])
+    with patch("app.utils.paths.get_project_dir", return_value=pdir):
+        rep = usage_conversation(CHAT, project_id="p1")
+    assert [c["conversation_id"] for c in rep["children"]] == ["kid"]
+    assert rep["rollup"]["totals"]["dims"] == {"input": 3}
+    assert rep["totals"]["dims"] == {"input": 1}

@@ -272,11 +272,25 @@ def _own_cost(conversation_id: str, project_dir: Optional[Path], ledger: Any,
     runs.sort(key=lambda r: (r.get("started_at") or 0, r["run_id"]))
 
     totals = sum_groups([chat] + [r["cost"] for r in runs if r.get("cost")], key="__total__")
+
+    # The same rows as ``totals``, grouped by the model that answered each
+    # call: a conversation that changed models prices each turn at its own
+    # rate, and one total beside the current model's name hides that.  Built
+    # from the same two joins (chat sources, then each run by run_id) so a
+    # row is counted once and the groups add up to ``totals``.
+    model_rollups = [
+        ledger.rollup(by="model", conversation_id=conversation_id, source=g["key"])
+        for g in by_source.get("groups", []) if g["key"] != "task"
+    ] + [ledger.rollup(by="model", run_id=rid) for rid in run_ids]
+    model_parts = [g for rollup in model_rollups for g in rollup.get("groups", [])]
+
     return {
         "conversation_id": conversation_id,
         "chat": chat,
         "runs": runs,
+        "models": _merge_models(model_parts),
         "totals": totals,
         "catalog_version": by_source.get("catalog_version"),
         "plan": by_source.get("plan"),
+        "_model_parts": model_parts,
     }

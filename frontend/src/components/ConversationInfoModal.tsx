@@ -17,7 +17,7 @@ import { db } from '../utils/db';
 import { hydrateConversationMessages } from '../utils/conversationHydration';
 import { computeConversationStats, formatBytes } from '../utils/conversationInfo';
 import {
-    fetchConversationUsage, formatDurationLong, formatTokens, ConversationUsage,
+    fetchConversationUsage, formatDurationLong, formatTokens, modelGroupLabel, ConversationUsage,
 } from '../api/usageApi';
 import { CostCell } from './UsageCostModal';
 import { RunResourcesPanel } from './TaskCard/RunResourcesPanel';
@@ -188,6 +188,12 @@ const ConversationInfoModal: React.FC<Props> = ({
     const meta: any = conversation ?? full;
     const isShell = !!(conversation as any)?._isShell;
     const fullMessageCount = (conversation as any)?._fullMessageCount;
+    // Spawned child conversations (chat_spawn) are metered under their own
+    // ids; the server's rollup adds them.  An older server sends neither
+    // field, and the figures fall back to this conversation alone.
+    const costKids = cost?.children ?? [];
+    const costAll = cost ? (cost.rollup?.totals ?? cost.totals) : null;
+    const costModels = costKids.length > 0 ? (cost?.rollup?.models ?? cost?.models) : cost?.models;
 
     return (
         <Modal
@@ -249,21 +255,38 @@ const ConversationInfoModal: React.FC<Props> = ({
                             <Text type="secondary">unavailable ({costError})</Text>
                         ) : !cost ? (
                             <Text type="secondary">…</Text>
-                        ) : cost.totals.records === 0 ? (
+                        ) : costAll!.records === 0 ? (
                             <Text type="secondary">no usage recorded</Text>
                         ) : (
                             <div data-testid="conversation-cost">
                                 <span>
-                                    <CostCell g={cost.totals} />
+                                    <CostCell g={costAll!} />
                                     <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
-                                        {cost.totals.records} calls · {formatTokens(cost.totals.dims.input)} in
-                                        {' · '}{formatTokens(cost.totals.dims.cache_read)} cached
-                                        {' · '}{formatTokens(cost.totals.dims.output)} out
-                                        {cost.chat.records === 0 && cost.runs.length > 0 &&
+                                        {costAll!.records} calls · {formatTokens(costAll!.dims.input)} in
+                                        {' · '}{formatTokens(costAll!.dims.cache_read)} cached
+                                        {' · '}{formatTokens(costAll!.dims.output)} out
+                                        {cost.chat.records === 0 && cost.runs.length > 0 && costKids.length === 0 &&
                                             ` · all from ${cost.runs.length} task run${cost.runs.length === 1 ? '' : 's'}`}
+                                        {costKids.length > 0 &&
+                                            ` · incl. ${costKids.length} child conversation${costKids.length === 1 ? '' : 's'}`}
                                     </Text>
                                 </span>
-                                {cost.runs.length > 0 && (
+                                {/* Each call is priced at the rate of the model
+                                    that answered it; without this list a
+                                    conversation that changed models reads as
+                                    priced at the current one. */}
+                                {costModels && costModels.length > 0 && (
+                                    <div data-testid="cost-by-model" style={{ marginTop: 4, fontSize: 12 }}>
+                                        {costModels.map(g => (
+                                            <div key={g.key}>
+                                                <Text type="secondary">{modelGroupLabel(g)}</Text>
+                                                {' '}<CostCell g={g} />
+                                                <Text type="secondary"> · {g.records} call{g.records === 1 ? '' : 's'}</Text>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                                {(cost.runs.length > 0 || costKids.length > 0) && (
                                     <table style={{ width: '100%', marginTop: 8, fontSize: 12, borderCollapse: 'collapse' }}>
                                         <tbody>
                                             <tr>
@@ -308,6 +331,19 @@ const ConversationInfoModal: React.FC<Props> = ({
                                                     </React.Fragment>
                                                 );
                                             })}
+                                            {/* Each child's own cost, so the rows add up
+                                                to the headline; nesting shows depth. */}
+                                            {costKids.map(c => (
+                                                <tr key={c.conversation_id} data-testid="cost-child"
+                                                    style={{ borderTop: '1px solid rgba(128,128,128,0.2)' }}>
+                                                    <td style={{ paddingLeft: (c.depth - 1) * 12 }}>
+                                                        🧵 <span title={c.conversation_id}>{c.title || c.conversation_id.slice(0, 8)}</span>
+                                                        {c.runs > 0 && <Text type="secondary"> · {c.runs} run{c.runs === 1 ? '' : 's'}</Text>}
+                                                    </td>
+                                                    <td style={{ textAlign: 'right' }}>{c.cost.records} calls</td>
+                                                    <td style={{ textAlign: 'right' }}><CostCell g={c.cost} /></td>
+                                                </tr>
+                                            ))}
                                         </tbody>
                                     </table>
                                 )}
