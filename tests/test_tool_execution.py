@@ -105,7 +105,8 @@ class TestProcessResult:
 
     def test_content_image_block_preserved(self):
         result = {"content": [
-            {"type": "image", "source": {"type": "base64", "data": "AAAA"}},
+            {"type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": "AAAA"}},
             {"type": "text", "text": "Rendered diagram."},
         ]}
         out = _process_result(result, "render_diagram", "render_diagram")

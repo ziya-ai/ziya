@@ -998,6 +998,12 @@ def _process_result(result: Any, tool_name: str, actual_tool_name: str) -> Any:
             from app.utils.image_result_compaction import unsupported_image_to_text_blocks
             return unsupported_image_to_text_blocks(content)
         elif isinstance(content, list) and len(content) > 0:
+            # Text-only responses may split summary, data and paging details
+            # across blocks. Preserve them all, not just the first block.
+            if all(isinstance(b, dict) and b.get('type', 'text') == 'text'
+                   and isinstance(b.get('text'), str) for b in content):
+                return "\n".join(b['text'] for b in content)
+            # Keep the existing fallback for non-text response shapes.
             return content[0].get('text', str(result))
         elif isinstance(content, str):
             # Structured dict with string content (e.g. file_read returns
