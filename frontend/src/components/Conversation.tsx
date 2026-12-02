@@ -507,9 +507,9 @@ const MessageActions = memo<MessageActionsProps>(({
             )}
             {/* Retry button */}
             {showRetry && (
-                <Tooltip title="The AI response may have failed. Click to retry.">
+                <Tooltip title="This question got no response. Send it again.">
                     <Button icon={<RedoOutlined />} type="primary" size="small" onClick={handleRetry}>
-                        Retry AI Response
+                        Try again
                     </Button>
                 </Tooltip>
             )}
