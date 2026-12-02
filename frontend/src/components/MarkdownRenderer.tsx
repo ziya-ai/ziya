@@ -2789,6 +2789,11 @@ const DiffView: React.FC<DiffViewProps> = ({ diff, viewType, initialDisplayMode,
             >
                 <div className="diff-header" style={{ padding: '8px 16px 12px' }}>
                     <div className="diff-header-content" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        {/* The block's title bar names one file; in a block
+                            holding several, each file names itself. */}
+                        {parsedFilesRef.current.length > 1 && (
+                            <b className="diff-file-title" title={parsedDiffFileTitle(file)}>{parsedDiffFileTitle(file)}</b>
+                        )}
                         <span className="hunk-status-bar">
                             {!readOnly && file.hunks.map((hunk, hunkIndex) => {
                                 // Get the hunk status if available
@@ -3944,6 +3949,45 @@ export function parseDiffHeaderPath(line: string): string | null | undefined {
 }
 
 /**
+ * Index of the line each file starts on, in a diff block that may hold
+ * several files.  A file starts at a ``diff --git`` line; a first file with
+ * no git line (hunks before any git line) starts at 0.  Always at least one
+ * entry.  A quoted header inside a hunk body starts with ' ', '+' or '-',
+ * so it is not counted.
+ */
+export function diffFileStarts(lines: string[]): number[] {
+    const starts: number[] = [];
+    let sawHunk = false;
+    lines.forEach((line, i) => {
+        if (line.startsWith('@@')) { sawHunk = true; return; }
+        if (!line.startsWith('diff --git')) return;
+        if (starts.length === 0 && sawHunk) starts.push(0);
+        starts.push(i);
+    });
+    return starts.length > 0 ? starts : [0];
+}
+
+/**
+ * Title of one file of a parsed diff (react-diff-view's file object), in
+ * the wording extractDiffFileTitle uses.  Paths are taken as parsed: the
+ * a/ and b/ prefixes are already removed.
+ */
+export function parsedDiffFileTitle(
+    file: { type?: string; oldPath?: string | null; newPath?: string | null } | null | undefined,
+): string {
+    const clean = (p?: string | null): string | null => {
+        const s = (p || '').trim();
+        return s === '' || DEV_NULL_RE.test(s) ? null : s;
+    };
+    const oldPath = clean(file?.oldPath);
+    const newPath = clean(file?.newPath);
+    if (newPath && (file?.type === 'add' || !oldPath)) return `Create New File: ${newPath}`;
+    if (oldPath && (file?.type === 'delete' || !newPath)) return `Delete: ${oldPath}`;
+    if (oldPath && newPath && oldPath !== newPath) return `Rename: ${oldPath} → ${newPath}`;
+    return newPath || oldPath ? `Modify: ${newPath || oldPath}` : 'Unknown file';
+}
+
+/**
  * The title shown in a diff block's header bar.
  *
  * Prefers the ``diff --git`` line when present, then falls back to the
@@ -3968,7 +4012,11 @@ export function extractDiffFileTitle(diffContent: string): string {
         .replace(/([^\n])(---\s+[ab]\/)/g, '$1\n$2')  // Insert newline before ---
         .replace(/([^\n])(\+\+\+\s+[ab]\/)/g, '$1\n$2'); // Insert newline before +++
 
-    const lines = normalizedContent.split('\n');
+    // The first file only: a later file's "new file mode" or git line must
+    // not title this one.
+    const allLines = normalizedContent.split('\n');
+    const fileStarts = diffFileStarts(allLines);
+    const lines = allLines.slice(fileStarts[0], fileStarts[1] ?? allLines.length);
 
     // A null OLD side means the file is being created; a null NEW side means it
     // is being deleted.  Tested via parseDiffHeaderPath so ``dev/null`` without
@@ -4153,6 +4201,10 @@ const DiffViewWrapper = memo(({ token, enableCodeApply, superseded = false, inde
 
     // Get file title immediately, even during streaming
     const fileTitle = useMemo(() => {
+        // Several files in one block: each names itself in its own header.
+        const fileCount = diffFileStarts((currentContent || '').split('\n')).length;
+        if (fileCount > 1) return `${fileCount} files`;
+
         const extractedTitle = extractFileTitle(currentContent);
 
         // Store the first non-empty title we extract
