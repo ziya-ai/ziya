@@ -7,6 +7,11 @@
  */
 import { attachFileDrag, fileBasename, textToDataUrl } from '../fileDrag';
 import { resetNativeDragArm } from '../nativeDragArm';
+import { TextEncoder as NodeTextEncoder } from 'util';
+
+// jsdom 16 (jest-environment-jsdom 27) has no TextEncoder; browsers and Node
+// do.  Same polyfill as showDocumentDownload.test.tsx.
+if (!(globalThis as any).TextEncoder) (globalThis as any).TextEncoder = NodeTextEncoder;
 
 function fakeDataTransfer() {
     const data: Record<string, string> = {};
