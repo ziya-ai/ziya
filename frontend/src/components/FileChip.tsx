@@ -162,6 +162,11 @@ const FilePreviewModal: React.FC<{
                 </pre>
                 )
             )}
+            {doc && !doc.text && doc.path && (
+                <div style={{ fontSize: 13, opacity: 0.8 }}>
+                    Not kept in the conversation. The model reads it from <code>{doc.path}</code>.
+                </div>
+            )}
             {doc?.pageImages && doc.pageImages.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
                     {doc.pageImages.map((img, i) => (
