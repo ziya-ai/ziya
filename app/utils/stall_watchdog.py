@@ -3,7 +3,9 @@
 Diagnostic for "the server serves nothing" episodes.  A daemon thread pings
 the asyncio loop once a second with ``call_soon_threadsafe`` and reads the
 loop's default ``ThreadPoolExecutor`` (the pool every ``asyncio.to_thread``
-shares).  When the loop fails to answer within ``threshold`` seconds, or the
+shares).  On uvloop, which the server runs on, the executor cannot be read,
+so the thread submits a trivial job to it instead and times how long it
+waits to start.  When the loop fails to answer within ``threshold`` seconds, or the
 executor has queued work with every worker busy for that long, it logs one
 report per episode: the trigger, the executor census, and every thread's
 Python stack via ``sys._current_frames()``.
@@ -90,6 +92,10 @@ class StallWatchdog:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.reports = 0
+        # Executor probe (see _probe_executor): the outstanding job's
+        # "started" flag and the time the loop handed it to the executor.
+        self._probe_done: Optional[threading.Event] = None
+        self._probe_submitted: Optional[float] = None
 
     def start(self) -> "StallWatchdog":
         self._thread = threading.Thread(target=self._run, name="ziya-stall-watchdog", daemon=True)
@@ -112,6 +118,39 @@ class StallWatchdog:
             return None
         return (time.monotonic() - t0) if done.wait(self.threshold) else None
 
+    def _probe_executor(self) -> float:
+        """Seconds the default executor has held a trivial job without
+        starting it; 0.0 while it is keeping up.
+
+        Used when the census cannot be read.  uvloop keeps its default
+        executor in a C attribute, so on the loop the server runs on the
+        census is always empty and a full executor went unreported.  One
+        probe is outstanding at a time.  Its clock starts when the loop
+        submits it, so time spent waiting on a parked loop is not counted.
+        """
+        done = self._probe_done
+        if done is not None and done.is_set():
+            self._probe_done = done = None
+            self._probe_submitted = None
+        if done is None:
+            done = threading.Event()
+
+            def _submit() -> None:
+                try:
+                    self.loop.run_in_executor(None, done.set)
+                    self._probe_submitted = time.monotonic()
+                except Exception:  # noqa: BLE001 -- loop or executor shutting down
+                    done.set()
+
+            try:
+                self.loop.call_soon_threadsafe(_submit)
+            except RuntimeError:  # loop closed
+                return 0.0
+            self._probe_done = done
+            return 0.0
+        submitted = self._probe_submitted
+        return 0.0 if submitted is None else time.monotonic() - submitted
+
     def _run(self) -> None:
         in_episode = False
         saturated_since: Optional[float] = None
@@ -129,8 +168,11 @@ class StallWatchdog:
                 saturated_since = None
             stalled_exec = saturated_since is not None and now - saturated_since >= self.threshold
             stalled_loop = latency is None
+            # No readable census (uvloop): ask the executor to run a job.
+            probe_wait = self._probe_executor() if mx is None else 0.0
+            stalled_probe = probe_wait >= self.threshold
 
-            if not (stalled_loop or stalled_exec):
+            if not (stalled_loop or stalled_exec or stalled_probe):
                 in_episode = False
                 continue
             if in_episode:
@@ -143,6 +185,9 @@ class StallWatchdog:
             if stalled_exec:
                 why.append(f"default executor saturated for {now - saturated_since:.0f}s "
                            f"({live}/{mx} workers busy, {depth} queued)")
+            if stalled_probe:
+                why.append(f"default executor did not start a job for {probe_wait:.0f}s "
+                           f"(every to_thread worker is busy; the stacks below show with what)")
             self.emit(
                 "⏱️  STALL: " + "; ".join(why)
                 + f"\nexecutor: {census}\n" + format_all_stacks(self.main_ident)
