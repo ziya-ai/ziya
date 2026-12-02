@@ -137,19 +137,21 @@ def is_document_file(file_path: str) -> bool:
     Returns:
         True if the file is a supported document type
     """
+    # Extension first.  This runs for every file read, and the library probe
+    # below imports pandas and pdfplumber, which takes seconds on a cold
+    # start; a non-document path must not pay for it.
+    ext = os.path.splitext(file_path)[1].lower()
+    supported_extensions = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}
+    if ext not in supported_extensions:
+        return False
+
     _check_libraries()
-    
+
     # If no libraries are available, don't treat any files as documents
     if not any(_AVAILABLE_LIBRARIES.values()):
         return False
-    
-    if not os.path.exists(file_path):
-        return False
-    
-    ext = os.path.splitext(file_path)[1].lower()
-    supported_extensions = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}
-    
-    return ext in supported_extensions
+
+    return os.path.exists(file_path)
 
 
 def _pcap_upload_handler(tmp_path: str, filename: str) -> dict:

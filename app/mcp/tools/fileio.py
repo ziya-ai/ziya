@@ -375,10 +375,13 @@ class FileReadTool(BaseMCPTool):
 
         # Route document files (PDF, DOCX, XLSX, PPTX) through the
         # document extractor instead of reading raw bytes as text.
+        # Both calls run in a worker: the first probe imports pandas and
+        # pdfplumber, and extraction of a large document takes seconds.
         try:
+            import asyncio
             from app.utils.document_extractor import is_document_file, extract_document_text
-            if is_document_file(str(resolved)):
-                extracted = extract_document_text(str(resolved))
+            if await asyncio.to_thread(is_document_file, str(resolved)):
+                extracted = await asyncio.to_thread(extract_document_text, str(resolved))
                 if extracted is not None:
                     lines = extracted.splitlines(keepends=True)
                     total_lines = len(lines)
