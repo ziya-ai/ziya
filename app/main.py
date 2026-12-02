@@ -6,6 +6,12 @@ from app.cli_commands import TOP_LEVEL_COMMANDS, unknown_command_message
 if any(cmd in sys.argv for cmd in TOP_LEVEL_COMMANDS):
     os.environ["ZIYA_MODE"] = "chat"
     os.environ.setdefault("ZIYA_LOG_LEVEL", "WARNING")
+elif "--cli" not in sys.argv and os.environ.get("ZIYA_MODE") == "chat":
+    # Server start.  A chat mode here was inherited from a parent CLI
+    # process (a `ziya shadow` terminal, a shell-out from `ziya chat`), not
+    # chosen for this one: it would send the CLI prompt block to browser
+    # sessions and quiet the server log.
+    os.environ["ZIYA_MODE"] = "server"
 
 # Suppress transformers warning about PyTorch/TensorFlow not being installed
 # We only use transformers for tokenization, not ML models
