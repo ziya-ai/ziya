@@ -36,6 +36,12 @@ GATED = "gated"
 AUTONOMOUS = "autonomous"
 MODES = (DISABLED, GATED, AUTONOMOUS)
 
+# Stamped into ``settings.toolModes`` when a project is CREATED
+# (app/storage/projects.py).  Apply-once, like a project template: the
+# project owns the value afterwards, and projects created before this
+# default existed keep inheriting.
+NEW_PROJECT_TOOL_MODES: Dict[str, str] = {"git": GATED}
+
 # project mode -> consent_gate mode
 CONSENT_MODE = {GATED: "ask", AUTONOMOUS: "always"}
 

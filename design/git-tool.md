@@ -304,7 +304,9 @@ answerable from any window on the conversation.
 5. Per-project mode, three values (user framing 2026-09-25): **off** (tool
    not advertised) / **human-gated** (`ask`: every mutating op shows its
    preflight and waits) / **autonomous** (`always`: unattended, structural
-   refusals unchanged). Manage Projects control. **All three unsigned
+   refusals unchanged). Manage Projects control. A project created since
+   2026-11-22 is stamped human-gated at creation (`NEW_PROJECT_TOOL_MODES`);
+   older projects keep inheriting. **All three unsigned
    (decided 2026-09-25).** Correction to the earlier reasoning: the agent
    CAN change these settings, and can answer its own consent, through the
    loopback HTTP API from the shell (curl / urllib; origin_guard admits

@@ -184,6 +184,44 @@ def test_tool_modes_round_trip_through_project_storage(tmp_path, monkeypatch):
     assert ptm.mode_for("git", root) == "autonomous"
 
 
+def _new_project(tmp_path, monkeypatch, name="work"):
+    from app.models.project import ProjectCreate
+    from app.storage.projects import ProjectStorage
+    monkeypatch.setattr("app.utils.paths.get_ziya_home", lambda: tmp_path)
+    storage = ProjectStorage(tmp_path)
+    (tmp_path / name).mkdir()
+    root = str(tmp_path / name)
+    return storage, storage.create(ProjectCreate(name=name, path=root)), root
+
+
+def test_new_project_starts_with_git_human_gated(tmp_path, monkeypatch):
+    storage, p, root = _new_project(tmp_path, monkeypatch)
+    assert p.settings.toolModes == {"git": "gated"}
+    # As persisted and as the gate / tool loader read it.
+    assert storage.get(p.id).settings.toolModes == {"git": "gated"}
+    ptm.invalidate()
+    assert ptm.mode_for("git", root) == "gated"
+
+
+def test_new_project_default_survives_a_template_failure(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("templates unreadable")
+    monkeypatch.setattr("app.utils.project_templates.detect_template", boom)
+    _storage, p, _root = _new_project(tmp_path, monkeypatch)
+    assert p.settings.toolModes == {"git": "gated"}
+
+
+def test_existing_project_without_a_mode_keeps_inheriting(tmp_path, monkeypatch):
+    from app.models.project import ProjectSettings, ProjectUpdate
+    storage, p, root = _new_project(tmp_path, monkeypatch)
+    # A project the user set back to Inherit (or one created before the
+    # default) has no git key; reading it must not put one back.
+    storage.update(p.id, ProjectUpdate(settings=ProjectSettings(toolModes={})))
+    assert storage.get(p.id).settings.toolModes == {}
+    ptm.invalidate()
+    assert ptm.mode_for("git", root) is None
+
+
 # ── seam: the real tool loader (_load_and_prepare_tools) ──────────────────
 
 class TestLoaderSeam:

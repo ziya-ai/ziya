@@ -175,7 +175,11 @@ class ProjectStorage(BaseStorage[Project]):
         # (~/.ziya/templates.json) and sniffs a directory that may be
         # unreadable — neither is allowed to fail project creation, which
         # is why the fallback is a plain empty settings object.
-        seeded = {"defaultContextIds": [], "defaultSkillIds": []}
+        # toolModes is seeded here, not by a template: a new project starts
+        # with git human-gated whichever template (or none) applies.
+        from ..utils.project_tool_modes import NEW_PROJECT_TOOL_MODES
+        seeded = {"defaultContextIds": [], "defaultSkillIds": [],
+                  "toolModes": dict(NEW_PROJECT_TOOL_MODES)}
         try:
             from ..utils.project_templates import (
                 apply_template, detect_template, resolve_template_id,
