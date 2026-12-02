@@ -33,6 +33,9 @@ export interface ChatTurnStatus {
   /** The server saves this turn's answer itself (app/utils/server_turn.py);
    *  a browser must not reattach and save a second copy. */
   server_authored?: boolean;
+  /** Why the relay ended the turn: 'completed', 'stopped', 'superseded',
+   *  'unwatched', 'server_shutdown', 'server_restart', 'error'. */
+  end_reason?: string | null;
 }
 
 export type ReattachDecision =
@@ -58,10 +61,11 @@ export function decideReattach(
   alreadyReattachedTurnIds: ReadonlySet<string>,
 ): ReattachDecision {
   if (!status) return { reattach: false, reason: 'no turn on server' };
-  if (status.server_authored) {
-    // A reattach runs the send pipeline, which saves the assistant message
-    // at stream end.  The server has already written it; the browser gets
-    // that copy through sync.
+  if (status.server_authored && !status.active) {
+    // Finished: the server has written the answer to the record and the
+    // browser gets it through sync.  A RUNNING one is attached to like any
+    // turn; the message the pipeline saves carries the server's id
+    // (stampServerMessageId), so the record still ends with one message.
     return { reattach: false, reason: 'turn is saved by the server' };
   }
   if (streamingLocally) {
@@ -126,6 +130,72 @@ export async function fetchChatTurnStatuses(): Promise<ChatTurnStatus[]> {
   } catch {
     return [];
   }
+}
+
+/** Response header naming the message a server-started turn is saving
+ *  (app/utils/server_turn.py SERVER_MESSAGE_ID_HEADER). */
+export const SERVER_MESSAGE_ID_HEADER = 'X-Ziya-Server-Message-Id';
+
+/** Response header naming the id the saved message's thinking markers carry
+ *  (app/utils/server_turn.py THINKING_TURN_ID_HEADER). */
+export const THINKING_TURN_ID_HEADER = 'X-Ziya-Thinking-Turn-Id';
+
+/** That header's value, or null when it is absent or would not make a
+ *  marker THINKING_MARKER_RE resolves. */
+export function serverThinkingTurnId(value: string | null): string | null {
+  return value && /^[a-z0-9]+$/.test(value) ? value : null;
+}
+
+/** How often a visible tab asks for running server-started turns. */
+export const SERVER_TURN_POLL_MS = 4000;
+
+/** Window event carrying each result of that poll (`detail.statuses`), so
+ *  other code that needs the running-turn list does not poll for it too. */
+export const ACTIVE_CHAT_TURNS_EVENT = 'ziya:active-chat-turns';
+
+/** Turns running on the server now (GET /api/chat/turns/active); [] on failure. */
+export async function fetchActiveChatTurns(): Promise<ChatTurnStatus[]> {
+  try {
+    const res = await fetch('/api/chat/turns/active');
+    if (!res.ok) return [];
+    const body = (await res.json()) as { turns?: unknown } | null;
+    return Array.isArray(body?.turns) ? (body!.turns as ChatTurnStatus[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Running server-started turns this tab can attach to: those of
+ * conversations it knows, the viewed one included (a turn can start in the
+ * open conversation).  Each still has to pass decideReattach.
+ */
+export function serverTurnCandidates(
+  statuses: ReadonlyArray<ChatTurnStatus>,
+  conversations: ReadonlyArray<{ id: string; messages: Message[] }>,
+): Array<{ status: ChatTurnStatus; messages: Message[] }> {
+  const byId = new Map(conversations.map(c => [c.id, c]));
+  const out: Array<{ status: ChatTurnStatus; messages: Message[] }> = [];
+  for (const s of statuses) {
+    if (!s || !s.turn_id || !s.conversation_id) continue;
+    if (!s.server_authored || !s.active) continue;
+    const conv = byId.get(s.conversation_id);
+    if (!conv) continue;
+    out.push({ status: s, messages: conv.messages || [] });
+  }
+  return out;
+}
+
+/** The assistant message the pipeline saves, under the server's id. */
+export function stampServerMessageId(message: Message, serverMessageId: string | null): Message {
+  if (!serverMessageId || message.role !== 'assistant' || message.id) return message;
+  return { ...message, id: serverMessageId };
+}
+
+/** The server's partial save of a turn that is streaming in this tab; the
+ *  live stream shows the same text, so the transcript skips it. */
+export function isLiveServerCheckpoint(message: Message, streamingHere: boolean): boolean {
+  return streamingHere && message.role === 'assistant' && message.turnStatus === 'streaming';
 }
 
 export interface ReattachCandidate {

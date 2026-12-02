@@ -54,3 +54,22 @@ export function isDuplicateMessage(
     return m._timestamp == null && incoming.role !== 'human';
   });
 }
+
+/**
+ * Index of the server's partial save (turnStatus 'streaming') that an
+ * incoming message replaces, or -1.  A browser attached to a server-started
+ * turn saves its end-of-stream message under the server's message id; when
+ * the local record already holds the server's checkpoint under that id, the
+ * final text takes its place.  Without this the duplicate guard would drop
+ * the final message and leave the partial one.
+ */
+export function serverCheckpointIndex(
+  existing: ReadonlyArray<DedupMessage & { turnStatus?: string }>,
+  incoming: DedupMessage,
+  incomingId?: string,
+): number {
+  const arrivedWithId = incoming.id && incoming.id !== incomingId ? incoming.id : undefined;
+  if (!arrivedWithId || incoming.role !== 'assistant') return -1;
+  return existing.findIndex(m =>
+    m.id === arrivedWithId && m.role === 'assistant' && m.turnStatus === 'streaming');
+}
