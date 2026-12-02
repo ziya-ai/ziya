@@ -57,7 +57,14 @@ describe('opening Preview materializes an escalating proposal', () => {
       PROPOSAL.indexOf('const openPreview'));
     // It creates the card and fetches the by-id status (which mints the
     // runnable signAllCommand AND stages the scope the signer reads)...
-    expect(fn).toMatch(/taskCardApi\.create\(/);
+    // The create goes through ensureCard, as an unlisted DRAFT: every
+    // create in this file must be the fallback leg of ensureCard's
+    // savedCardId branch (proposalSigningNotice pins that), so a second
+    // create here would be a write path that can diverge from it.
+    expect(fn).toMatch(/ensureCard\([^)]*,\s*true\s*\)/);
+    expect(fn).not.toMatch(/taskCardApi\.create\(/);
+    const ensure = PROPOSAL.slice(PROPOSAL.indexOf('const ensureCard = useCallback'));
+    expect(ensure.slice(0, ensure.indexOf('}, ['))).toMatch(/taskCardApi\.create\(/);
     expect(fn).toMatch(/taskCardApi\.scopeStatus\(/);
     // ...but does NOT announce a save — the whole point is "still preview".
     expect(fn).not.toMatch(/message\.success/);
