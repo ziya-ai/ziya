@@ -45,7 +45,7 @@ DESCRIBE_HEAD_ROWS = 5
 DESCRIBE_SAMPLE_VALUES = 6
 ORDINAL_DISTINCT_HINT = 12
 
-TABULAR_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xls", ".json", ".jsonl", ".ndjson"}
+TABULAR_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xls", ".json", ".jsonl", ".ndjson", ".parquet"}
 
 # pandas' default NA token set includes the bare string "NA", which silently
 # nulls out legitimate categorical values (North America, sodium, "not
@@ -285,6 +285,8 @@ def _read_path(path: Path, sheet: Optional[str] = None,
             + ", ".join(sorted(TABULAR_EXTENSIONS))
         )
     try:
+        if ext == ".parquet":
+            return pd.read_parquet(path), None, None
         if ext in (".xlsx", ".xls"):
             xl = pd.ExcelFile(path)
             if sheet is None:

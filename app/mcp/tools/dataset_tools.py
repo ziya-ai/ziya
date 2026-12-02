@@ -42,7 +42,7 @@ def _err(message: str) -> Dict[str, Any]:
 class DatasetRegisterInput(BaseModel):
     path: Optional[str] = Field(
         None,
-        description="Tabular file to ingest (project-relative or absolute): .csv .tsv .xlsx .xls .json .jsonl",
+        description="Tabular file to ingest (project-relative or absolute): .csv .tsv .xlsx .xls .json .jsonl .parquet",
     )
     records: Optional[List[Dict[str, Any]]] = Field(
         None, description="Inline rows (list of objects) — e.g. a tool result you want to chart.",
@@ -55,7 +55,7 @@ class DatasetRegisterInput(BaseModel):
 class DatasetRegisterTool(BaseMCPTool):
     name: str = "dataset_register"
     description: str = (
-        "Load tabular data (CSV/TSV/xlsx/JSON file, inline records, or CSV text) into "
+        "Load tabular data (CSV/TSV/xlsx/JSON/Parquet file, inline records, or CSV text) into "
         "the session dataset store. Returns row count, per-column types "
         "(vega_type: quantitative/temporal/nominal/ordinal — trust these), null counts, "
         "ranges, a 5-row head, and vega_data: {url: 'ziya://dataset/<id>'}. Put that "
