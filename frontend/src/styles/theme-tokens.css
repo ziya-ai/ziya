@@ -24,14 +24,16 @@
   --z-remote: #a21caf;
   --z-header-bg: #fcfbf9;
   --z-code-bg: #efeeea;
-  /* Token-breakdown bar segments (TokenBreakdownBar).  Files and chat take
-     the two brand colours; tools gets its own slate so the largest slice of
-     a tool-heavy session is never drawn in the text colour; AST is grey. */
+  /* Token-breakdown bar segments (TokenBreakdownBar): a cool analogous set
+     (design/visual-refresh.md, option E).  Teal + magenta vibrated on the
+     dark surface, so chat is sky and tools lavender; AST is grey.  The
+     warning token is a true orange, kept apart from the beads amber
+     (#f59e0b) and from the red danger token. */
   --z-tok-files: #0d9488;
-  --z-tok-chat: #8b2a9a;
-  --z-tok-tools: #5b6fa8;
+  --z-tok-chat: #2f7fc1;
+  --z-tok-tools: #7b6fb3;
   --z-tok-ast: #9a9a94;
-  --z-tok-warning: #d97706;
+  --z-tok-warning: #f97316;
   --z-tok-danger: #dc2626;
   --z-prose-font: Charter, 'Iowan Old Style', Georgia, serif;
   --z-ui-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
@@ -79,17 +81,18 @@ body.dark {
   --z-remote: #e879f9;
   --z-header-bg: linear-gradient(90deg, #241a28 0%, #132a28 100%);
   --z-code-bg: #2d323a;
-  --z-tok-files: #2dd4bf;
-  --z-tok-chat: #c43bb8;
-  --z-tok-tools: #7f93cf;
+  /* Files sits one step below the neon accent so the bar recedes. */
+  --z-tok-files: #1fb3a0;
+  --z-tok-chat: #5aa9e6;
+  --z-tok-tools: #9b8fd1;
   --z-tok-ast: #7d848e;
-  --z-tok-warning: #f59e0b;
+  --z-tok-warning: #ff9a2e;
   --z-tok-danger: #f85149;
 }
 
 /* ---------- token breakdown bar (shared by sidebar footer and strip) ---------- */
 .ziya-tok-bar {
-  display: flex; height: 6px; border-radius: 3px; overflow: hidden;
+  display: flex; position: relative; height: 6px; border-radius: 3px; overflow: hidden;
   /* The track must read against both the sidebar and the strip, so 100%
      is visible even when the bar is nearly empty. */
   background: var(--z-border-strong);
@@ -107,6 +110,14 @@ body.dark {
 .ziya-tok-bar .chat { background: var(--z-tok-chat); }
 .ziya-tok-bar .tools { background: var(--z-tok-tools); }
 .ziya-tok-bar .ast { background: var(--z-tok-ast); }
+/* Folded: the filled bar past the size of the last prompt as sent.  The
+   segments measure the whole conversation; the hatched part of it was
+   replaced by fold handles and not sent. */
+.ziya-tok-bar > .folded {
+  position: absolute; top: 0;
+  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.75) 0 2px, rgba(255, 255, 255, 0.15) 2px 5px);
+}
+.ziya-tok-total .pct .sent { color: var(--z-text-muted); }
 /* Spenders spread edge to edge so a fourth or fifth slice fits before the
    row wraps; the figures take the text colour, not a zone colour. */
 .ziya-tok-legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font-size: 10.5px; color: var(--z-text-muted); }
@@ -333,6 +344,110 @@ body.dark ::-webkit-scrollbar-track { background: var(--z-sidebar); }
 .ziya-composer-dock { position: sticky; bottom: 0; z-index: 2; background: var(--z-canvas); }
 .ziya-composer-dock .input-container { position: static; }
 .chat-content-with-fixed-input .ziya-composer-dock { position: static; }
+
+/* Full-screen view (hooks/useFullscreenView.ts): the conversation alone.
+   Chrome is hidden, not unmounted, so sidebar and header state survive. */
+body.ziya-fullscreen-view { --header-height: 0px; }
+body.ziya-fullscreen-view .app-header,
+body.ziya-fullscreen-view:not(.ziya-fullscreen-drawer) .folder-tree-panel,
+body.ziya-fullscreen-view .panel-toggle,
+body.ziya-fullscreen-view .panel-resizer,
+body.ziya-fullscreen-view .cgp-toggle,
+body.ziya-fullscreen-view .ziya-collapsed-strip,
+body.ziya-fullscreen-view .ziya-version-stamp { display: none !important; }
+body.ziya-fullscreen-view .chat-container {
+  left: 0;
+  width: var(--viewport-width);
+  height: var(--viewport-height);
+  border: 0;
+  border-radius: 0;
+  /* Room for the corner brand mark and exit button above the first message;
+     border-box keeps the padding inside the viewport height. */
+  padding-top: 44px;
+  box-sizing: border-box;
+}
+/* The composer stays but follows the last message instead of pinning to
+   the window bottom; the message column stops stretching so it sits
+   directly under the last turn in a short conversation too. */
+body.ziya-fullscreen-view .ziya-composer-dock { position: static; }
+body.ziya-fullscreen-view .ziya-conversation-flow { flex: 0 0 auto !important; }
+
+.ziya-fullscreen-exit {
+  position: fixed; top: 10px; right: 20px; z-index: 1001;
+  width: 30px; height: 30px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--z-border); border-radius: 6px;
+  background: var(--z-canvas); color: var(--z-text-muted);
+  cursor: pointer; opacity: 0.35; transition: opacity .15s ease;
+}
+.ziya-fullscreen-exit:hover, .ziya-fullscreen-exit:focus-visible {
+  opacity: 1; color: var(--z-accent-ink);
+}
+
+/* Full-screen brand mark: the header's ℤiya, faint and click-through.  The
+   mark carries its own light/dark gradients (App.tsx brandMark). */
+.ziya-fullscreen-brand {
+  position: fixed; top: 10px; left: 16px; z-index: 1003;
+  font-size: 22px; font-weight: 700; line-height: 30px;
+  display: inline-flex; align-items: center;
+  opacity: 0.5;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Full-screen side-panel drawer (useFullscreenDrawer).  The real panel,
+   floated over the conversation: the chat pane keeps left 0 and its full
+   width, so nothing reflows.  --z-drawer-width is the panel's saved width
+   (App.tsx); --folder-panel-width can be 0 while the panel is collapsed. */
+body.ziya-fullscreen-drawer { --folder-panel-width: var(--z-drawer-width, 320px); }
+body.ziya-fullscreen-drawer .folder-tree-panel {
+  z-index: 1002;
+  margin-top: 0;
+  /* Clear of the brand mark, which stays on top of the drawer. */
+  padding-top: 48px;
+  box-shadow: 6px 0 18px rgba(0, 0, 0, 0.25);
+}
+/* Catches a click on the conversation; below the drawer and the exit button. */
+.ziya-fullscreen-drawer-backdrop {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 1000; background: transparent;
+}
+.ziya-fullscreen-panel-arrow {
+  position: fixed; left: 2px; top: 50%; transform: translateY(-50%); z-index: 1003;
+  width: 14px; height: 24px; padding: 0; border: 0; background: transparent;
+  color: var(--z-text-muted); font-size: 10px; line-height: 24px;
+  cursor: pointer; opacity: 0.45; transition: opacity .15s ease;
+}
+.ziya-fullscreen-panel-arrow.open {
+  left: calc(var(--z-drawer-width, 320px) + 3px); opacity: 0.8;
+}
+.ziya-fullscreen-panel-arrow:hover, .ziya-fullscreen-panel-arrow:focus-visible {
+  opacity: 1; color: var(--z-accent-ink);
+}
+
+/* Composer tuck (hooks/useComposerTuck.ts).  The dock is hidden, not
+   unmounted, so the draft survives.  The tuck control sits in a zero-height
+   row under the composer and overlays its bottom-left gutter; the restore
+   control is rendered outside .chat-container, whose `contain: layout`
+   would otherwise capture a fixed-position child. */
+.ziya-composer-dock.ziya-composer-tucked { display: none; }
+.ziya-composer-tuck-row { position: relative; height: 0; }
+.ziya-composer-tuck, .ziya-composer-restore {
+  width: 16px; height: 14px; padding: 0; border: 0; background: transparent;
+  color: var(--z-text-muted); font-size: 10px; line-height: 14px;
+  cursor: pointer; transition: opacity .15s ease;
+}
+.ziya-composer-tuck { position: absolute; left: 2px; bottom: 2px; z-index: 3; opacity: 0.55; }
+.ziya-composer-restore {
+  position: fixed; left: calc(var(--folder-panel-width) + 8px); bottom: 6px;
+  z-index: 3; opacity: 0.4;
+}
+.ziya-composer-restore.panel-collapsed { left: 8px; }
+body.ziya-fullscreen-view .ziya-composer-restore { left: 8px; }
+.ziya-composer-tuck:hover, .ziya-composer-tuck:focus-visible,
+.ziya-composer-restore:hover, .ziya-composer-restore:focus-visible {
+  opacity: 1; color: var(--z-accent-ink);
+}
 
 .ziya-collapsed-strip {
   display: flex; align-items: center; gap: 8px; height: 28px;

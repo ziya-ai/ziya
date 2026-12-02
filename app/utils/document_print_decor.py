@@ -695,6 +695,12 @@ body.ziya-print-document .print-doc-footnotes .footnote-backref {
 body.ziya-print-document #print-render-content sup.footnote-ref a {
   color: inherit;
 }
+/* ── Evidence citations: a superscript linked to the Evidence table ─────── */
+body.ziya-print-document .ziya-claim { border-bottom: none; }
+body.ziya-print-document .ziya-claim::after { content: none !important; }
+body.ziya-print-document .ziya-claim-ref a { color: #0f8f83; text-decoration: none; font-weight: 600; }
+body.ziya-print-document .ziya-claim-flag .ziya-claim-ref a { color: #9a6700; }
+body.ziya-print-document .ziya-claim-missing { color: #cf222e; }
 """
 
 

@@ -22,9 +22,28 @@ claim's unit, ``unit=X`` appends ``X``.  Fenced code is never touched.
 
 The colon in ``claim:`` keeps these out of task templating's
 ``_PLACEHOLDER_RE``, whose names admit only identifier characters and dots.
+
+Markup.  Each substituted value is wrapped in a marker,
+
+    <span class="ziya-claim" data-tip="…">41.3k<sup class="ziya-claim-ref">
+    <a href="#ev3fa2c1-1">1</a></sup></span>
+
+numbered in order of first appearance; the superscript links to the claim's
+row in the Evidence table and ``data-tip`` carries the row's provenance for a
+hover tooltip.  The marker is the same in markdown (``markup="markdown"``,
+the default: the chat renderer and the PDF pipeline both pass inline HTML
+through) and in an HTML body (``markup="html"``, HTML reports).  Inside an
+inline code span or an HTML attribute the bare value is substituted.
+``markup=None`` gives bare values and the unnumbered table.
+
+Entry points: ``resolve_claim_citations`` (export: records citations, applies
+the policy), ``resolve_for_display`` (a shown document), ``render_citations``
+(any other text, e.g. a chat reply; unknown ids are left as written).
 """
 from __future__ import annotations
 
+import hashlib
+import html as _html
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,6 +62,57 @@ _NUMBER_RE = re.compile(r"(?<![\w.\-/#@])-?\d[\d,]*(?:\.\d+)?%?(?![\w\-/@])")
 # List markers and (numbered) headings: "1. ", "## 2. Results", "### 3.1 ".
 _LIST_MARKER_RE = re.compile(r"^\s*(?:#+\s+)?(?:\d+(?:\.\d+)*[.)]?\s)?")
 _FLAGGED = ("drifted", "refuted")
+MARKUPS = ("markdown", "html")
+# Inline code spans (markdown) and the parts of an HTML body where a marker
+# cannot go: tags (attribute values), and the content of code-like elements.
+_CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1)[^\n])+?\1")
+_HTML_SKIP_RE = re.compile(
+    r"<(pre|script|style)\b.*?</\1\s*>|<code\b.*?</code\s*>|<[^>]+>",
+    re.DOTALL | re.IGNORECASE)
+_TIP_SAFE_RE = re.compile(r"[^A-Za-z0-9 .,:;()@/+%-]")
+
+
+def _text(value: Any) -> str:
+    """Element text that is also safe inside a markdown table cell."""
+    return _html.escape(str(value), quote=False).replace("|", "&#124;")
+
+
+def _tip(lines: List[str]) -> str:
+    """A ``data-tip`` attribute value.  Everything outside a small safe set
+    is a numeric entity, so no markdown pass (tables, math, emphasis,
+    bracket guards) and no attribute-stripping regex can see it."""
+    return _TIP_SAFE_RE.sub(lambda m: f"&#{ord(m.group(0))};", "\n".join(lines))
+
+
+def _status_label(entry: Dict[str, Any]) -> str:
+    status = "unverified" if entry["status"] == "recorded" else entry["status"]
+    return f"{status} ({entry['note']})" if entry.get("note") else status
+
+
+def _tip_lines(entry: Dict[str, Any]) -> List[str]:
+    return [f"{entry['ref']} · {_status_label(entry)}",
+            f"Population: {entry['population']}",
+            f"Source: {entry['source']}",
+            f"As of: {entry['as_of']}"]
+
+
+def _mark(rendered: str, entry: Dict[str, Any], anchor: str, flagged: bool) -> str:
+    cls = "ziya-claim ziya-claim-flag" if flagged else "ziya-claim"
+    return (f'<span class="{cls}" data-tip="{_tip(_tip_lines(entry))}">{_text(rendered)}'
+            f'<sup class="ziya-claim-ref"><a href="#{anchor}-{entry["n"]}">{entry["n"]}</a></sup></span>')
+
+
+def _mark_missing(ref: str) -> str:
+    tip = _tip([f"No claim named {ref} in the evidence ledger."])
+    return (f'<span class="ziya-claim ziya-claim-missing" data-tip="{tip}">'
+            f'{_text(f"⟦missing: {ref}⟧")}</span>')
+
+
+def default_anchor(document: str, body: str) -> str:
+    """Prefix of the Evidence row ids; distinct per document so two shown
+    documents on one page do not share ids."""
+    digest = hashlib.sha1(f"{document}\0{body}".encode("utf-8", "replace")).hexdigest()
+    return "ev" + digest[:6]
 
 
 class CitationError(ValueError):
@@ -171,25 +241,48 @@ def _population(claim: Dict[str, Any]) -> str:
     return desc.strip() or "—"
 
 
-def _appendix(report: CitationReport) -> str:
+def _appendix(report: CitationReport, markup: Optional[str] = None, anchor: str = "ev") -> str:
+    if markup == "html":
+        return _appendix_html(report, anchor)
+    num = bool(markup)
     rows = ["", "", "## Evidence", "",
-            "| Claim | Value | Status | Population | Source | As of |",
-            "|---|---|---|---|---|---|"]
+            ("| # " if num else "") + "| Claim | Value | Status | Population | Source | As of |",
+            ("|---" if num else "") + "|---|---|---|---|---|---|"]
     for c in report.cited:
-        status = c["status"]
-        if status == "recorded":
-            status = "unverified"
+        status = _status_label(c)
         if c["id"] in report.flagged:
             status = f"⚠ {status}"
-        if c.get("note"):
-            status = f"{status} ({c['note']})"
-        rows.append(f"| `{c['ref']}` | {c['rendered']} | {status} | {c['population']} "
-                    f"| {c['source']} | {c['as_of']} |")
+        lead = f'| <span id="{anchor}-{c["n"]}">{c["n"]}</span> ' if num else ""
+        cell = lambda v: str(v).replace("|", "\\|")                    # noqa: E731
+        rows.append(f"{lead}| `{c['ref']}` | {cell(c['rendered'])} | {cell(status)} "
+                    f"| {cell(c['population'])} | {cell(c['source'])} | {c['as_of']} |")
     for cid in report.missing:
-        rows.append(f"| `{cid}` | ⟦missing⟧ | no such claim | — | — | — |")
+        rows.append(("| – " if num else "") + f"| `{cid}` | ⟦missing⟧ | no such claim | — | — | — |")
     if report.unverified:
         rows += ["", f"Unverified: {len(report.unverified)} claim(s) recorded but never re-checked."]
     return "\n".join(rows) + "\n"
+
+
+def _appendix_html(report: CitationReport, anchor: str) -> str:
+    e = lambda v: _html.escape(str(v), quote=False)                    # noqa: E731
+    out = ['<h2>Evidence</h2>', '<table class="evidence"><thead><tr><th>#</th><th>Claim</th>'
+           '<th>Value</th><th>Status</th><th>Population</th><th>Source</th><th>As of</th>'
+           '</tr></thead><tbody>']
+    for c in report.cited:
+        status = _status_label(c)
+        if c["id"] in report.flagged:
+            status = f"⚠ {status}"
+        out.append(f'<tr id="{anchor}-{c["n"]}"><td>{c["n"]}</td><td><code>{e(c["ref"])}</code></td>'
+                   f'<td>{e(c["rendered"])}</td><td>{e(status)}</td><td>{e(c["population"])}</td>'
+                   f'<td>{e(c["source"])}</td><td>{e(c["as_of"])}</td></tr>')
+    for cid in report.missing:
+        out.append(f'<tr><td>–</td><td><code>{e(cid)}</code></td><td>⟦missing⟧</td>'
+                   '<td>no such claim</td><td>—</td><td>—</td><td>—</td></tr>')
+    out.append('</tbody></table>')
+    if report.unverified:
+        out.append(f'<p class="sub">Unverified: {len(report.unverified)} claim(s) recorded '
+                   'but never re-checked.</p>')
+    return "\n".join(out) + "\n"
 
 
 def _lint(prose_segments: List[str]) -> Tuple[int, List[Dict[str, Any]]]:
@@ -211,12 +304,29 @@ def resolve_claim_citations(
     project_root: str,
     document: str = "inline",
     ledger: Optional[Ledger] = None,
+    record: bool = True,
+    keep_unknown: bool = False,
+    lint: bool = True,
+    markup: Optional[str] = "markdown",
+    anchor: Optional[str] = None,
+    verbatim_code: bool = False,
 ) -> Tuple[str, Optional[CitationReport]]:
     """Substitute citations in ``body`` under the document's evidence policy.
 
     Returns ``(new_body, report)``; ``report`` is None when the document has
     no ``evidence:`` block (body returned unchanged).  Raises CitationError
     under ``strict`` for unknown, drifted or refuted claims.
+
+    The keyword flags are for ``resolve_for_display``: ``record=False`` writes
+    no Citation, ``keep_unknown`` leaves a citation that names no claim as it
+    was written, ``lint=False`` skips the hand-typed-number count.
+
+    ``markup``: ``"markdown"`` or ``"html"`` wraps each value in the marker
+    described in the module docstring and numbers the Evidence table;
+    ``None`` substitutes bare values.  ``anchor`` is the id prefix of the
+    table's rows (default: derived from ``document`` and ``body``).
+    ``verbatim_code`` leaves a citation inside an inline code span as written
+    (a reply that quotes the syntax); it needs ``markup``.
     """
     settings = evidence_settings(meta)
     if settings is None:
@@ -226,15 +336,23 @@ def resolve_claim_citations(
     report = CitationReport(policy=policy, namespace=ns)
     problems: List[Tuple[str, str]] = []
     seen: Dict[str, Dict[str, Any]] = {}
+    if markup not in MARKUPS:
+        markup = None
+    anchor = anchor or default_anchor(document, body)
+    ctx = {"plain": False}        # True inside a code span / HTML attribute
 
     def sub(m: re.Match) -> str:
         ref, opts = m.group(1), _parse_options(m.group(2) or "")
         try:
             r = resolve(led, ref, ns)
         except LedgerError:
+            if keep_unknown:
+                return m.group(0)
             if ref not in report.missing:
                 report.missing.append(ref)
             problems.append((ref, "unknown claim"))
+            if markup and not ctx["plain"]:
+                return _mark_missing(ref)
             return f"⟦missing: {ref}⟧"
         claim = r["claim"]
         value, note = r["value"], None
@@ -276,21 +394,46 @@ def resolve_claim_citations(
                 "id": claim["id"], "pin": pin, "field": r["field"],
                 "rendered": rendered.lstrip("⚠ "), "status": status, "note": note,
                 "population": _population(claim), "source": _source_summary(led, claim),
-                "as_of": _as_of(led, claim),
+                "as_of": _as_of(led, claim), "n": len(report.cited) + 1,
             }
             seen[key] = entry
             report.cited.append(entry)
+        if markup and not ctx["plain"]:
+            return _mark(rendered, seen[key], anchor, status in _FLAGGED)
         return rendered
+
+    def sub_prose(text: str, skip: "re.Pattern[str]", verbatim) -> str:
+        """Substitute in ``text``: marked outside ``skip`` matches, bare
+        inside them, and not at all where ``verbatim(match)`` is true."""
+        out, pos = [], 0
+        for m in skip.finditer(text):
+            out.append(CITATION_RE.sub(sub, text[pos:m.start()]))
+            if verbatim(m):
+                out.append(m.group(0))
+            else:
+                ctx["plain"] = True
+                out.append(CITATION_RE.sub(sub, m.group(0)))
+                ctx["plain"] = False
+            pos = m.end()
+        out.append(CITATION_RE.sub(sub, text[pos:]))
+        return "".join(out)
 
     out_parts: List[str] = []
     prose_for_lint: List[str] = []
-    for is_code, text in _segments(body):
-        if is_code:
-            out_parts.append(text)
-            continue
-        out_parts.append(CITATION_RE.sub(sub, text))
-        prose_for_lint.append(CITATION_RE.sub(" ", text))
-    new_body = "\n".join(out_parts)
+    if markup == "html":
+        # pre / script / style are left as written; code and tags get values.
+        new_body = sub_prose(body, _HTML_SKIP_RE, lambda m: bool(m.group(1)))
+        prose_for_lint.append(re.sub(r"<[^>]+>", " ", CITATION_RE.sub(" ", _HTML_SKIP_RE.sub(
+            lambda m: " " if m.group(1) else m.group(0), body))))
+    else:
+        for is_code, text in _segments(body):
+            if is_code:
+                out_parts.append(text)
+                continue
+            out_parts.append(sub_prose(text, _CODE_SPAN_RE, lambda m: verbatim_code)
+                             if markup else CITATION_RE.sub(sub, text))
+            prose_for_lint.append(CITATION_RE.sub(" ", text))
+        new_body = "\n".join(out_parts)
 
     if policy == "strict" and problems:
         # Deduplicate while keeping order.
@@ -303,12 +446,74 @@ def resolve_claim_citations(
     if policy == "off":
         return new_body, report
 
-    report.uncited_numbers, report.uncited_samples = _lint(prose_for_lint)
-    for entry in report.cited:
+    if lint:
+        report.uncited_numbers, report.uncited_samples = _lint(prose_for_lint)
+    for entry in report.cited if record else ():
         try:
             led.record_citation(document, entry["pin"], entry["field"], entry["rendered"])
         except Exception:  # noqa: BLE001 -- recording the citation must not block export
             pass
     if report.cited or report.missing:
-        new_body = new_body.rstrip("\n") + "\n" + _appendix(report)
+        new_body = new_body.rstrip("\n") + "\n" + _appendix(report, markup, anchor)
     return new_body, report
+
+
+def resolve_for_display(
+    text: str,
+    meta: Dict[str, Any],
+    *,
+    project_root: str,
+    ledger: Optional[Ledger] = None,
+    markup: Optional[str] = "markdown",
+    anchor: Optional[str] = None,
+    keep_unknown: Optional[bool] = None,
+    verbatim_code: bool = False,
+) -> Tuple[str, Optional[CitationReport]]:
+    """Substitute citations in markdown that is shown, not exported
+    (``show_document``).  ``text`` may be one section of the document;
+    ``meta`` is the whole document's front-matter.
+
+    Differs from export: nothing is recorded in ``citations.jsonl`` (showing
+    a file is not publishing it), ``strict`` never refuses (a flagged value
+    is shown with ⚠ and listed), and no numbers are linted.  A document with
+    no ``evidence:`` block has the citations that name a recorded claim
+    substituted and the rest left as written, so a file that only quotes the
+    syntax is shown unchanged.  Returns ``(text, None)`` when ``text`` holds
+    no citation.
+    """
+    if not CITATION_RE.search(text or ""):
+        return text, None
+    settings = evidence_settings(meta)
+    display_meta = {"evidence": {
+        "namespace": settings["namespace"] if settings else None,
+        "policy": "off" if settings and settings["policy"] == "off" else "warn",
+    }}
+    return resolve_claim_citations(
+        text, display_meta, project_root=project_root, ledger=ledger,
+        record=False, lint=False, markup=markup, anchor=anchor, verbatim_code=verbatim_code,
+        keep_unknown=(settings is None) if keep_unknown is None else keep_unknown)
+
+
+def render_citations(
+    text: str,
+    *,
+    project_root: str,
+    namespace: Optional[str] = None,
+    markup: Optional[str] = "markdown",
+    anchor: Optional[str] = None,
+    ledger: Optional[Ledger] = None,
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Citations in any text that is not a document: a chat reply, a task
+    result.  A citation that names a recorded claim becomes its marked value
+    and gets a row in an Evidence table appended to the text; one that does
+    not, or that sits in a code span, is left as written.  Nothing is recorded.  Returns ``(text, None)``
+    when nothing was substituted, else the text and
+    ``{citations, flagged, unverified}``."""
+    meta = {"evidence": {"namespace": namespace}} if namespace else {}
+    out, report = resolve_for_display(
+        text, meta, project_root=project_root, ledger=ledger, markup=markup,
+        anchor=anchor, keep_unknown=True, verbatim_code=True)
+    if report is None or not report.cited:
+        return text, None
+    return out, {"citations": len(report.cited), "flagged": report.flagged,
+                 "unverified": report.unverified}

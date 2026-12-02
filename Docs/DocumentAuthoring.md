@@ -295,7 +295,9 @@ The median affected host loses {{claim:s1.per_unit.distribution.median|fmt=,.0f|
   format); `unit` appends the claim's unit, `unit=X` a literal.
 - Export substitutes the claim's current value and appends an **Evidence**
   appendix: claim, rendered value, status, population, source (query, file
-  and hash), and as-of time. Each substituted claim is recorded in
+  and hash), and as-of time. Each value carries a superscript number that
+  links to its row in the appendix; the same claim cited twice keeps its
+  number. Inside an inline code span the bare value is substituted. Each substituted claim is recorded in
   `.ziya/ledger/citations.jsonl`.
 - Policy: under `warn`, an unknown id renders as `⟦missing: id⟧` and a
   drifted or refuted claim renders with a ⚠ and is listed in the appendix.
@@ -310,6 +312,23 @@ The median affected host loses {{claim:s1.per_unit.distribution.median|fmt=,.0f|
   blocks an export; it is a hint that a number was typed by hand.
 - Citations inside code fences are left as written, and task-card templating
   never touches them (`{{claim:…}}` is not a template placeholder).
+- A document shown in the chat (`show_document`) gets the same substitution,
+  superscripts and **Evidence** table under the shown text, for the citations
+  in the part shown. Hovering a value shows its row (claim, status,
+  population, source, as-of) as a tooltip. Showing differs from exporting in three ways: nothing is
+  written to `citations.jsonl`, `strict` does not refuse (a drifted or
+  refuted value is shown with ⚠), and in a file with no `evidence:` block a
+  citation that names a recorded claim is substituted while one that does
+  not is left as written. The model's summary of the shown file carries the
+  citation count and the missing and flagged ids, not the values.
+- A reply in the chat that cites a claim is shown the same way: the value
+  with its superscript and tooltip, and an Evidence table under the reply.
+  This is done when the reply is displayed (`POST /api/ledger/render`), so
+  the saved message keeps the citation and always shows the claim's current
+  value. A citation that names no recorded claim, or sits in a code span, is
+  left as written; your own messages are never rewritten.
+- An HTML report with an `evidence:` block gets the values, superscripts,
+  hover tooltips (CSS only) and an Evidence table at the end.
 
 Claims can be recorded by the model (`ledger_record`) or from a script run
 through Ziya's shell tool. Such a script finds `ZIYA_LEDGER_URL` and a
@@ -370,6 +389,8 @@ curl -s -X POST "localhost:$ZIYA_PORT/api/export/html-report" \
 - Scripts and `on…` handlers in the body are removed. Images loaded from a
   URL are reported in `X-Ziya-External`, because a sandboxed preview will not
   show them.
+- Evidence citations (`{{claim:…}}`) work as in a PDF document; see "Citing
+  numbers from the evidence ledger" above.
 - Not available in this output: display math and page-oriented features
   (page breaks, running footer, numbering). Use the PDF export for those.
 

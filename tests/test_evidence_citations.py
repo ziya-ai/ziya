@@ -8,6 +8,7 @@ and the Evidence appendix — and on the route's 400.
 """
 import asyncio
 import json
+import re
 
 import pytest
 from fastapi import FastAPI
@@ -49,9 +50,75 @@ def doc(policy, body):
     return f"---\ntitle: T\nevidence:\n  namespace: {NS}\n  policy: {policy}\n---\n{body}"
 
 
-def run(env, text, name="report.md"):
+def run(env, text, name="report.md", markup=None):
+    """Bare values by default: the policy tests below are about values and
+    refusals.  The marker (the export default) has its own tests."""
     meta, body = parse_document(text)
-    return resolve_claim_citations(body, meta, project_root=str(env), document=name)
+    return resolve_claim_citations(body, meta, project_root=str(env), document=name,
+                                   markup=markup)
+
+
+SPAN = re.compile(r'<span class="ziya-claim[^"]*" data-tip="[^"]*">(.*?)(?:<sup class="ziya-claim-ref">'
+                  r'<a href="#[\w-]+">\d+</a></sup>)?</span>')
+
+
+def unmarked(text):
+    return SPAN.sub(lambda m: m.group(1), text)
+
+
+def test_default_markup_numbers_values_and_links_them_to_evidence_rows(env, led):
+    text = doc("warn", "Rate {{claim:s1.error_rate|fmt=.2%}}, raw {{claim:s1.per_unit}}, "
+                       "again {{claim:s1.error_rate|fmt=.2%}}, gone {{claim:nope}}, "
+                       "code `{{claim:s1.per_unit}}`.\n\n| a |\n|---|\n| {{claim:s1.per_unit}} |\n")
+    meta, body = parse_document(text)
+    out, rep = resolve_claim_citations(body, meta, project_root=str(env), document="r.md")
+    prose, appendix = out.split("## Evidence")
+    assert unmarked(prose).startswith("Rate 18.72%, raw 512.75, again 18.72%, gone ⟦missing: nope⟧, code `512.75`.")
+    refs = re.findall(r'<sup class="ziya-claim-ref"><a href="#(ev[0-9a-f]{6})-(\d+)">(\d+)</a></sup>', prose)
+    # Numbered by first appearance; a repeated claim reuses its number.
+    assert [r[1] for r in refs] == ["1", "2", "1", "2"] and all(r[1] == r[2] for r in refs)
+    anchor = refs[0][0]
+    assert {r[0] for r in refs} == {anchor}
+    # Every superscript has a row to land on, and the row carries the number.
+    for n in ("1", "2"):
+        assert f'| <span id="{anchor}-{n}">{n}</span> | `audit.s1.' in appendix
+    assert "| – | `nope` | ⟦missing⟧ | no such claim" in appendix
+    # A missing claim is marked and has no superscript; a code span gets the bare value.
+    assert 'class="ziya-claim ziya-claim-missing"' in prose
+    assert prose.count("<sup") == 4 and "`512.75`" in prose
+    # The tooltip is the row's provenance, with nothing a markdown pass could act on.
+    tip = re.search(r'data-tip="([^"]*)"', prose).group(1)
+    assert "audit.s1.error&#95;rate@v1 &#183; unverified&#10;Population: retried requests (n&#61;120,000)&#10;Source: sql s1.csv" in tip
+    assert not re.search(r"[|$*_\[\]=<>`]", tip)
+    # The table row holding a marked value is still one cell.
+    assert [ln for ln in prose.splitlines() if ln.startswith("| <span")][0].count("|") == 2
+
+
+def test_flagged_value_is_marked_and_html_markup_skips_pre_and_attributes(env, led):
+    led.record_verdict(f"{NS}.s1.per_unit", method="rehash", outcome="refuted")
+    html = ('<p title="{{claim:s1.per_unit}}">Lost {{claim:s1.per_unit|unit}}.</p>'
+            '<pre>{{claim:s1.per_unit}}</pre><code>{{claim:s1.error_rate}}</code>')
+    out, rep = resolve_claim_citations(html, {"evidence": {"namespace": NS}}, project_root=str(env),
+                                       document="r.html", markup="html", record=False)
+    assert '<p title="⚠ 512.75">Lost <span class="ziya-claim ziya-claim-flag"' in out
+    assert unmarked(out).startswith('<p title="⚠ 512.75">Lost ⚠ 512.75 s/day.</p>'
+                                    '<pre>{{claim:s1.per_unit}}</pre><code>0.1872</code>')
+    anchor = re.search(r'href="#(ev[0-9a-f]{6})-1"', out).group(1)
+    assert f'<tr id="{anchor}-1"><td>1</td><td><code>audit.s1.per_unit@v1</code></td>' in out
+    assert "<td>⚠ refuted</td>" in out and '<table class="evidence">' in out
+
+
+def test_render_citations_marks_known_claims_and_leaves_the_rest(env, led):
+    from app.utils.evidence.citations import render_citations
+    out, info = render_citations("The rate is {{claim:audit.s1.error_rate|fmt=.1%}}; see {{claim:x.y}}.",
+                                 project_root=str(env))
+    assert unmarked(out).startswith("The rate is 18.7%; see {{claim:x.y}}.")
+    assert info == {"citations": 1, "flagged": [], "unverified": ["audit.s1.error_rate"]}
+    assert "## Evidence" in out and "no such claim" not in out and led.read("citation") == []
+    # Nothing known: the text comes back untouched.
+    same = "Write {{claim:x.y}} to cite."
+    assert render_citations(same, project_root=str(env)) == (same, None)
+    assert render_citations("no citations", project_root=str(env)) == ("no citations", None)
 
 
 # -- substitution and appendix -----------------------------------------------
@@ -192,7 +259,10 @@ def test_export_document_pdf_carries_values_appendix_and_report(env, led, monkey
     assert pdf == b"%PDF-fake"
     sections = fake.calls[0]["sections"]
     text = "\n".join(sections)
-    assert "Error rate 18.72% on 1,200 hosts." in text and "## Evidence" in text
+    assert "Error rate 18.72% on 1,200 hosts." in unmarked(text) and "## Evidence" in text
+    # The PDF gets the linked superscript and the numbered row it points at.
+    anchor = re.search(r'<sup class="ziya-claim-ref"><a href="#(ev[0-9a-f]{6})-1">1</a></sup>', text).group(1)
+    assert f'<span id="{anchor}-1">1</span>' in text
     assert meta["evidence"]["citations"] == 1 and meta["evidence"]["uncited_numbers"] == 1
     # Positive control for the next test: a plain document exports with no report.
     _, meta2 = asyncio.run(pe.export_document_pdf(markdown="---\ntitle: T\n---\nhello\n",
@@ -220,3 +290,63 @@ def test_route_returns_400_naming_ids_under_strict(env, led, monkeypatch):
     assert r.status_code == 200, r.text
     rep = json.loads(r.headers["X-Ziya-Evidence"])
     assert rep["citations"] == 1 and rep["policy"] == "strict"
+
+
+def test_a_chat_reply_that_quotes_the_syntax_in_a_code_span_keeps_it(env, led):
+    from app.utils.evidence.citations import render_citations
+    text = "Cite it as `{{claim:audit.s1.error_rate}}`; today it is {{claim:audit.s1.error_rate|fmt=.1%}}."
+    out, info = render_citations(text, project_root=str(env))
+    assert unmarked(out).startswith("Cite it as `{{claim:audit.s1.error_rate}}`; today it is 18.7%.")
+    assert info["citations"] == 1
+    # A document keeps the old behaviour: a code span gets the bare value.
+    body, _ = run(env, doc("warn", "`{{claim:s1.error_rate}}`\n"), markup="markdown")
+    assert body.startswith("`0.1872`")
+
+
+def test_html_report_substitutes_marks_and_appends_the_evidence_table(env, led):
+    from app.utils import html_report as hr
+    body = ('<p>Rate {{claim:s1.error_rate|fmt=.2%}}.</p>'
+            '<figure data-render="mermaid"><script type="text/x-diagram">A["{{claim:s1.error_rate}}"]'
+            '</script><figcaption>Loss {{claim:s1.per_unit|unit}}</figcaption></figure>')
+    specs = []
+
+    async def render(kind, spec):
+        specs.append(spec)
+        return b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="9" height="9"/></svg>', "image/svg+xml"
+    meta = {"title": "T", "evidence": {"namespace": NS, "policy": "warn"}}
+    page, info = asyncio.run(hr.build_report(body, meta, render, project_root=str(env)))
+    assert "<p>Rate 18.72%.</p>" in unmarked(page) and "{{claim:" not in unmarked(page).replace(specs[0], "")
+    assert "Loss 512.75 s/day</figcaption>" in unmarked(page)
+    assert 'A["{{claim:s1.error_rate}}"]' in specs[0]            # diagram source is not rewritten
+    anchor = re.search(r'<sup class="ziya-claim-ref"><a href="#(ev[0-9a-f]{6})-1">1</a></sup>', page).group(1)
+    assert f'<tr id="{anchor}-1"><td>1</td>' in page and f'<tr id="{anchor}-2">' in page
+    assert ".ziya-claim[data-tip]:hover::after" in page           # the tooltip needs no script
+    assert "<script" not in page
+    assert info["evidence"]["citations"] == 2
+    assert {c["document"] for c in led.read("citation")} == {"T"}
+    # No evidence block: the body is left alone and nothing is reported.
+    page, info = asyncio.run(hr.build_report("<p>{{claim:s1.error_rate}}</p>", {"title": "T"}, render,
+                                             project_root=str(env)))
+    assert "<p>{{claim:s1.error_rate}}</p>" in page and "evidence" not in info
+
+
+def test_print_stylesheet_styles_the_marker():
+    from app.utils.document_print_decor import DOCUMENT_PRINT_CSS
+    assert "body.ziya-print-document .ziya-claim-ref a" in DOCUMENT_PRINT_CSS
+
+
+def test_browser_route_renders_citations_for_the_requests_project(env, led):
+    """POST /api/ledger/render: what the chat calls for a reply that cites
+    claims.  Fails until the app/api/ledger.py diff is applied."""
+    from app.api.ledger import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    r = client.post("/api/ledger/render", json={"text": "Rate {{claim:audit.s1.error_rate|fmt=.1%}} / {{claim:x.y}}"},
+                    headers={"X-Project-Root": str(env)})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert unmarked(out["text"]).startswith("Rate 18.7% / {{claim:x.y}}")
+    assert out["evidence"]["citations"] == 1
+    same = client.post("/api/ledger/render", json={"text": "nothing cited"}).json()
+    assert same == {"text": "nothing cited", "evidence": None}

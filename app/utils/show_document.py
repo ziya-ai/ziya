@@ -143,9 +143,30 @@ def _caption(**fields: Any) -> str:
     return f"{CAPTION_PREFIX}{body} -->"
 
 
+def _resolve_citations(selected: str, whole: str, project_root: Optional[str]
+                       ) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Replace ``{{claim:…}}`` citations in the shown markdown with their
+    values, as the PDF export does (app/utils/evidence/citations.py).  The
+    namespace and policy come from the WHOLE file's front-matter, since the
+    selection may be one section.  Any failure shows the text as written."""
+    if not project_root or "{{" not in selected:
+        return selected, None
+    try:
+        from app.utils.document_ir import parse_document
+        from app.utils.evidence.citations import resolve_for_display
+        meta, _body = parse_document(whole)
+        out, report = resolve_for_display(selected, meta, project_root=project_root)
+    except Exception:  # noqa: BLE001 -- display must not fail on the ledger
+        return selected, None
+    if report is None or not (report.cited or report.missing):
+        return selected, None
+    return out, {"citations": len(report.cited), "missing": report.missing,
+                 "flagged": report.flagged, "unverified": report.unverified}
+
+
 def build_display(path_str: str, resolved: str, *, heading: Optional[str] = None,
                   start_line: Optional[int] = None, end_line: Optional[int] = None,
-                  render: str = "auto") -> Dict[str, Any]:
+                  render: str = "auto", project_root: Optional[str] = None) -> Dict[str, Any]:
     """Read *resolved* and build the tool result for show_document.
 
     *resolved* must already have passed file_read's path validation.
@@ -213,6 +234,9 @@ def build_display(path_str: str, resolved: str, *, heading: Optional[str] = None
 
     mode = render if render in ("markdown", "code") else (
         "markdown" if ext in _MARKDOWN_EXTS else "code")
+    evidence = None
+    if mode == "markdown":
+        selected, evidence = _resolve_citations(selected, text, project_root)
     body = escape_for_tool_fence(selected.rstrip("\n"))
     if mode == "code":
         fence = "~" * max(3, _longest_leading_tildes(body) + 1)
@@ -234,6 +258,9 @@ def build_display(path_str: str, resolved: str, *, heading: Optional[str] = None
         "note": ("The user can see this content rendered in the chat. "
                  "Do not repeat or retype it; refer to it by section."),
     }
+    if evidence:
+        # Counts and ids only: the values are for the user, like the text.
+        summary["evidence"] = evidence
     return {"content": json.dumps(summary), "path": path_str, DISPLAY_KEY: display}
 
 
@@ -249,7 +276,7 @@ def show(path_str: str, project_root: str, **kwargs: Any) -> Dict[str, Any]:
         return _error(f"File not found: {path_str}")
     if not resolved.is_file():
         return _error(f"Not a file: {path_str}")
-    return build_display(path_str, str(resolved), **kwargs)
+    return build_display(path_str, str(resolved), project_root=project_root, **kwargs)
 
 
 def is_show_document(tool_name: str) -> bool:

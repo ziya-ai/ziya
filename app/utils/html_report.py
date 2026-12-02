@@ -95,6 +95,14 @@ text-overflow:ellipsis;white-space:nowrap}
 .bars .legend{font-size:12px;color:#57606a;margin-bottom:4px}
 .bars .legend i,.bars .legend b{display:inline-block;width:14px;height:10px;margin:0 4px 0 12px;vertical-align:middle}
 .bars .legend i{background:#cf222e;opacity:.5}.bars .legend b{background:#0f8f83}
+.ziya-claim{border-bottom:1px dotted currentColor;position:relative;cursor:help}
+.ziya-claim-ref a{text-decoration:none;font-weight:650;color:#0f8f83;margin-left:1px}
+.ziya-claim-flag{border-bottom-color:#9a6700}.ziya-claim-flag .ziya-claim-ref a{color:#9a6700}
+.ziya-claim-missing{border-bottom:1px dashed #cf222e;color:#cf222e}
+.ziya-claim[data-tip]:hover::after{content:attr(data-tip);position:absolute;left:0;top:1.7em;z-index:20;
+width:max-content;max-width:340px;white-space:pre-line;background:#1f2328;color:#f6f8fa;border-radius:6px;
+padding:8px 10px;font-size:12px;line-height:1.45;font-weight:400;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none}
+table.evidence{font-size:12px}table.evidence tr:target td{background:#eef7f6}
 footer.report{margin-top:30px;padding-top:8px;border-top:1px solid #e1e4e8;font-size:11.5px;color:#8c959f}
 """.strip()
 
@@ -249,17 +257,36 @@ def _header(meta: Dict[str, Any]) -> str:
 
 async def build_report(
     body: str, meta: Optional[Dict[str, Any]], render: Optional[RenderFn],
-    *, footer: str = "",
+    *, footer: str = "", project_root: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """Assemble the self-contained report.  Returns ``(html, info)``.
 
     ``info``: ``figures`` (rendered), ``failed`` (list of ``{type, error}``;
     each leaves a visible error box in the page), ``external`` (URLs the
     body loads from the network, which a sandboxed preview will not show),
-    ``stripped_scripts``, ``bytes``.
+    ``stripped_scripts``, ``bytes``, and ``evidence`` (the citation report)
+    when the front-matter has an ``evidence:`` block.
+
+    With such a block, ``{{claim:…}}`` citations in the body are replaced by
+    their values, each with a superscript linked to an Evidence table added
+    at the end (app/utils/evidence/citations.py).  A ``strict`` document
+    citing an unknown, drifted or refuted claim raises CitationError.
     """
     meta = dict(meta or {})
     info: Dict[str, Any] = {"figures": 0, "failed": [], "external": [], "stripped_scripts": 0}
+
+    if isinstance(meta.get("evidence"), dict) and "{{" in body:
+        import asyncio
+        from app.utils.evidence.citations import resolve_claim_citations
+        if project_root is None:
+            from app.context import get_project_root
+            project_root = get_project_root()
+        # Off the loop: this reads the ledger and waits on its lock.
+        body, report = await asyncio.to_thread(
+            resolve_claim_citations, body, meta, project_root=project_root,
+            document=str(meta.get("title") or "html report"), markup="html")
+        if report is not None:
+            info["evidence"] = report.summary()
 
     # Figures first, so their spec <script> blocks are consumed before the
     # script strip below removes anything else.
