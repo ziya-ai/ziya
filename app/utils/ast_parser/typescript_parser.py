@@ -366,6 +366,9 @@ class TypeScriptASTConverter:
             return None
     
     def _process_node_impl(self, node: Dict[str, Any], parent_id: Optional[str] = None) -> Optional[str]:
+        # Every branch that creates a node adds its own 'contains' edge from
+        # parent_id.  A caller must not add that edge again for the id it
+        # gets back: doing so stored each such link twice.
         node_type = node.get('type', node.get('kind', 'unknown'))
         # Use kind if type is not available (common for TypeScript AST nodes)
         if node_type == 'unknown' and 'kind' in node:
@@ -539,9 +542,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             
@@ -573,9 +574,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             
@@ -633,9 +632,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
 
@@ -665,9 +662,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             
@@ -722,9 +717,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             
@@ -753,9 +746,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             
@@ -805,9 +796,7 @@ class TypeScriptASTConverter:
             
             # Process children
             for child in node.get('children', []):
-                child_id = self.process_node(child, node_id)
-                if child_id:
-                    self.unified_ast.add_edge(node_id, child_id, 'contains')
+                self.process_node(child, node_id)
             
             return node_id
             

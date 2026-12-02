@@ -7,12 +7,12 @@ own cache file, keyed by a hash of the absolute project root.
 
 Cache format (gzipped JSON):
     {
-        "version": 1,
+        "version": 3,
         "files": {
             "<abs_path>": {
                 "mtime": <float>,
                 "size":  <int>,
-                "ast":   <dict>          # UnifiedAST.to_dict() output
+                "ast":   <dict>          # UnifiedAST.to_compact() output
             }
         }
     }
@@ -28,7 +28,10 @@ from typing import Any, Dict, Optional
 
 from app.utils.logging_utils import logger
 
-CACHE_VERSION = 1
+# 3: per-file ASTs in the compact form with a per-file attribute table
+# (UnifiedAST.to_compact).  A cache of another version is discarded and
+# the project is re-indexed once.
+CACHE_VERSION = 3
 
 
 def _cache_dir() -> Path:

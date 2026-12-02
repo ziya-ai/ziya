@@ -19,6 +19,53 @@ from .python_parser import PythonASTParser
 from .typescript_parser import TypeScriptASTParser
 from .html_css_parser import HTMLCSSParser
 
+class _EngineMap(dict):
+    """``query_engines``: the 'project' engine is stored; a per-file engine
+    is built the first time it is asked for.
+
+    Building one for every file up front duplicated the project engine's
+    indices (2.4 M objects for 3,888 files) for the sake of single-file
+    lookups that most sessions never make.
+    """
+
+    def __init__(self, owner):
+        super().__init__()
+        self._owner = owner
+
+    def __missing__(self, key):
+        unified_ast = self._owner.ast_cache.get(key)
+        if unified_ast is None:
+            raise KeyError(key)
+        engine = self[key] = ASTQueryEngine(unified_ast)
+        return engine
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __contains__(self, key):
+        return dict.__contains__(self, key) or key in self._owner.ast_cache
+
+
+class _CacheEntries:
+    """What ``save_cache`` writes, built one file at a time from the index
+    in memory, so saving never holds the whole serialised cache."""
+
+    def __init__(self, ast_cache: dict, file_meta: dict):
+        self._files = [(fp, ast, file_meta[fp])
+                       for fp, ast in list(ast_cache.items()) if fp in file_meta]
+
+    def __len__(self) -> int:
+        return len(self._files)
+
+    def items(self):
+        for file_path, unified_ast, meta in self._files:
+            yield file_path, {"mtime": meta["mtime"], "size": meta["size"],
+                              "ast": unified_ast.to_compact()}
+
+
 class ZiyaASTEnhancer:
     """Enhancer for Ziya using AST capabilities."""
     
@@ -42,7 +89,10 @@ class ZiyaASTEnhancer:
         }
         
         self.ast_cache = {}
-        self.query_engines = {}
+        self.query_engines = _EngineMap(self)
+        # {path: {"mtime", "size"}} of the file each AST in ast_cache was
+        # built from.  Decides what a re-index must parse again.
+        self._file_meta: Dict[str, Dict[str, Any]] = {}
         self.project_ast = UnifiedAST()
         self.UnifiedAST = UnifiedAST  # Store reference for re-initialization
         self.resolution_estimates = {}
@@ -86,31 +136,38 @@ class ZiyaASTEnhancer:
         'env', 'env-runtime', 'env-tests', 'build-tools', 'brazil-output',
     })
 
-    def _hydrate_from_cache(self, cached_files: dict) -> int:
+    def _hydrate_from_cache(self, cached_files) -> int:
         """Serve the last persisted index immediately, before any re-index.
 
-        Populates ast_cache, the per-file query engines and the project
-        engine straight from the disk cache: no tree walk, no gitignore
-        matching, ~11 s CPU for a 3,500-file project versus minutes for a
-        full pass.  Tool queries work from this point on; the re-index that
-        follows only improves on it (changed files re-parsed, deleted files
-        pruned, the project AST rebuilt).  Returns the number of files
-        hydrated.
+        Populates ast_cache and the project engine straight from the disk
+        cache: no tree walk, no gitignore matching.  Tool queries work from
+        this point on; the re-index that follows only improves on it
+        (changed files re-parsed, deleted files pruned, the project AST
+        rebuilt).  *cached_files* is a mapping, or an iterable of
+        ``(path, entry)`` pairs such as ``iter_cache`` gives; with the
+        latter each parsed entry is released as soon as its AST is built.
+        Returns the number of files hydrated.
         """
         if self.ast_cache or not cached_files:
             return 0
+        items = cached_files.items() if hasattr(cached_files, "items") else cached_files
         project_ast = UnifiedAST()
+        file_meta: Dict[str, Dict[str, Any]] = {}
         n = 0
-        for file_path, entry in cached_files.items():
+        for file_path, entry in items:
             try:
-                unified_ast = UnifiedAST.from_dict(entry["ast"])
+                unified_ast = UnifiedAST.from_compact(entry["ast"])
+                meta = {"mtime": entry["mtime"], "size": entry["size"]}
             except Exception as e:  # noqa: BLE001 — one bad entry must not block the rest
                 logger.debug(f"AST: cache entry for {file_path} unusable: {e}")
                 continue
             self.ast_cache[file_path] = unified_ast
-            self.query_engines[file_path] = ASTQueryEngine(unified_ast)
+            file_meta[file_path] = meta
             project_ast.merge(unified_ast)
             n += 1
+        self._file_meta = file_meta
+        if not n:
+            return 0
         self.project_ast = project_ast
         self.query_engines['project'] = ASTQueryEngine(project_ast)
         logger.info(f"AST: serving {n} files from the disk cache while re-indexing")
@@ -130,16 +187,19 @@ class ZiyaASTEnhancer:
             progress_callback: Optional callback to report progress
         """
         # Load disk cache for this project
-        from .disk_cache import load_cache, save_cache, is_fresh
+        from .disk_cache import iter_cache, save_cache, is_fresh
         abs_codebase = os.path.abspath(codebase_dir)
-        cached_files = load_cache(abs_codebase)
-        self._hydrate_from_cache(cached_files)
+        # The disk cache only seeds an empty index.  An index already in
+        # memory carries the mtime and size each AST was built from
+        # (_file_meta), so re-indexing it reads nothing from the cache.
+        if not self.ast_cache:
+            self._file_meta = {}
+            self._hydrate_from_cache(iter_cache(abs_codebase))
         cache_hits = 0
-        # Files parsed fresh this pass.  With none, and the same file set as
-        # the cache on disk, the cache is already current and re-gzipping it
-        # (~16 s for a 46 MB cache) is skipped.
+        # Files parsed fresh and files dropped this pass.  With neither, the
+        # cache on disk is already current and is not written again.
         reparsed = 0
-        cache_entries: dict = {}  # will be saved at end
+        pruned = 0
 
         files_processed = 0
         files_total = 0
@@ -200,17 +260,12 @@ class ZiyaASTEnhancer:
                 continue
 
             try:
-                cached = cached_files.get(file_path)
-                if cached and is_fresh(cached, file_path):
-                    cache_hits += 1
-                    # Already materialised by _hydrate_from_cache; a second
-                    # from_dict for every unchanged file was ~4 s.
+                meta = self._file_meta.get(file_path)
+                unified_ast = None
+                if meta and is_fresh(meta, file_path):
                     unified_ast = self.ast_cache.get(file_path)
-                    if unified_ast is None:
-                        unified_ast = UnifiedAST.from_dict(cached["ast"])
-                    # is_fresh just confirmed mtime/size; the entry is reused
-                    # as-is rather than rebuilt through to_dict().
-                    cache_entries[file_path] = cached
+                if unified_ast is not None:
+                    cache_hits += 1
                 else:
                     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                         file_content = f.read()
@@ -220,19 +275,17 @@ class ZiyaASTEnhancer:
                     reparsed += 1
                     try:
                         st = os.stat(file_path)
-                        cache_entries[file_path] = {
-                            "mtime": st.st_mtime,
-                            "size": st.st_size,
-                            "ast": unified_ast.to_dict(),
-                        }
+                        self._file_meta[file_path] = {"mtime": st.st_mtime, "size": st.st_size}
                     except OSError:
-                        pass
+                        self._file_meta.pop(file_path, None)
 
                 self.ast_cache[file_path] = unified_ast
 
-                engine = self.query_engines.get(file_path)
-                if engine is None or engine.ast is not unified_ast:
-                    self.query_engines[file_path] = ASTQueryEngine(unified_ast)
+                # A per-file engine built for the previous AST is stale; the
+                # next request builds one for the new AST.
+                engine = dict.get(self.query_engines, file_path)
+                if engine is not None and engine.ast is not unified_ast:
+                    self.query_engines.pop(file_path, None)
                 # Not merged into project_ast here: merge() keeps the FIRST
                 # node per id, so a re-parsed file would lose to the stale
                 # hydrated copy.  The project AST is rebuilt below instead.
@@ -255,6 +308,8 @@ class ZiyaASTEnhancer:
             for stale in [fp for fp in self.ast_cache if fp not in seen]:
                 self.ast_cache.pop(stale, None)
                 self.query_engines.pop(stale, None)
+                self._file_meta.pop(stale, None)
+                pruned += 1
 
         # Rebuild the project-wide AST from the final per-file set and swap
         # it in whole, so readers see either the hydrated or the fresh
@@ -273,10 +328,10 @@ class ZiyaASTEnhancer:
 
         # Persist cache to disk for next startup — unless it is already
         # current (nothing re-parsed, no files added or removed).
-        if reparsed == 0 and set(cache_entries) == set(cached_files):
+        if not (reparsed or pruned):
             logger.info("AST cache unchanged, skipping save")
         else:
-            save_cache(abs_codebase, cache_entries)
+            save_cache(abs_codebase, _CacheEntries(self.ast_cache, self._file_meta))
 
     def process_codebase(self, codebase_dir: str, ignored_patterns: Optional[List[str]] = None, max_depth: int = 15) -> Dict[str, Any]:
         """

@@ -7,14 +7,60 @@ allowing consistent handling of code structures across different programming lan
 
 import json
 from typing import Dict, List, Optional, Any, Tuple, Set
-import uuid
+import itertools
+import sys
 import logging
 
 logger = logging.getLogger(__name__)
 
+# Node ids are integers from one process-wide counter: unique across every
+# AST in the process (the project AST is a merge of the per-file ones), and
+# a few bytes each.  They were uuid4 strings, 36 characters stored four
+# times per node and edge, which was 42% of the disk cache.  Ids are not
+# stable across processes; the disk form uses per-file row numbers.
+_new_id = itertools.count(1).__next__
+
+_SCALAR_TYPES = frozenset((str, int, float, bool, type(None)))
+
+
+def _attr_key(attrs: Dict[str, Any]) -> Optional[tuple]:
+    """Key under which equal attribute dicts are stored once, or None when
+    a value is a container (those are stored per node).  The value's type
+    is part of the key because ``1 == True == 1.0``."""
+    key = []
+    for k, v in attrs.items():
+        c = v.__class__
+        if c not in _SCALAR_TYPES:
+            return None
+        key.append((k, c, v))
+    return tuple(key)
+
+
+class _SharedAttrs(dict):
+    """Attributes of a node or edge loaded from the disk cache.
+
+    One instance serves every node of the file that has the same
+    attributes (603k nodes had 33k distinct values), so it is read-only:
+    a write through one node would show on all the others.  To change a
+    node's attributes, assign it a new dict (``node.attributes = {...}``).
+    Reads, ``repr`` and ``json.dumps`` are those of a plain dict.
+    """
+
+    __slots__ = ()
+
+    def _read_only(self, *args, **kwargs):
+        raise TypeError(
+            "attributes loaded from the AST cache are shared between nodes and "
+            "read-only; assign a new dict to .attributes instead")
+
+    __setitem__ = __delitem__ = __ior__ = _read_only
+    clear = pop = popitem = setdefault = update = _read_only
+
 class SourceLocation:
     """Represents a location in source code."""
-    
+
+    __slots__ = ('file_path', 'start_line', 'start_column', 'end_line', 'end_column')
+
     def __init__(self, file_path: str, start_line: int, start_column: int, 
                  end_line: int, end_column: int):
         """
@@ -57,7 +103,20 @@ class SourceLocation:
 
 class Node:
     """Represents a node in the unified AST."""
-    
+
+    __slots__ = ('node_id', 'node_type', 'name', 'source_location', '_attributes')
+
+    @property
+    def attributes(self) -> Dict[str, Any]:
+        # Created on first access, so a node without attributes holds no dict.
+        if self._attributes is None:
+            self._attributes = {}
+        return self._attributes
+
+    @attributes.setter
+    def attributes(self, value: Optional[Dict[str, Any]]) -> None:
+        self._attributes = value or None
+
     def __init__(self, node_id: str, node_type: str, name: str, 
                  source_location: SourceLocation, attributes: Optional[Dict[str, Any]] = None):
         """
@@ -74,7 +133,7 @@ class Node:
         self.node_type = node_type
         self.name = name
         self.source_location = source_location
-        self.attributes = attributes or {}
+        self._attributes = attributes or None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
@@ -83,7 +142,7 @@ class Node:
             'node_type': self.node_type,
             'name': self.name,
             'source_location': self.source_location.to_dict(),
-            'attributes': self.attributes
+            'attributes': self._attributes or {}
         }
     
     @classmethod
@@ -100,7 +159,21 @@ class Node:
 
 class Edge:
     """Represents an edge between nodes in the unified AST."""
-    
+
+    __slots__ = ('source_id', 'target_id', 'edge_type', '_attributes')
+
+    @property
+    def attributes(self) -> Dict[str, Any]:
+        # Created on first access: most edges have none, and an empty dict
+        # per edge was 64 bytes times every edge in the index.
+        if self._attributes is None:
+            self._attributes = {}
+        return self._attributes
+
+    @attributes.setter
+    def attributes(self, value: Optional[Dict[str, Any]]) -> None:
+        self._attributes = value or None
+
     def __init__(self, source_id: str, target_id: str, edge_type: str, 
                  attributes: Optional[Dict[str, Any]] = None):
         """
@@ -115,7 +188,7 @@ class Edge:
         self.source_id = source_id
         self.target_id = target_id
         self.edge_type = edge_type
-        self.attributes = attributes or {}
+        self._attributes = attributes or None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary representation."""
@@ -123,7 +196,7 @@ class Edge:
             'source_id': self.source_id,
             'target_id': self.target_id,
             'edge_type': self.edge_type,
-            'attributes': self.attributes
+            'attributes': self._attributes or {}
         }
     
     @classmethod
@@ -164,7 +237,7 @@ class UnifiedAST:
         Returns:
             ID of the created node
         """
-        node_id = str(uuid.uuid4())
+        node_id = _new_id()
         node = Node(node_id, node_type, name, source_location, attributes)
         self.nodes[node_id] = node
         return node_id
@@ -206,10 +279,117 @@ class UnifiedAST:
         """Reconstruct from a plain dict (inverse of to_dict)."""
         ast = cls()
         ast.metadata = data.get('metadata', {})
-        for nid, nd in data.get('nodes', {}).items():
-            ast.nodes[nid] = Node.from_dict(nd)
+        # Keyed by the node's own id, not the mapping key: JSON turns an
+        # integer key into a string, and edges refer to the id.
+        for nd in data.get('nodes', {}).values():
+            node = Node.from_dict(nd)
+            ast.nodes[node.node_id] = node
         for ed in data.get('edges', []):
             ast.edges.append(Edge.from_dict(ed))
+        return ast
+
+    def to_compact(self) -> dict:
+        """Serialize for the disk cache.
+
+        ``{"m": metadata, "t": [type names], "a": [attribute dicts],
+        "n": [node rows], "e": [edge rows]}``.
+        A node row is ``[type, name, start_line, start_column, end_line,
+        end_column]``, then an index into ``a`` when it has attributes (-1
+        when it has none but a path follows), then its file path when that
+        differs from ``metadata['file_path']``.  An edge row is ``[source
+        row, target row, type]`` plus an index into ``a`` when it has
+        attributes.  ``type`` indexes ``t``; node references are row
+        numbers, so the form carries no ids.  Attribute dicts whose values
+        are all scalars are stored once per file however many nodes have
+        them.  Same content as ``to_dict`` at about a sixth of the size.
+        """
+        path = self.metadata.get('file_path')
+        types: List[str] = []
+        type_ix: Dict[str, int] = {}
+
+        def tix(name: str) -> int:
+            i = type_ix.get(name)
+            if i is None:
+                i = type_ix[name] = len(types)
+                types.append(name)
+            return i
+
+        table: List[dict] = []
+        by_id: Dict[int, int] = {}
+        by_value: Dict[tuple, int] = {}
+
+        def aix(attrs: dict) -> int:
+            # by_id first: an index loaded from the cache already shares its
+            # dicts, and those need no key built.
+            i = by_id.get(id(attrs))
+            if i is None:
+                key = _attr_key(attrs)
+                i = by_value.get(key) if key is not None else None
+                if i is None:
+                    i = len(table)
+                    table.append(attrs)
+                    if key is not None:
+                        by_value[key] = i
+                by_id[id(attrs)] = i
+            return i
+
+        rows: List[list] = []
+        row_of: Dict[Any, int] = {}
+        for nid, n in self.nodes.items():
+            row_of[nid] = len(rows)
+            loc = n.source_location
+            row = [tix(n.node_type), n.name, loc.start_line, loc.start_column,
+                   loc.end_line, loc.end_column]
+            if loc.file_path != path:
+                row.append(aix(n._attributes) if n._attributes else -1)
+                row.append(loc.file_path)
+            elif n._attributes:
+                row.append(aix(n._attributes))
+            rows.append(row)
+        edges: List[list] = []
+        for e in self.edges:
+            src, dst = row_of.get(e.source_id), row_of.get(e.target_id)
+            if src is None or dst is None:
+                continue  # endpoint not in this AST; merge() drops these too
+            row = [src, dst, tix(e.edge_type)]
+            if e._attributes:
+                row.append(aix(e._attributes))
+            edges.append(row)
+        return {'m': self.metadata, 't': types, 'a': table, 'n': rows, 'e': edges}
+
+    @classmethod
+    def from_compact(cls, data: dict) -> 'UnifiedAST':
+        """Rebuild from ``to_compact`` output, with fresh process-unique ids.
+
+        The file path is one string shared by every node of the file, and
+        type and name strings are interned, so repeated values cost one
+        object.  Attribute dicts come back as shared, read-only
+        ``_SharedAttrs``.  Raises on input that is not in the compact form.
+        """
+        ast = cls()
+        ast.metadata = data.get('m') or {}
+        path = ast.metadata.get('file_path')
+        intern = sys.intern
+        types = [intern(t) for t in data['t']]
+        table = [_SharedAttrs(a) for a in data['a']]
+        ids: List[int] = []
+        nodes = ast.nodes
+        for row in data['n']:
+            nid = _new_id()
+            ids.append(nid)
+            name = row[1]
+            if type(name) is str:
+                name = intern(name)
+            extra = len(row)
+            nodes[nid] = Node(
+                nid, types[row[0]], name,
+                SourceLocation(row[7] if extra > 7 else path,
+                               row[2], row[3], row[4], row[5]),
+                table[row[6]] if extra > 6 and row[6] >= 0 else None)
+        append = ast.edges.append
+        for row in data['e']:
+            append(Edge(ids[row[0]], ids[row[1]], types[row[2]],
+                        table[row[3]] if len(row) > 3 else None))
         return ast
 
     def to_json(self) -> str:
@@ -237,19 +417,7 @@ class UnifiedAST:
         Returns:
             UnifiedAST instance
         """
-        data = json.loads(json_data)
-        ast = cls()
-        ast.metadata = data['metadata']
-        
-        for node_id, node_data in data['nodes'].items():
-            node = Node.from_dict(node_data)
-            ast.nodes[node_id] = node
-        
-        for edge_data in data['edges']:
-            edge = Edge.from_dict(edge_data)
-            ast.edges.append(edge)
-        
-        return ast
+        return cls.from_dict(json.loads(json_data))
     
     def merge(self, other: 'UnifiedAST') -> None:
         """

@@ -5,6 +5,7 @@ This module provides capabilities for querying and analyzing unified ASTs,
 enabling semantic-aware code search and analysis.
 """
 
+from functools import cached_property
 from typing import Dict, List, Optional, Set, Any, Tuple
 import re
 
@@ -48,24 +49,40 @@ class ASTQueryEngine:
                 self.file_index[file_path] = []
             self.file_index[file_path].append(node_id)
         
-        # Build edge indices
-        self.outgoing_edges: Dict[str, List[Edge]] = {}
-        self.incoming_edges: Dict[str, List[Edge]] = {}
+        # Edges by type.  The per-node edge lists (outgoing_edges,
+        # incoming_edges) are built on first use: for a 600k-node project
+        # they were 900k lists and 117 MB, and only find_patterns reads them.
         self.edge_type_index: Dict[str, List[Edge]] = {}
-        
         for edge in self.ast.edges:
-            if edge.source_id not in self.outgoing_edges:
-                self.outgoing_edges[edge.source_id] = []
-            self.outgoing_edges[edge.source_id].append(edge)
-            
-            if edge.target_id not in self.incoming_edges:
-                self.incoming_edges[edge.target_id] = []
-            self.incoming_edges[edge.target_id].append(edge)
-
             if edge.edge_type not in self.edge_type_index:
                 self.edge_type_index[edge.edge_type] = []
             self.edge_type_index[edge.edge_type].append(edge)
-    
+
+    @cached_property
+    def outgoing_edges(self) -> Dict[Any, List[Edge]]:
+        """Edges by source node id, built on first access."""
+        index: Dict[Any, List[Edge]] = {}
+        for edge in self.ast.edges:
+            index.setdefault(edge.source_id, []).append(edge)
+        return index
+
+    @cached_property
+    def incoming_edges(self) -> Dict[Any, List[Edge]]:
+        """Edges by target node id, built on first access."""
+        index: Dict[Any, List[Edge]] = {}
+        for edge in self.ast.edges:
+            index.setdefault(edge.target_id, []).append(edge)
+        return index
+
+    @cached_property
+    def _parent_of(self) -> Dict[Any, Any]:
+        """Containing node id by node id: the source of the first 'contains'
+        edge into each node.  Built on first access."""
+        parents: Dict[Any, Any] = {}
+        for edge in self.edge_type_index.get("contains", ()):
+            parents.setdefault(edge.target_id, edge.source_id)
+        return parents
+
     def find_definitions(self, name: str) -> List[Node]:
         """
         Find all definitions of a symbol.
@@ -239,27 +256,16 @@ class ASTQueryEngine:
             List of containing scope nodes, from innermost to outermost
         """
         scopes = []
+        parents = self._parent_of
+        nodes = self.ast.nodes
         current_id = node_id
-        
-        # Follow "contained_by" edges to find containing scopes
         while True:
-            containing_edges = [
-                edge for edge in self.incoming_edges.get(current_id, [])
-                if edge.edge_type == "contains"
-            ]
-            
-            if not containing_edges:
+            parent_id = parents.get(current_id)
+            if parent_id is None or parent_id not in nodes:
                 break
-                
-            # Get the containing scope
-            parent_id = containing_edges[0].source_id
-            if parent_id in self.ast.nodes:
-                parent_node = self.ast.nodes[parent_id]
-                scopes.append(parent_node)
-                current_id = parent_id
-            else:
-                break
-        
+            scopes.append(nodes[parent_id])
+            current_id = parent_id
+
         return scopes
     
     def find_functions(self) -> List[Node]:
@@ -347,14 +353,15 @@ class ASTQueryEngine:
         
         # Strategy 1: Edge-based lookup (imports edges)
         dependencies = set()
-        for node_id in file_nodes:
-            for edge in self.outgoing_edges.get(node_id, []):
-                if edge.edge_type == "imports" and edge.target_id in self.ast.nodes:
-                    target_node = self.ast.nodes[edge.target_id]
-                    target_file = target_node.source_location.file_path
+        import_edges = self.edge_type_index.get("imports")
+        if import_edges:
+            in_file = set(file_nodes)
+            for edge in import_edges:
+                if edge.source_id in in_file and edge.target_id in self.ast.nodes:
+                    target_file = self.ast.nodes[edge.target_id].source_location.file_path
                     if target_file != file_path:
                         dependencies.add(target_file)
-        
+
         # Strategy 2: Fall back to import node attributes when no edges found.
         # Parsers create import nodes with 'module' attributes but don't always
         # create "imports" edges to the target file's module node.
