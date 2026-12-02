@@ -102,7 +102,9 @@ describe('images that leave the page are white in light mode', () => {
         expect(at).toBeGreaterThan(-1);
         const body = src.slice(at, src.indexOf('\n}\n', at));
         expect(body).toContain('plotlyExportLayout(gd.layout, isDarkMode)');
-        expect(body).toContain('Plotly.toImage({ data: gd.data, layout }, opts)');
+        // A figure object carries no config; the local basemap URL goes with it.
+        expect(body).toContain(
+            'Plotly.toImage({ data: gd.data, layout, config: { topojsonURL: PLOTLY_TOPOJSON_URL } }, opts)');
         // Unchanged layout: the live plot is exported as before.
         expect(body).toContain('Plotly.toImage(gd, opts)');
     });
