@@ -179,12 +179,13 @@ def test_installer_combines_links_with_other_targets():
     pip.assert_called_once_with(["--data"], dry_run=False)
 
 
-def test_links_is_not_part_of_all_and_is_known_to_the_registry():
+def test_links_is_part_of_all_but_never_refreshed_and_is_known_to_the_registry():
     from app.utils import install_extras as ie
     from app.utils.extras_registry import BY_KEY, install_command
     x = BY_KEY["links"]
     assert x.kind == "handler" and x.target == "--links"
-    assert x.default_in_all is False and x.auto_refresh is False
+    # In the explicit default run (2026-11-19), never in the startup refresh.
+    assert x.default_in_all is True and x.auto_refresh is False
     assert "--links" not in ie.SCRIPT_TARGETS
     assert "--links" not in ie._script_targets_requested(["--all"])
     assert "--links" not in ie.default_python_extras()

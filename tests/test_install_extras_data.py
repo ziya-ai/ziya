@@ -24,6 +24,10 @@ def _nothing_preinstalled(monkeypatch):
     # These tests are about what the installer DOES for a target; the
     # already-installed short-circuit is covered by its own tests below.
     monkeypatch.setattr(ie, "python_extra_installed", lambda t: False)
+    # The bare / --all runs here also cover the ziya:// handler; never let a
+    # test register one with the OS.  Its own tests are in
+    # test_extras_banner_explicit_targets.py and test_protocol_handler.py.
+    monkeypatch.setattr(ie, "_default_handler_targets", lambda: [])
 
 
 @pytest.fixture

@@ -180,7 +180,8 @@ def test_install_outcome_is_logged_and_import_caches_dropped(home, monkeypatch):
 
 
 def test_every_extra_is_in_the_default_run():
-    """'Install everything with: ziya-install-extras' must be literally true."""
+    """'Install everything with: ziya-install-extras' must be literally true:
+    every extra, the ziya:// handler included, is in the bare run."""
     assert all(x.default_in_all for x in er.REGISTRY), [x.key for x in er.REGISTRY if not x.default_in_all]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sys, "platform", "darwin")
