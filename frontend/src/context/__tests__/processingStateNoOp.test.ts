@@ -33,8 +33,12 @@ function body(start: string, end: string): string {
 describe('updateProcessingState', () => {
     const update = body('const updateProcessingState = useCallback', '}, []);');
 
-    it('returns the previous Map when the state is unchanged', () => {
-        expect(update).toMatch(/prev\.get\(conversationId\)\?\.state === state\)\s*return prev/);
+    it('returns the previous Map when the state is unchanged and recently stamped', () => {
+        // lastUpdated feeds the sidebar's "time since last activity", so an
+        // unchanged state is still re-stamped once it is 30 s old
+        // (2026-11-02, ziya://chat/a697c9f8-868b-4da5-8706-3c77db3203d3/3).
+        expect(update).toMatch(
+            /cur\?\.state === state && Date\.now\(\) - cur\.lastUpdated < 30_000\)\s*return prev/);
     });
 
     it('still writes a new Map on a real transition', () => {
@@ -58,6 +62,21 @@ describe('updateProcessingState', () => {
         const moved = make('c1', 'processing_tools')(first);
         expect(moved).not.toBe(first);
         expect(moved.get('c1').state).toBe('processing_tools');
+
+        // Same state again, but the stamp is 30 s old: one refresh, so a long
+        // text stream re-renders once per half minute, not once per chunk.
+        const stamped = first.get('c1').lastUpdated;
+        const now = jest.spyOn(Date, 'now');
+        try {
+            now.mockReturnValue(stamped + 29_999);
+            expect(make('c1', 'idle')(first)).toBe(first);
+            now.mockReturnValue(stamped + 30_000);
+            const refreshed = make('c1', 'idle')(first);
+            expect(refreshed).not.toBe(first);
+            expect(refreshed.get('c1')).toEqual({ state: 'idle', lastUpdated: stamped + 30_000 });
+        } finally {
+            now.mockRestore();
+        }
     });
 });
 
