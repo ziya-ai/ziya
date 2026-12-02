@@ -369,6 +369,10 @@ def missing_feature_lines() -> List[str]:
     from .extras_registry import REGISTRY, installing_keys  # local: the registry imports this module
     lines: List[str] = []
     targets: List[str] = []
+    # Missing extras the bare command skips (default_in_all=False, e.g.
+    # --links): the banner's command must name them, or following its advice
+    # reports "Nothing to do" while the gap stays.
+    explicit: List[str] = []
     busy = set(installing_keys())
     installing = []
     for x in REGISTRY:
@@ -385,13 +389,25 @@ def missing_feature_lines() -> List[str]:
             continue
         lines.append(f"  • {x.title} ({x.enables.rstrip('.')}): missing {missing}.")
         targets.append(x.target)
+        if not x.default_in_all:
+            explicit.append(x.target)
     if installing and not lines:
         return [f"  Installing in the background: {', '.join(installing)}."]
     if installing:
         lines.insert(0, f"  Installing in the background: {', '.join(installing)}.")
     if targets:
-        lines.append(f"  Install everything with:  {INSTALL_CMD}")
-        lines.append(f"  (or one at a time: {INSTALL_CMD} {' / '.join(targets)}; --dry-run shows the plan)")
+        if len(targets) == 1:
+            lines.append(f"  Install it with:  {INSTALL_CMD} {targets[0]}   (--dry-run shows the plan)")
+        else:
+            if not explicit:
+                cmd = INSTALL_CMD
+            elif len(explicit) == len(targets):
+                cmd = f"{INSTALL_CMD} {' '.join(explicit)}"
+            else:
+                # A handler flag alone suppresses the default run; --all keeps it.
+                cmd = f"{INSTALL_CMD} --all {' '.join(explicit)}"
+            lines.append(f"  Install everything with:  {cmd}")
+            lines.append(f"  (or one at a time: {INSTALL_CMD} {' / '.join(targets)}; --dry-run shows the plan)")
         lines.append("  Opted-in extras that go missing after an upgrade are re-installed at startup;")
         lines.append("  the Settings page (System Information) can install the rest.")
     return lines

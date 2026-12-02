@@ -172,9 +172,13 @@ REGISTRY: List[Extra] = [
         kind="handler",
         status_fn=lambda: _protocol_handler().status(),
         platforms=("darwin", "linux", "win32"),
-        # Changes an OS-level registration and bakes in one server's port:
-        # only ever on explicit request, never as part of --all or a refresh.
-        default_in_all=False, auto_refresh=False,
+        # Part of --all: the user typed the install command, the registration
+        # is per-user and reversible (``python -m app.utils.protocol_handler
+        # unregister``), and leaving it out made "Install everything with:
+        # ziya-install-extras" answer "Nothing to do" (2026-11-19).  Never
+        # refreshed at startup: that would change an OS setting unasked, and
+        # it bakes in one server's port.
+        auto_refresh=False,
     ),
 ]
 

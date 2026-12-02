@@ -154,15 +154,60 @@ def run(args: List[str]) -> int:
     args = list(args)
     if "--help" in args or "-h" in args:
         return _run_script(args)
+    # No target, or --all, means every extra -- the OS handler included.
+    wants_all = "--all" in args or not any(
+        a in PYTHON_EXTRAS or a in SCRIPT_TARGETS or a in HANDLER_TARGETS for a in args)
+    if wants_all:
+        args = args + [t for t in _default_handler_targets() if t not in args]
     # OS-level ziya:// link registration (protocol_handler.py).  Handled
     # here, like the pip targets, so the shell script never sees --links or
-    # its --port argument.  Never part of --all: it changes an OS
-    # registration and fixes one server's port.
+    # its --port argument.
     args, handler_rc = _run_handler_targets(args)
-    if handler_rc is not None and not any(
+    if handler_rc is not None and not wants_all and not any(
             a in PYTHON_EXTRAS or a in SCRIPT_TARGETS for a in args):
         return handler_rc
-    return _run_pip_and_script(args) or (handler_rc or 0)
+    rc = _run_pip_and_script(args) or (handler_rc or 0)
+    if wants_all:
+        _note_skipped_extras(args)
+    return rc
+
+
+def _default_handler_targets() -> List[str]:
+    """Handler targets a default run covers on this platform and that are not
+    already in place (a registered one is reported, not redone: re-running
+    would silently repoint it at the default port)."""
+    out: List[str] = []
+    for x in _REGISTRY:
+        if x.kind != "handler" or not x.default_in_all or not x.supported():
+            continue
+        try:
+            missing = x.missing()
+        except Exception:  # noqa: BLE001 -- a probe must not fail the install
+            missing = "unknown"
+        if missing is None:
+            print(f"ok already installed: {x.target}", flush=True)
+        else:
+            out.append(x.target)
+    return out
+
+
+def _note_skipped_extras(args: List[str]) -> None:
+    """After a default (--all / no-target) run, name the missing extras it
+    deliberately skips.  Without this the run ends "Nothing to do" while the
+    startup banner still lists, say, ziya:// links as missing."""
+    if not ("--all" in args or not any(
+            a in PYTHON_EXTRAS or a in SCRIPT_TARGETS for a in args)):
+        return
+    for x in _REGISTRY:
+        if x.default_in_all or not x.supported():
+            continue
+        try:
+            missing = x.missing()
+        except Exception:  # noqa: BLE001 -- a probe must not fail the install
+            continue
+        if missing:
+            print(f"\nNot part of the default run: {x.title} ({missing}).")
+            print(f"  Installed only on request:  ziya-install-extras {x.target}", flush=True)
 
 
 def _run_pip_and_script(args: List[str]) -> int:
