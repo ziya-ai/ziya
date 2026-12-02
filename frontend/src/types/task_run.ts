@@ -262,6 +262,25 @@ export interface SteerNote {
   delivered_at: number | null;
 }
 
+/**
+ * Operator control on one block of a live run (app/utils/block_controls.py).
+ * Covers the block and everything beneath it.  ``pause`` holds it,
+ * ``skip`` abandons its current (or next) execution once, ``bypass``
+ * skips every execution until cleared.
+ */
+export type BlockControlAction = 'pause' | 'skip' | 'bypass';
+
+export interface BlockControl {
+  action: BlockControlAction;
+  /** Epoch ms the control was set. */
+  requested_at: number;
+  /** pause only: the executor is actually stopped at it. */
+  holding?: boolean;
+}
+
+/** Controls on a run, keyed by block id. */
+export type BlockControls = Record<string, BlockControl>;
+
 export interface TaskRun {
   id: string;
   card_id: string;
