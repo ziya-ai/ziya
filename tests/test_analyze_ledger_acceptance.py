@@ -198,7 +198,7 @@ def test_a_document_cites_the_imported_claims(imported):
             "the median host lost {{claim:s1.outage.distribution.median|fmt=.1f}} s.")
     out, report = resolve_claim_citations(
         body, {"evidence": {"namespace": NS, "policy": "strict"}},
-        project_root=str(imported["root"]))
+        project_root=str(imported["root"]), markup=None)
     assert report is not None and not report.missing
     assert "{{claim:" not in out and "⟦missing" not in out
     assert "27 s in total" in out and "median host lost 5.0 s." in out
