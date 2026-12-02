@@ -383,7 +383,12 @@ describe('Round Harp 1 (fixture)', () => {
       expect(overlapsX && insideY).toBe(false);
     }
     // ...and it ends left of the m33 first note (the source puts it by the barline).
-    const noteAfter = heads(c).filter((h) => h.x > bx + bw).sort((a, b) => a.x - b.x)[0];
+    // Only the box's own system counts: a notehead on another line that
+    // happens to share the x says nothing about this bar.  The box sits just
+    // above its system's top staff, and both staves lie within 260px below.
+    const sameSystem = heads(c).filter((h) => h.y > by - 20 && h.y < by + 260);
+    expect(sameSystem.length).toBeGreaterThan(0);
+    const noteAfter = sameSystem.filter((h) => h.x > bx + bw).sort((a, b) => a.x - b.x)[0];
     expect(noteAfter.x - (bx + bw)).toBeGreaterThan(15);
   });
   it('each "l.h." label sits beside the lower-staff note it names', async () => {
