@@ -98,8 +98,40 @@ decay. No prompts, no confirmations.
    successful write: small file → `auto` owner, **included**; large file →
    `auto` owner, **handle**, registered with `FileStateManager` using the
    pre-write content as the baseline. File index shows the tier.
+   *Added 2026-11-20*, after auto files accumulated across a conversation
+   and the children spawned from it until no prompt fit:
+   - **Aggregate budget.** A write is included only while the conversation's
+     auto files stay within `contextManagement.auto_add_aggregate_budget`
+     (the setting the browser's diff auto-add already used). Past it the
+     file is tracked with `reason: "budget"`.
+   - **Clear.** `clear_auto_added` removes every `auto` file from the record
+     (`DELETE …/chats/{id}/auto-context`); the Files panel's "Remove N
+     auto-added" button calls it and lists the record's files alongside the
+     tab's own (`AutoAddedFilesButton.tsx`). Before this the button read
+     only the tab's list, which server-added files never entered.
+   - **Tab selection.** A write is mirrored into the tab's file selection
+     only for the conversation on screen. The selection is per tab and is
+     sent with every conversation's turns, so mirroring a background
+     child's writes put them in every other conversation's prompt.
+   - **Spawned children** keep `_autoAddedFiles` / `_modelAddedFiles` for
+     the files they inherit, in both the fork and the handoff shape.
+   The spawning turn's file selection is copied to each child's
+   `additionalFiles` with no owner, so in the child those files read as
+   user-pinned. *2026-11-20:* `context_remove_file` removes a file of any
+   owner, so the child's model can drop them.
+   *Added 2026-11-20:* the model sees and edits the whole inclusion list.
+   `context_list_files` lists the window's selection as well as the record;
+   `context_remove_file` on a selected file records it in
+   `_modelRemovedFiles`, and the prompt builder drops it from the selection
+   for that conversation. The tab on screen unchecks the file; the first
+   turn that arrives without it clears the record, so a re-check by the
+   user is honoured. A tab not showing the conversation is left alone.
 2. **Decay and pressure-driven demotion** for `model` and `auto` files, with
    batching for cache stability, and reads counted as accesses.
+   *Built 2026-11-22* as the context budget in `design/context-scopes.md`
+   (`app/utils/context_budget.py`): staleness is the last turn a file was
+   used, not a decaying score; demotion runs when the prompt is assembled;
+   there is no dropped tier and no promotion on read.
 3. **Generalize handles** beyond files: large tool results and old turns
    collapse to handles resolvable through the existing chat-history tools.
 
