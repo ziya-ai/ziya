@@ -259,7 +259,14 @@ class WritePolicyManager:
                 overrides.setdefault('safe_write_paths', []).extend(proj_paths)
             if proj_patterns:
                 overrides.setdefault('allowed_write_patterns', []).extend(proj_patterns)
+        # Parent-authoritative direct_write_mode (same channel discipline as
+        # the paths above). Only "all_files" is meaningful to the shell:
+        # "new_files" has no reliable reading for mv / rm / sed -i.
+        from app.config.scope_canonical import PROJECT_DIRECT_WRITE_MODE_ENV_KEY
+        if env_map.get(PROJECT_DIRECT_WRITE_MODE_ENV_KEY, '').strip() == "all_files":
+            overrides['direct_write_mode'] = "all_files"
         if overrides:
+            self._env_overrides.append(copy.deepcopy(overrides))
             self._merge(overrides)
 
     def _merge(self, overrides: Dict[str, Any]) -> None:
@@ -362,7 +369,31 @@ class WritePolicyManager:
             return False
         if self.is_server_only_path(target_path, root):
             return False
-        return self._check_path(target_path, root)
+        if self._check_path(target_path, root):
+            return True
+        return self._all_files_admits(target_path, root)
+
+    def _all_files_admits(self, target_path: str, project_root: str) -> bool:
+        """True when direct_write_mode is ``all_files`` and *target_path*
+        resolves inside the project, outside ``.git``.
+
+        This is what lets shell writes (cp, mv, rm, sed -i, redirections)
+        follow the mode file_write already honours. Symlinks are resolved on
+        both sides so a link inside the project cannot carry a write out of
+        it, and ``.git`` stays closed as it is for file_write.
+        """
+        if self._policy.get("direct_write_mode") != "all_files":
+            return False
+        if not project_root or not target_path:
+            return False
+        raw = os.path.expanduser(str(target_path).strip().strip("'\""))
+        candidate = raw if os.path.isabs(raw) else os.path.join(project_root, raw)
+        resolved = os.path.realpath(candidate)
+        root = os.path.realpath(project_root)
+        if resolved != root and not resolved.startswith(root + os.sep):
+            return False
+        rel = os.path.relpath(resolved, root)
+        return ".git" not in rel.split(os.sep)
 
     def is_direct_write_allowed(
         self,

@@ -824,7 +824,9 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
                         <strong>Direct File Write Mode</strong>
                         <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>
                             Controls whether the AI can write files directly within this project using <code>file_write</code>,
-                            beyond the safe paths and patterns above. Shell write restrictions are unaffected.
+                            beyond the safe paths and patterns above. <em>All files</em> also lets shell commands
+                            (<code>cp</code>, <code>mv</code>, <code>rm</code>, <code>sed -i</code>, redirections) write anywhere in the project;
+                            restart the shell server after changing it. <em>New files</em> applies to <code>file_write</code> only.
                         </div>
                         <div style={{ display: 'flex', gap: 8, marginBottom: 4 }}>
                             {([

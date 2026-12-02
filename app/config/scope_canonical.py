@@ -81,6 +81,13 @@ SIG_ENV_KEY = "ZIYA_SCOPE_SIG"
 # overwritten before the subprocess sees it. See manager._apply_project_write_paths.
 PROJECT_WRITE_PATHS_ENV_KEY = "ZIYA_PROJECT_WRITE_PATHS"
 
+# Companion to PROJECT_WRITE_PATHS_ENV_KEY: carries the project's
+# direct_write_mode to the shell, and only the value "all_files". Same trust
+# argument and the same set-or-delete discipline in the manager: file_write
+# already writes any project file under that mode, so letting cp/mv/rm do so
+# grants nothing new. Not in _LIST_FIELDS / ESCALATION_ENV_KEYS.
+PROJECT_DIRECT_WRITE_MODE_ENV_KEY = "ZIYA_PROJECT_DIRECT_WRITE_MODE"
+
 # Privilege-bearing list-valued env fields. Anything NOT named here is not gated
 # (descriptions, timeouts, view prefs, etc. flow freely).
 _LIST_FIELDS = (

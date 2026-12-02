@@ -583,11 +583,15 @@ class MCPManager:
         workspace root, so concurrent shell spawns for different projects never
         bleed each other's paths.
         """
-        from app.config.scope_canonical import PROJECT_WRITE_PATHS_ENV_KEY
+        from app.config.scope_canonical import (
+            PROJECT_DIRECT_WRITE_MODE_ENV_KEY,
+            PROJECT_WRITE_PATHS_ENV_KEY,
+        )
         # Always clear any inbound (possibly config-forged) value first so a
         # value hand-written into mcp_config.json can never survive to the
         # subprocess. Only the shell server receives the channel.
         server_env.pop(PROJECT_WRITE_PATHS_ENV_KEY, None)
+        server_env.pop(PROJECT_DIRECT_WRITE_MODE_ENV_KEY, None)
         if server_name != "shell":
             return
         project_root = (
@@ -616,6 +620,10 @@ class MCPManager:
         deduped = [e for e in entries if e and not (e in seen or seen.add(e))]
         if deduped:
             server_env[PROJECT_WRITE_PATHS_ENV_KEY] = ",".join(deduped)
+        # "All files" lets file_write write any project file; forward it so
+        # shell writes (cp, mv, rm, ...) get the same reach.
+        if policy.get("direct_write_mode") == "all_files":
+            server_env[PROJECT_DIRECT_WRITE_MODE_ENV_KEY] = "all_files"
 
     def _get_lifecycle_lock(self) -> asyncio.Lock:
         """Return the process-wide lifecycle lock, creating it lazily on the
