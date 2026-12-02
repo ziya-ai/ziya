@@ -1,0 +1,284 @@
+{
+ "reasoning": {
+  "version": 1,
+  "category": "cyber",
+  "explanation": "This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy. To learn more, see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback.",
+  "meaning": "The request could enable cyber harm, such as malware or exploit development.",
+  "note": "Benign security work can also trigger this category.",
+  "headline": "Stopped by the provider's safety classifier",
+  "when": "The response was stopped 10 s in, while the model was reasoning; no answer text was produced.",
+  "summary": "Stopped by the provider's safety classifier (category: cyber). The response was stopped 10 s in, while the model was reasoning; no answer text was produced. Provider's explanation: This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy. To learn more, see https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback. Ziya did not retry: a smaller request does not change this kind of refusal. Options: reword the request, send it to a different model, or mute the declined message so later turns do not resend it.",
+  "phase": "reasoning",
+  "iteration": 0,
+  "elapsedSeconds": 141.2,
+  "streamedSeconds": 10.2,
+  "streamed": {
+   "thinking": true,
+   "textChars": 0,
+   "toolCalls": 0
+  },
+  "recoverable": false,
+  "retries": 0,
+  "retry": "not_retried_category",
+  "retryText": "Ziya did not retry: a smaller request does not change this kind of refusal.",
+  "tokens": {
+   "input": 2105,
+   "cacheRead": 0,
+   "cacheWrite": 583193,
+   "output": 120
+  },
+  "billing": "partial",
+  "billingText": "The provider documents that a refusal mid-response bills the input tokens and the output already streamed.",
+  "model": "us.anthropic.claude-fable-5-2",
+  "provider": "bedrock",
+  "requestId": "req-123",
+  "sent": {
+   "systemChars": 1063,
+   "fileContextChars": 1013,
+   "conversationChars": 20,
+   "messages": 1,
+   "tools": 143
+  },
+  "newInRequest": {
+   "basis": "first_request",
+   "count": 0,
+   "items": []
+  },
+  "actions": [
+   {
+    "id": "rephrase",
+    "text": "Reword the request, or say what it is for, and send it again. The same request to the same model is usually declined again."
+   },
+   {
+    "id": "switch_model",
+    "text": "Send it to a different model. The provider sets safeguards per model and documents retrying on another model as the way to handle a classifier decline."
+   },
+   {
+    "id": "mute_exchange",
+    "text": "If later turns here are declined too, mute the declined exchange so it is no longer sent with them."
+   },
+   {
+    "id": "report",
+    "text": "If this was a false positive, report it to the provider with the request ID."
+   }
+  ]
+ },
+ "afterTools": {
+  "version": 1,
+  "category": "cyber",
+  "explanation": "Blocked.",
+  "meaning": "The request could enable cyber harm, such as malware or exploit development.",
+  "note": "Benign security work can also trigger this category.",
+  "headline": "Declined by the provider's safety classifier",
+  "when": "The request was declined before any output.",
+  "summary": "Declined by the provider's safety classifier (category: cyber). The request was declined before any output. Provider's explanation: Blocked. Ziya did not retry: a smaller request does not change this kind of refusal. Options: reword the request, send it to a different model, or mute the declined message so later turns do not resend it.",
+  "phase": "before_output",
+  "iteration": 3,
+  "elapsedSeconds": 4.0,
+  "streamedSeconds": null,
+  "streamed": {
+   "thinking": false,
+   "textChars": 0,
+   "toolCalls": 0
+  },
+  "recoverable": false,
+  "retries": 0,
+  "retry": "not_retried_category",
+  "retryText": "Ziya did not retry: a smaller request does not change this kind of refusal.",
+  "tokens": {
+   "input": 2105,
+   "cacheRead": 0,
+   "cacheWrite": 583193,
+   "output": 0
+  },
+  "billing": "none",
+  "billingText": "The provider documents that a refusal in this category before any output is not billed.",
+  "model": "m",
+  "provider": "bedrock",
+  "requestId": null,
+  "sent": {
+   "systemChars": 1063,
+   "fileContextChars": 1013,
+   "conversationChars": 5060,
+   "messages": 3,
+   "tools": 12
+  },
+  "newInRequest": {
+   "basis": "previous_request",
+   "count": 2,
+   "items": [
+    {
+     "kind": "tool_result",
+     "tool": "mcp_fetch",
+     "chars": 5000
+    },
+    {
+     "kind": "tool_result",
+     "tool": "file_read",
+     "chars": 40
+    }
+   ]
+  },
+  "actions": [
+   {
+    "id": "mute_exchange",
+    "text": "The tool output this turn added stays in the conversation. If the next turn is declined as well, mute this turn so that output is no longer sent."
+   },
+   {
+    "id": "rephrase",
+    "text": "Reword the request, or say what it is for, and send it again. The same request to the same model is usually declined again."
+   },
+   {
+    "id": "switch_model",
+    "text": "Send it to a different model. The provider sets safeguards per model and documents retrying on another model as the way to handle a classifier decline."
+   },
+   {
+    "id": "report",
+    "text": "If this was a false positive, report it to the provider."
+   }
+  ]
+ },
+ "midAnswer": {
+  "version": 1,
+  "category": "general_harms",
+  "explanation": "Stopped.",
+  "meaning": "The request falls under a usage-policy area outside the named categories.",
+  "note": "Benign work can also trigger this category.",
+  "headline": "Stopped by the provider's safety classifier",
+  "when": "The response was stopped 12 s in, after 1,234 characters of the answer had streamed; that text is incomplete.",
+  "summary": "Stopped by the provider's safety classifier (category: general_harms). The response was stopped 12 s in, after 1,234 characters of the answer had streamed; that text is incomplete. Provider's explanation: Stopped. Ziya did not retry: a smaller request does not change this kind of refusal. Options: reword the request, send it to a different model, or mute the declined message so later turns do not resend it.",
+  "phase": "answer",
+  "iteration": 0,
+  "elapsedSeconds": 30.0,
+  "streamedSeconds": 12.0,
+  "streamed": {
+   "thinking": true,
+   "textChars": 1234,
+   "toolCalls": 0
+  },
+  "recoverable": false,
+  "retries": 0,
+  "retry": "not_retried_category",
+  "retryText": "Ziya did not retry: a smaller request does not change this kind of refusal.",
+  "tokens": {
+   "input": 2105,
+   "cacheRead": 0,
+   "cacheWrite": 583193,
+   "output": 400
+  },
+  "billing": "partial",
+  "billingText": "The provider documents that a refusal mid-response bills the input tokens and the output already streamed.",
+  "model": "m",
+  "provider": null,
+  "requestId": null,
+  "sent": {
+   "systemChars": 1063,
+   "fileContextChars": 1013,
+   "conversationChars": 1,
+   "messages": 1,
+   "tools": 0
+  },
+  "newInRequest": {
+   "basis": "first_request",
+   "count": 0,
+   "items": []
+  },
+  "actions": [
+   {
+    "id": "rephrase",
+    "text": "Reword the request, or say what it is for, and send it again. The same request to the same model is usually declined again."
+   },
+   {
+    "id": "switch_model",
+    "text": "Send it to a different model. The provider sets safeguards per model and documents retrying on another model as the way to handle a classifier decline."
+   },
+   {
+    "id": "mute_exchange",
+    "text": "If later turns here are declined too, mute the declined exchange so it is no longer sent with them."
+   },
+   {
+    "id": "report",
+    "text": "If this was a false positive, report it to the provider."
+   }
+  ]
+ },
+ "ladder": {
+  "version": 1,
+  "category": null,
+  "explanation": null,
+  "meaning": null,
+  "note": null,
+  "headline": "Declined by the model provider",
+  "when": "The request was declined before any output.",
+  "summary": "Declined by the model provider (category: not given). The request was declined before any output. Ziya retried 2 times with reduced context and the provider declined again. Options: remove or mute large recent messages or files, reword the request, or send it to a different model.",
+  "phase": "before_output",
+  "iteration": 1,
+  "elapsedSeconds": null,
+  "streamedSeconds": null,
+  "streamed": {
+   "thinking": false,
+   "textChars": 0,
+   "toolCalls": 0
+  },
+  "recoverable": true,
+  "retries": 2,
+  "retry": "retried",
+  "retryText": "Ziya retried 2 times with reduced context and the provider declined again.",
+  "tokens": {
+   "input": 2105,
+   "cacheRead": 0,
+   "cacheWrite": 583193,
+   "output": 0
+  },
+  "billing": "none",
+  "billingText": "The provider documents that a refusal in this category before any output is not billed.",
+  "model": "m",
+  "provider": null,
+  "requestId": null,
+  "sent": {
+   "systemChars": 1063,
+   "fileContextChars": 1013,
+   "conversationChars": 5060,
+   "messages": 3,
+   "tools": 0
+  },
+  "newInRequest": {
+   "basis": "previous_request",
+   "count": 2,
+   "items": [
+    {
+     "kind": "tool_result",
+     "tool": "mcp_fetch",
+     "chars": 5000
+    },
+    {
+     "kind": "tool_result",
+     "tool": "file_read",
+     "chars": 40
+    }
+   ]
+  },
+  "actions": [
+   {
+    "id": "reduce_context",
+    "text": "Remove or mute large recent messages or files and send again. For this kind of refusal a smaller request has been measured to pass."
+   },
+   {
+    "id": "rephrase",
+    "text": "Reword the request, or say what it is for, and send it again. The same request to the same model is usually declined again."
+   },
+   {
+    "id": "switch_model",
+    "text": "Send it to a different model. The provider sets safeguards per model and documents retrying on another model as the way to handle a classifier decline."
+   },
+   {
+    "id": "mute_exchange",
+    "text": "The tool output this turn added stays in the conversation. If the next turn is declined as well, mute this turn so that output is no longer sent."
+   },
+   {
+    "id": "report",
+    "text": "If this was a false positive, report it to the provider."
+   }
+  ]
+ }
+}
