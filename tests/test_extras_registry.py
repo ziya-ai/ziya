@@ -60,6 +60,18 @@ def test_registry_matches_pyproject_extras():
         assert ours == declared, (key, ours, declared)
 
 
+def test_duckdb_requirement_matches_the_supported_floor_in_both_install_paths():
+    text = (ROOT / "pyproject.toml").read_text()
+    match = re.search(
+        r'^duckdb\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"', text, re.M,
+    )
+    assert match, "DuckDB dependency declaration is missing"
+    assert match.group(1) == ">=1.4"
+    requirement = "duckdb" + match.group(1)
+    assert requirement in er.BY_KEY["data"].pip_packages
+    assert requirement in ie.PYTHON_EXTRAS["--data"]
+
+
 def test_installer_tables_are_views_of_the_registry():
     assert set(ie.PYTHON_EXTRAS) == {x.target for x in er.REGISTRY if x.kind == "pip"}
     assert ie.PYTHON_EXTRAS["--data"] == list(er.BY_KEY["data"].pip_packages)

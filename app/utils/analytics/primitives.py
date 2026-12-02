@@ -8,7 +8,7 @@ fleet total travels with its per-entity distribution.
 Conventions, all pinned by tests/test_analytics_primitives.py:
 
 * Column arguments are strings naming a column of the input.  They are
-  matched EXACTLY with ``COLUMNS(c -> c = name)``; ``COLUMNS('ct')`` is a
+  matched EXACTLY with ``COLUMNS(lambda c: c = name)``; ``COLUMNS('ct')`` is a
   regex and would also pick ``ct2``.
 * The table argument is a bare name: a registered input or a WITH table.
   The guard enforces that (TABLE_ARGS).
@@ -27,7 +27,7 @@ from typing import Dict, Mapping, Sequence, Tuple
 
 def _cols(*pairs: Tuple[str, str]) -> str:
     """`SELECT` list picking each (output alias, column parameter) exactly."""
-    return ", ".join(f"COLUMNS(c -> c = {param}) AS {out}" for out, param in pairs)
+    return ", ".join(f"COLUMNS(lambda c: c = {param}) AS {out}" for out, param in pairs)
 
 
 _TO_S = (

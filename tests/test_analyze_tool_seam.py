@@ -80,6 +80,25 @@ async def test_model_receives_result_dataset_with_lineage(proj):
 
 
 @pytest.mark.asyncio
+async def test_counter_reset_and_exact_column_selection_reach_the_model(proj):
+    (proj / "counters.csv").write_text(
+        "device,ts,v,xv\na,0,10,100\na,60,15,200\na,120,4,300\n"
+    )
+    text = await _model_text(proj, {
+        "sql": "SELECT delta, reset FROM counter_deltas(c, 'device', 'ts', 'v') ORDER BY ts",
+        "inputs": {"c": "counters.csv"},
+    })
+    stored = [m for m in ds.list_datasets(conversation_id="conv-analyze")
+              if (m.get("source") or {}).get("kind") == "analyze"]
+    assert len(stored) == 1, text
+    assert stored[0]["id"] in text
+    assert "delta" in text and "reset" in text
+    assert ds.read_rows(stored[0]["id"])["rows"] == [
+        {"delta": 5, "reset": False}, {"delta": 4, "reset": True},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_path_outside_project_is_refused_through_the_tool(proj):
     text = await _model_text(proj, {"sql": "SELECT 1", "inputs": {"x": "/etc/passwd"}})
     assert "outside the allowed directories" in text

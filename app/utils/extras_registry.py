@@ -152,7 +152,7 @@ REGISTRY: List[Extra] = [
         key="data", target="--data", title="Local analytics (DuckDB)",
         enables="The analyze tool: read-only SQL over datasets and data files.",
         kind="pip",
-        pip_packages=("duckdb>=1.1", "sqlglot>=25", "pyarrow>=15", "scipy>=1.11"),
+        pip_packages=("duckdb>=1.4", "sqlglot>=25", "pyarrow>=15", "scipy>=1.11"),
         probe_modules=("duckdb", "sqlglot", "pyarrow", "scipy"),
     ),
     Extra(

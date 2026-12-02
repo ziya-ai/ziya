@@ -113,7 +113,7 @@ def test_default_run_skips_present_extras_and_drag_off_macos(calls, monkeypatch,
     ie.main([])
     (cmd,) = calls["pip"]
     assert "pyobjc-framework-Cocoa>=10" not in cmd, "drag is macOS-only"
-    assert "duckdb>=1.1" in cmd
+    assert "duckdb>=1.4" in cmd
 
 
 def test_explicit_drag_alone_does_not_run_the_script(calls, monkeypatch):
