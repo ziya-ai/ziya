@@ -56,6 +56,29 @@ describe('collection digest (array of homogeneous objects)', () => {
         expect(bare.headline).toBe('7 items');
         expect(bare.table!.rows.length).toBe(7);
     });
+
+    // chat_spawn returns {children: [...]}; the headline read "5 childrens"
+    // and, for one child, "1 children".
+    const spawned = (n: number) => JSON.stringify({
+        success: true, projectId: 'p',
+        children: Array.from({ length: n }, (_, i) => ({
+            conversationId: `c${i}`, title: `Direction ${i}`, kind: 'fork',
+        })),
+    });
+
+    it('pluralises an irregular collection key', () => {
+        expect(digestToolResult('chat_spawn', spawned(5)).headline).toBe('5 children');
+        expect(digestToolResult('chat_spawn', spawned(1)).headline).toBe('1 child');
+    });
+
+    it('keeps regular keys as they were, singular and plural', () => {
+        const one = digestToolResult('x', JSON.stringify({ issues: issues(1) }));
+        expect(one.headline).toBe('1 issue');
+        const unsuffixed = digestToolResult('x', JSON.stringify({ result: issues(3) }));
+        expect(unsuffixed.headline).toBe('3 results');
+        const camel = digestToolResult('x', JSON.stringify({ openThreads: issues(2) }));
+        expect(camel.headline).toBe('2 open threads');
+    });
 });
 
 describe('record digest (one nested object)', () => {
