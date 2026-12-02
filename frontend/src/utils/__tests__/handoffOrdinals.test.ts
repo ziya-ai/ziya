@@ -53,4 +53,18 @@ describe('handoffSegmentOrdinals', () => {
         ];
         expect(() => handoffSegmentOrdinals(convs)).not.toThrow();
     });
+
+    test('a handoff-style spawned child is not a chain segment, parent loaded or not', () => {
+        const m = handoffSegmentOrdinals([
+            conv('p'),
+            conv('s1', { lineageKind: 'handoff', branchedFrom: 'p', spawnedBy: 'p' }),
+            conv('s2', { lineageKind: 'handoff', branchedFrom: 'gone', spawnedBy: 'gone' }),
+            // Control: the same orphan WITHOUT spawnedBy is still numbered.
+            conv('h', { lineageKind: 'handoff', branchedFrom: 'gone2' }),
+        ]);
+        expect(m.has('s1')).toBe(false);
+        expect(m.has('s2')).toBe(false);
+        expect(m.has('p')).toBe(false);
+        expect(m.get('h')).toEqual({ index: 2, total: 2 });
+    });
 });
