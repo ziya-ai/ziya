@@ -1,159 +1,143 @@
 /**
- * Tests for follow-mode — the policy that decides which block a live
- * tile focuses on its own.
+ * Follow-mode policy: which block a run pane opens when nothing is
+ * selected.
  *
- * The behaviour being pinned, in order of how easy it is to get wrong:
+ * History.  This file was written on 2026-08-04 against a module,
+ * `../followMode` (followTarget / canResumeFollowing / FocusMode), that
+ * was never created.  Following was built on 2026-11-17..19 in a
+ * different shape: there is no separate focus mode.  "Following" is
+ * `focus === null`; the pane then shows `defaultFocus(...)`
+ * (deckRunPaneModel.ts).  The rules the original file pinned are kept
+ * here against that function.  Where the later design decided
+ * differently, the test says so:
  *
- *   1. Follow the block RECEIVING OUTPUT, not merely one marked running.
- *      Inside a Repeat/Until the executor re-tags task_text_delta with
- *      the LOOP's block id (block_executor's set_task_iteration_context),
- *      so the loop container holds the stream while the inner task is
- *      what reads as 'running'. Following the inner task would focus an
- *      empty panel next to a row that has the actual output.
- *   2. Never fight a manual click. Once pinned, the policy abstains.
- *   3. Degrade to something useful when live buffers are empty (fresh
- *      attach, reload) instead of focusing nothing.
+ *   - concurrent lanes: the newest output is joined and then KEPT, not
+ *     "the most recently keyed";
+ *   - nothing running: the pane opens where the run stopped, not nothing.
+ *
+ * The rendered half ("follow run" / "show run log", lane stickiness) is
+ * in followRunFocus.test.tsx; the tile wiring in followModeWiring.test.tsx.
  */
 
-import {
-  canResumeFollowing, followTarget, type FocusMode,
-} from '../followMode';
-import type { TaskRun, TaskRunBlockState } from '../../../types/task_run';
+import { buildThread, defaultFocus, focusFor } from '../deckRunPaneModel';
+import type { Block } from '../../../types/task_card';
+import type { TaskRun } from '../../../types/task_run';
 
-function blockState(
-  id: string, status: string,
-): TaskRunBlockState {
-  return {
-    block_id: id, block_type: 'task', status: status as any,
-    iteration_summaries: [],
-  };
-}
+const n = (id: string, block_type = 'task', body: Block[] = []): Block =>
+  ({ id, name: id, block_type, instructions: 'x', body } as unknown as Block);
 
-function run(states: Record<string, string> = {}): TaskRun {
-  const block_states: Record<string, TaskRunBlockState> = {};
-  for (const [id, st] of Object.entries(states)) {
-    block_states[id] = blockState(id, st);
-  }
-  return { id: 'run-1', status: 'running', block_states } as TaskRun;
-}
+const st = (block_id: string, block_type: string, status: string) =>
+  ({ block_id, block_type, status, iteration_summaries: [] });
 
-// ── rule 1: follow the stream, not the label ────────────────────────
+const mkRun = (over: Partial<TaskRun> = {}): TaskRun => ({
+  id: 'r', card_id: 'c', status: 'running',
+  cancel_requested: false, pause_requested: false,
+  block_states: {}, total_tokens: 0, total_tool_calls: 0,
+  created_at: 0, updated_at: 0, ...over,
+} as TaskRun);
 
-describe('followTarget — follows the block receiving output', () => {
-  it('picks a block that is both streaming and running', () => {
-    expect(followTarget(run({ t1: 'running' }), {
-      text: { t1: 'some output' },
-      blockStatuses: { t1: 'running' },
-    })).toBe('t1');
+const TWO = n('root', 'group', [n('t1'), n('t2')]);
+const LOOP = n('root', 'group', [n('loop-1', 'repeat', [n('inner')])]);
+
+// ── rule 1: follow where the output is, not the label ───────────────
+
+describe('defaultFocus — follows the block receiving output', () => {
+  it('opens a block that is running', () => {
+    const run = mkRun();
+    const s = buildThread(TWO, run, { t1: 'running' });
+    expect(defaultFocus(s, run, { t1: [0] })?.blockId).toBe('t1');
   });
 
-  it('picks the LOOP container, not the inner task, during an iteration', () => {
-    // The shape that makes this rule load-bearing: the executor re-tags
-    // deltas with the loop's id, so `inner` is 'running' but has no text
-    // and `loop-1` is where the output actually lands.  Focusing `inner`
-    // would show an empty panel while the visible stream sat elsewhere.
-    expect(followTarget(
-      run({ 'loop-1': 'running', inner: 'running' }),
-      {
-        text: { 'loop-1': 'iteration output' },
-        blockStatuses: { 'loop-1': 'running', inner: 'running' },
-      },
-    )).toBe('loop-1');
+  it('opens the LOOP iteration, not the inner task, during an iteration', () => {
+    // The executor records a loop body's output against the loop's id
+    // and an iteration index.  `inner` reads as running but owns no
+    // output; opening it would show an empty pane beside the stream.
+    const run = mkRun();
+    const s = buildThread(LOOP, run, { 'loop-1': 'running', inner: 'running' });
+    expect(defaultFocus(s, run, { 'loop-1': [2] }))
+      .toEqual({ blockId: 'loop-1', index: 2, passKey: null });
+    // The same resolution a click on the inner row gets.
+    const inner = s.find(x => x.block.id === 'inner')!;
+    expect(focusFor(inner, run, [2]).blockId).toBe('loop-1');
   });
 
-  it('ignores a block with text whose stage has already finished', () => {
-    // Stale text from a completed stage must not out-rank live work:
-    // `t1` streamed and finished, `t2` is running now.
-    expect(followTarget(
-      run({ t1: 'done', t2: 'running' }),
-      {
-        text: { t1: 'old output', t2: 'new output' },
-        blockStatuses: { t1: 'done', t2: 'running' },
-      },
-    )).toBe('t2');
+  it('ignores a finished block even when it has the newest activity', () => {
+    const run = mkRun();
+    const s = buildThread(TWO, run, { t1: 'done', t2: 'running' });
+    expect(defaultFocus(s, run, { t1: [0], t2: [0] },
+      { activity: { t1: 99, t2: 1 } })?.blockId).toBe('t2');
   });
 
-  it('takes the most recent when several branches stream concurrently', () => {
-    // Parallel: any answer beats the whole-run view, and "most recently
-    // keyed" is the closest available proxy for "what is happening now".
-    expect(followTarget(
-      run({ a: 'running', b: 'running' }),
-      {
-        text: { a: 'A', b: 'B' },
-        blockStatuses: { a: 'running', b: 'running' },
-      },
-    )).toBe('b');
+  it('joins the lane with the newest output, then keeps it', () => {
+    // Later design decision (2026-11-19): not "most recently keyed".
+    const root = n('root', 'group', [n('par', 'parallel', [n('a'), n('b')])]);
+    const run = mkRun();
+    const s = buildThread(root, run, { par: 'running', a: 'running', b: 'running' });
+    expect(defaultFocus(s, run, {}, { activity: { a: 1, b: 2 } })?.blockId).toBe('b');
+    expect(defaultFocus(s, run, {}, { activity: { a: 9, b: 2 }, keep: 'b' })?.blockId)
+      .toBe('b');
   });
 });
 
 // ── rule 3: useful fallbacks ────────────────────────────────────────
 
-describe('followTarget — fallbacks when nothing has streamed', () => {
-  it('falls back to a running block before any text arrives', () => {
-    // Early in a run, or straight after attaching: pointing at live work
-    // beats pointing at an artifact that does not exist yet.
-    expect(followTarget(run({ t1: 'running' }), {
-      text: {},
-      blockStatuses: { t1: 'running' },
-    })).toBe('t1');
+describe('defaultFocus — fallbacks when nothing has streamed', () => {
+  it('opens a running block before any output arrives', () => {
+    const run = mkRun();
+    const s = buildThread(TWO, run, { t1: 'running' });
+    expect(defaultFocus(s, run)?.blockId).toBe('t1');
   });
 
-  it('falls back to the persisted record when live buffers are empty', () => {
-    // A reload mid-run: the WS has delivered nothing this session, but
-    // the snapshot knows a block is in flight.
-    expect(followTarget(run({ t1: 'done', t2: 'running' }), {
-      text: {},
-      blockStatuses: {},
-    })).toBe('t2');
+  it('uses the persisted record when live state is empty', () => {
+    // A reload mid-run: nothing delivered this session, but the
+    // snapshot knows a block is in flight.
+    const run = mkRun({
+      block_states: {
+        t1: st('t1', 'task', 'done') as any,
+        t2: st('t2', 'task', 'running') as any,
+      },
+    });
+    expect(defaultFocus(buildThread(TWO, run), run)?.blockId).toBe('t2');
   });
 
-  it('returns null when no block is running anywhere', () => {
-    expect(followTarget(run({ t1: 'done' }), {
-      text: {}, blockStatuses: {},
-    })).toBeNull();
+  it('with nothing running, opens the last block that finished', () => {
+    // Later design decision: a finished run opens where it ended, so
+    // "show run log" has something to show.
+    const run = mkRun({
+      status: 'done',
+      block_states: {
+        t1: st('t1', 'task', 'done') as any,
+        t2: st('t2', 'task', 'done') as any,
+      },
+    });
+    expect(defaultFocus(buildThread(TWO, run), run)?.blockId).toBe('t2');
+  });
+
+  it('returns null when the run has reached no block', () => {
+    const run = mkRun();
+    expect(defaultFocus(buildThread(TWO, run), run)).toBeNull();
   });
 
   it('returns null for a missing run rather than throwing', () => {
-    expect(followTarget(null, { text: {}, blockStatuses: {} })).toBeNull();
-    expect(followTarget(undefined, { text: {}, blockStatuses: {} })).toBeNull();
+    expect(defaultFocus(buildThread(TWO, mkRun()), null)).toBeNull();
+    expect(defaultFocus([], mkRun())).toBeNull();
   });
 
-  it('tolerates absent live maps', () => {
-    // Defensive: a caller passing a partially-built live object must not
-    // crash the tile.
-    expect(followTarget(run({ t1: 'running' }), {} as any)).toBe('t1');
+  it('tolerates absent hints', () => {
+    const run = mkRun();
+    const s = buildThread(TWO, run, { t1: 'running' });
+    expect(defaultFocus(s, run, undefined, undefined)?.blockId).toBe('t1');
+    expect(defaultFocus(s, run, {}, {})?.blockId).toBe('t1');
   });
 
-  it('ignores an empty text entry, which is not evidence of streaming', () => {
-    // A bucket keyed but empty (opened, nothing yet) must not out-rank
-    // the running-block fallback — it carries no output to show.
-    expect(followTarget(
-      run({ t1: 'running', t2: 'running' }),
-      { text: { t1: '' }, blockStatuses: { t1: 'running', t2: 'running' } },
-    )).toBe('t2');
+  it('an empty iteration list is not evidence of output', () => {
+    // A bucket keyed but empty must not out-rank a lane that has a
+    // running iteration.
+    const root = n('root', 'group', [n('par', 'parallel', [n('a'), n('b')])]);
+    const run = mkRun();
+    const s = buildThread(root, run, { par: 'running', a: 'running', b: 'running' });
+    expect(defaultFocus(s, run, { a: [], b: [0] })?.blockId).toBe('b');
+    // Control: with neither marked, card order decides.
+    expect(defaultFocus(s, run, { a: [], b: [] })?.blockId).toBe('a');
   });
-});
-
-// ── rule 2: the resume affordance ───────────────────────────────────
-
-describe('canResumeFollowing', () => {
-  it('offers the way back when pinned on a live run', () => {
-    expect(canResumeFollowing('pinned', true)).toBe(true);
-  });
-
-  it('does not offer it while already following', () => {
-    expect(canResumeFollowing('following', true)).toBe(false);
-  });
-
-  it('does not offer it on a finished run', () => {
-    // There is no "now" to follow once the run is over, so the control
-    // would promise something it cannot deliver.
-    expect(canResumeFollowing('pinned', false)).toBe(false);
-    expect(canResumeFollowing('following', false)).toBe(false);
-  });
-
-  it.each(['following', 'pinned'] as FocusMode[])(
-    'is never true for %s when the run is not live', (mode) => {
-      expect(canResumeFollowing(mode, false)).toBe(false);
-    });
 });

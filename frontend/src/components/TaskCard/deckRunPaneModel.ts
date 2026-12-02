@@ -101,6 +101,13 @@ export interface ThreadSection {
   isLoop: boolean;
   /** Enclosing loop, for a direct child of a loop body. */
   loop?: LoopPosition;
+  /**
+   * Innermost loop this block sits anywhere beneath (through a Parallel,
+   * or a Call's target).  The executor tags everything produced under a
+   * loop with that loop's id and iteration index, so this is where the
+   * block's output is recorded.
+   */
+  ownerLoopId?: string;
   /** Set when the row belongs to a card reached through a Call. */
   viaCall?: string;
   durationMs: number | null;
@@ -119,7 +126,12 @@ export function buildThread(
   run: TaskRun | null,
   liveStatuses: Record<string, string> = {},
 ): ThreadSection[] {
+  const loops: Array<{ depth: number; id: string }> = [];
   return flattenBlocks(root, 0, run?.call_snapshots).map(row => {
+    while (loops.length && loops[loops.length - 1].depth >= row.depth) loops.pop();
+    const ownerLoopId = loops.length ? loops[loops.length - 1].id : undefined;
+    const isLoop = isLoopBlock(row.block);
+    if (isLoop) loops.push({ depth: row.depth, id: row.block.id });
     const st = run?.block_states?.[row.block.id];
     const dur = st?.artifact?.duration_ms
       ?? (st?.started_at != null && st?.completed_at != null
@@ -128,8 +140,9 @@ export function buildThread(
       block: row.block,
       depth: row.depth,
       status: resolveBlockStatus(row.block.id, liveStatuses, run, row.loop),
-      isLoop: isLoopBlock(row.block),
+      isLoop,
       ...(row.loop ? { loop: row.loop } : {}),
+      ...(ownerLoopId ? { ownerLoopId } : {}),
       ...(row.viaCall ? { viaCall: row.viaCall } : {}),
       durationMs: typeof dur === 'number' && dur >= 0 ? dur : null,
     };
@@ -165,32 +178,74 @@ export function pickIteration(
 /**
  * The section a block's output is shown under.  A loop body's output is
  * recorded against the loop and an iteration index, never against the
- * body block, so a body block resolves to its loop.
+ * body block, so any block beneath a loop resolves to the innermost one.
  */
 export function focusFor(
   section: ThreadSection,
   run: TaskRun | null,
   runningIndices: ReadonlyArray<number> = [],
 ): ThreadFocus {
-  const blockId = section.loop && !section.isLoop
-    ? section.loop.id : section.block.id;
-  const isLoop = section.isLoop || !!section.loop;
-  if (!isLoop) return { blockId, index: null, passKey: null };
+  const loopId = section.isLoop
+    ? section.block.id
+    : (section.ownerLoopId ?? section.loop?.id);
+  if (!loopId) return { blockId: section.block.id, index: null, passKey: null };
+  const blockId = loopId;
   const it = pickIteration(
     run?.block_states?.[blockId]?.iteration_summaries, runningIndices);
   return { blockId, index: it?.index ?? null, passKey: it?.passKey ?? null };
 }
 
+/** Blocks that run other blocks and record no output of their own. */
+const NO_OWN_OUTPUT: ReadonlySet<string> = new Set([
+  'group', 'parallel', 'call', 'schedule',
+]);
+
+/** Which running block following should open. */
+export interface FollowHint {
+  /** Time of the newest event per output-owning block id (liveActivity). */
+  activity?: Record<string, number>;
+  /** Block already being followed; kept for as long as it is running. */
+  keep?: string | null;
+}
+
 /**
- * The section open by default: where a stopped run stopped, else what is
- * running, else the last block that finished.  Null when the run has not
+ * Time of the newest event of each block's running iterations, keyed by
+ * the id output is recorded under.  Server clock, seconds; only compared.
+ */
+export function liveActivity(
+  iterations: ReadonlyArray<{
+    blockId?: string; status: string;
+    events: ReadonlyArray<{ ts?: number }>;
+  }>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const it of iterations) {
+    if (it.status !== 'running' || !it.blockId) continue;
+    const ts = it.events[it.events.length - 1]?.ts;
+    const at = typeof ts === 'number' ? ts : 0;
+    if (!(it.blockId in out) || at > out[it.blockId]) out[it.blockId] = at;
+  }
+  return out;
+}
+
+/**
+ * The section open by default: what is running, else where a stopped run
+ * stopped, else the last block that finished.  Null when the run has not
  * reached any block of this tree — including a hold that belongs to a
  * different card of the same study.
+ *
+ * Among running blocks that produce output: the one already being
+ * followed (``hint.keep``), else the one with the newest output
+ * (``hint.activity``), else the first that has any.  A container is
+ * opened only when nothing beneath it is running.
+ * Running comes first because a block that failed earlier in a run that
+ * is still going is not where the run is.
  */
 export function defaultFocus(
   sections: ReadonlyArray<ThreadSection>,
   run: TaskRun | null,
   runningByBlock: Record<string, number[]> = {},
+  hint: FollowHint = {},
 ): ThreadFocus | null {
   if (!run || sections.length === 0) return null;
   const pick = (s: ThreadSection | undefined) => {
@@ -198,13 +253,26 @@ export function defaultFocus(
     const f = focusFor(s, run);
     return focusFor(s, run, runningByBlock[f.blockId] ?? []);
   };
+  const live = sections.filter(s => s.status === 'running');
+  const owning = live.filter(s => !NO_OWN_OUTPUT.has(s.block.block_type));
+  const ownerOf = (s: ThreadSection) => focusFor(s, run).blockId;
+  const kept = hint.keep
+    ? owning.find(s => ownerOf(s) === hint.keep) : undefined;
+  let recent: ThreadSection | undefined;
+  let newest = -Infinity;
+  for (const s of owning) {
+    const at = hint.activity?.[ownerOf(s)];
+    if (at != null && at > newest) { newest = at; recent = s; }
+  }
+  const streaming = owning.find(
+    s => (runningByBlock[ownerOf(s)]?.length ?? 0) > 0);
+  const running = pick(kept ?? recent ?? streaming ?? owning[0] ?? live[0]);
+  if (running) return running;
   const target = recoveryTarget(run);
   if (target) {
     const hit = pick(sections.find(s => s.block.id === target.blockId));
     if (hit) return hit;
   }
-  const running = pick(sections.find(s => s.status === 'running'));
-  if (running) return running;
   for (let i = sections.length - 1; i >= 0; i--) {
     if (['done', 'failed', 'held', 'partial'].includes(sections[i].status)) {
       return pick(sections[i]);

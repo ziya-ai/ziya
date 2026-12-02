@@ -37,7 +37,7 @@ import {
   blockLabel, buildDotPasses, findBlockInRun, STATUS_GLYPHS,
 } from './runMapModel';
 import {
-  buildThread, defaultEntryId, defaultFocus, focusFor, formatElapsed,
+  buildThread, defaultEntryId, defaultFocus, focusFor, formatElapsed, liveActivity,
   outlineMarkers, sameFocus, type DeckRunEntry, type OutlineMarker,
   type ThreadFocus, type ThreadSection,
 } from './deckRunPaneModel';
@@ -134,6 +134,7 @@ export const DeckRunPane: React.FC<Props> = ({
     }
     return out;
   }, [live.iterations]);
+  const activity = useMemo(() => liveActivity(live.iterations), [live.iterations]);
 
   // Markers for the definition outline.  Cleared on unmount so the
   // outline never shows a run the dialog no longer has open.
@@ -144,11 +145,13 @@ export const DeckRunPane: React.FC<Props> = ({
   useEffect(() => () => onMarkersChange?.(null), [onMarkersChange]);
 
   // Follow the run until the user picks a section themselves.
+  const followedId = focus?.blockId ?? null;
   useEffect(() => {
     if (userFocused || !run) return;
-    const next = defaultFocus(sections, run, runningByBlock);
+    const next = defaultFocus(sections, run, runningByBlock,
+      { activity, keep: followedId });
     setFocus(prev => (sameFocus(prev, next) || (!prev && !next) ? prev : next));
-  }, [sections, run, runningByBlock, userFocused]);
+  }, [sections, run, runningByBlock, userFocused, activity, followedId]);
 
   const controls = deriveRunControls(run);
   const isLive = run != null && !controls.isTerminal;

@@ -1,140 +1,145 @@
 /**
  * Wiring tests for follow-mode.
  *
- * The pure policy is covered in followMode.test.ts.  These assert the
- * TILE actually consults it, because every interesting failure here is a
- * wiring failure: a helper that is imported but never called, a click
- * handler that forgets to pin, or a mode reset that is missing on the
- * attempt-switch path.  Each of those leaves followMode.test.ts fully
- * green while the feature does nothing.
+ * The policy is covered in followMode.test.ts and the rendered pane in
+ * followRunFocus.test.tsx.  These assert the TILE and the pane are
+ * connected, because each interesting failure is a wiring failure: a
+ * handler not passed, a selection that is not cleared on an attempt
+ * switch, a default that is computed but not shown.
  *
- * Source assertions rather than a rendered tile: LaunchedCardTile needs a
- * ProjectContext, a WebSocket, three API modules and a live run before it
- * renders anything, and the earlier suites in this directory already use
- * this pattern for exactly that reason.
+ * History.  Written 2026-08-04 against a design that was never built
+ * (`./followMode`, a `FocusMode` state in the tile, `.tc-focus__mode`
+ * styles).  Following shipped 2026-11-17..19 as: `focus === null` means
+ * following, RunThreadPane shows `defaultFocus(...)` for it, and a
+ * "follow run" button clears the selection.  Each original assertion is
+ * kept in the form that design has; two are reversed on purpose and say
+ * so.
+ *
+ * Source assertions: the tile needs a ProjectContext, a WebSocket, three
+ * API modules and a live run before it renders anything.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 
-const TILE = fs.readFileSync(
-  path.resolve(__dirname, '../TaskCardInlineTile.tsx'), 'utf-8',
-);
-const CSS = fs.readFileSync(
-  path.resolve(__dirname, '../task-card-inline-tile.css'), 'utf-8',
-);
+const read = (f: string) => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf-8');
+const TILE = read('TaskCardInlineTile.tsx');
+const PANE = read('RunThreadPane.tsx');
+const CSS = read('run-transcript.css');
 
-describe('the tile consults the follow policy', () => {
-  it('imports the helper rather than re-deriving a target', () => {
-    expect(TILE).toMatch(/import \{[^}]*followTarget[^}]*\} from '\.\/followMode'/);
+/** Text from `start` to the next `end` after it. */
+function slice(src: string, start: string, end: string): string {
+  const s = src.indexOf(start);
+  expect(s).toBeGreaterThan(-1);
+  const e = src.indexOf(end, s + start.length);
+  expect(e).toBeGreaterThan(s);
+  return src.slice(s, e);
+}
+
+describe('the pane consults the follow policy', () => {
+  it('imports the policy rather than re-deriving a target', () => {
+    expect(PANE).toMatch(/import \{[^}]*\bdefaultFocus\b[^}]*\} from '\.\/deckRunPaneModel'/);
   });
 
-  it('tracks focus mode in state', () => {
-    expect(TILE).toMatch(/useState<FocusMode>\('following'\)/);
+  it('shows the derived target when nothing is selected', () => {
+    const shown = slice(PANE, 'const shown = useMemo', 'const bucket = useMemo');
+    expect(shown).toMatch(/if \(!focus\) \{\s*return defaultFocus\(sections, run, runningByBlock,/);
   });
 
-  it('defaults to following, so a live run shows work immediately', () => {
-    // The whole point: an unfocused live tile showed the whole-run
-    // artifact, which does not exist until the run ends.
-    expect(TILE).toMatch(/useState<FocusMode>\('following'\)/);
-    expect(TILE).not.toMatch(/useState<FocusMode>\('pinned'\)/);
+  it('passes the lane being followed, so the pane does not jump between lanes', () => {
+    const shown = slice(PANE, 'const shown = useMemo', 'const bucket = useMemo');
+    expect(shown).toMatch(/\{ activity, keep: followedRef\.current \}/);
+    // A selection ends following; the next follow joins afresh.
+    expect(shown).toMatch(/followedRef\.current = focus \? null : \(shown\?\.blockId \?\? null\)/);
   });
 
-  it('auto-focuses from the derived target', () => {
-    expect(TILE).toMatch(/followTarget\(run, live\)/);
-  });
-
-  it('gates the auto-focus effect on the mode', () => {
-    expect(TILE).toMatch(/if \(focusMode !== 'following'\) return;/);
-  });
-
-  it('keys the effect on the target, not on the whole live object', () => {
-    // ``live`` changes on every text delta (many per second); the target
-    // changes at stage boundaries.  Keying on ``live`` would re-run the
-    // effect continuously for a value that rarely differs.
-    expect(TILE).toMatch(/\}, \[autoTarget, focusMode\]\);/);
-  });
-
-  it('skips the state write when the target has not changed', () => {
-    // Returning ``prev`` unchanged is what keeps a per-delta re-render
-    // from re-focusing (and re-rendering the detail subtree) for nothing.
-    expect(TILE).toMatch(/\?\s*prev\s*$/m);
+  it('keys the derivation on the inputs, not on the whole live object', () => {
+    // `live` changes on every text delta; the target changes at stage
+    // boundaries.
+    const shown = slice(PANE, 'const shown = useMemo', 'const bucket = useMemo');
+    expect(shown).toMatch(/\}, \[focus, sections, run, runningByBlock, activity\]\);/);
+    expect(shown).not.toMatch(/\[[^\]]*\blive\b[^\]]*\]\);/);
   });
 });
 
-describe('a manual click pins, so the run cannot drag the view away', () => {
-  it('pins on row/dot focus', () => {
-    const onFocus = TILE.slice(
-      TILE.indexOf('const onFocus = useCallback'),
-      TILE.indexOf('const clearFocus = useCallback'),
-    );
-    expect(onFocus).toMatch(/setFocusMode\('pinned'\)/);
+describe('the tile starts out following', () => {
+  it('holds the selection in state, initially none', () => {
+    // No selection is what following is: a live run shows work at once.
+    // The type contains ';', so scope to the next state declaration.
+    const decl = slice(TILE, 'const [focus, setFocus] = useState<', 'const [iterArtifact');
+    expect(decl).toMatch(/\| null>\(null\);\s*$/);
   });
 
-  it('pins on "Whole run" too', () => {
-    // Otherwise follow-mode re-focuses a block immediately and the click
-    // appears to do nothing.
-    const clearFocus = TILE.slice(
-      TILE.indexOf('const clearFocus = useCallback'),
-      TILE.indexOf('const resumeFollowing = useCallback'),
-    );
-    expect(clearFocus).toMatch(/setFocusMode\('pinned'\)/);
+  it('mounts the pane with the selection and both handlers', () => {
+    const pane = slice(TILE, '<RunThreadPane', 'storageKey=');
+    expect(pane).toMatch(/focus=\{focus\}/);
+    expect(pane).toMatch(/onFocus=\{onFocus\}/);
+    expect(pane).toMatch(/onFollow=\{clearFocus\}/);
+    expect(pane).toMatch(/isLive=\{isLive\}/);
+  });
+});
+
+describe('a manual click selects, so the run cannot drag the view away', () => {
+  it('row/dot focus sets the selection', () => {
+    const onFocus = slice(TILE, 'const onFocus = useCallback', 'const clearFocus = useCallback');
+    expect(onFocus).toMatch(/setFocus\(prev =>/);
+    expect(onFocus).toMatch(/: \{ blockId, index, passKey \}\);/);
+  });
+
+  it('the map reports clicks through the same handler', () => {
+    const map = slice(TILE, '<TaskRunMap', 'onResumeFrom=');
+    expect(map).toMatch(/onFocus=\{onFocus\}/);
+  });
+
+  it('"Whole run" returns to following (reversed from the 2026-08 design)', () => {
+    // The unbuilt design pinned on "Whole run".  As built, clearing the
+    // selection IS following, and the pane shows the run's default.
+    const clearFocus = slice(TILE, 'const clearFocus = useCallback', '}, []);');
+    expect(clearFocus).toMatch(/setFocus\(null\)/);
+    expect(TILE).toMatch(/className="tc-focus__crumb" onClick=\{clearFocus\}/);
   });
 });
 
 describe('the way back exists and is honest', () => {
-  it('offers resume-following via the gated helper', () => {
-    expect(TILE).toMatch(/canResumeFollowing\(focusMode, isLive\)/);
+  const head = slice(PANE, 'data-testid="run-pane-head"', 'className="tc-run__body"');
+
+  it('is offered only while something is selected', () => {
+    expect(head).toMatch(/\{focus && \(\s*<button type="button" className="tc-run__follow"/);
   });
 
-  it('jumps to the active block at once rather than awaiting an event', () => {
-    // On a slow-streaming run, waiting for the next delta would make the
-    // click look inert.
-    const resume = TILE.slice(
-      TILE.indexOf('const resumeFollowing = useCallback'),
-      TILE.indexOf('const autoTarget'),
-    );
-    expect(resume).toMatch(/setFocusMode\('following'\)/);
-    expect(resume).toMatch(/followTarget\(run, live\)/);
+  it('acts at once through the handler the tile passed', () => {
+    expect(head).toMatch(/onClick=\{onFollow\}/);
   });
 
-  it('shows a following indicator only while the run is live', () => {
-    // A "following" badge on a finished run would claim to be tracking
-    // something that has stopped.
-    expect(TILE).toMatch(/focusMode === 'following' && isLive/);
+  it('says "follow run" only while the run is live', () => {
+    // On a finished run there is no "now" to follow; the same control
+    // reads "show run log" (decided 2026-11-19; the 2026-08 design hid it).
+    expect(head).toMatch(/\{isLive \? 'follow run' : 'show run log'\}/);
   });
 });
 
-describe('focus mode is scoped to the attempt being viewed', () => {
-  it('resets to following when switching attempts', () => {
-    // A pin set while reading a finished attempt says nothing about how
-    // the user wants to watch a different, possibly live, one.
-    const selectAttempt = TILE.slice(
-      TILE.indexOf('const selectAttempt = useCallback'),
-      TILE.indexOf('}, [clearLive]);'),
-    );
-    expect(selectAttempt).toMatch(/setFocusMode\('following'\)/);
+describe('the selection is scoped to the attempt being viewed', () => {
+  it('is cleared when switching attempts', () => {
+    const selectAttempt = slice(TILE, 'const selectAttempt = useCallback', '}, [clearLive]);');
+    expect(selectAttempt).toMatch(/setFocus\(null\)/);
   });
 });
 
-describe('follow-mode styling', () => {
-  it('defines the mode indicator', () => {
-    expect(CSS).toMatch(/\.tc-focus__mode--following\s*\{/);
+describe('follow control styling', () => {
+  it('defines the control', () => {
+    expect(CSS).toMatch(/\.tc-run__follow\s*\{/);
   });
 
-  it('defines the resume control', () => {
-    expect(CSS).toMatch(/\.tc-focus__follow\s*\{/);
+  it('is not hover-revealed', () => {
+    // It appears exactly when the view is known to be stale.  It is a
+    // <button> (keyboard-reachable) and no rule hides it at rest.
+    const rule = CSS.match(/\.tc-run__follow\s*\{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).not.toMatch(/opacity:\s*0\b|display:\s*none|visibility:\s*hidden|outline:\s*(none|0)\b/);
   });
 
-  it('is keyboard-reachable, not hover-only', () => {
-    // The map's row controls are hover-revealed; this one must not be —
-    // it appears exactly when the view is known to be stale, which is
-    // when it matters most.
-    expect(CSS).toMatch(/\.tc-focus__follow:focus-visible\s*\{/);
-  });
-
-  it('lays the crumb and mode out on one row', () => {
-    const m = CSS.match(/\.tc-focus__bar\s*\{([^}]*)\}/);
+  it('sits on the pane header row', () => {
+    const m = CSS.match(/\.tc-run__pane-head\s*\{([^}]*)\}/);
     expect(m).not.toBeNull();
     expect(m![1]).toMatch(/display:\s*flex/);
   });
