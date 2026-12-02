@@ -37,8 +37,12 @@ class ShowDocumentTool(BaseMCPTool):
     InputSchema = ShowDocumentInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        import asyncio
         from app.utils.show_document import show
-        return show(
+        # Off the loop: a markdown file that cites the evidence ledger makes
+        # this read the ledger and wait on its lock.
+        return await asyncio.to_thread(
+            show,
             kwargs.get("path", ""), _get_project_root(kwargs),
             heading=kwargs.get("heading") or None,
             start_line=kwargs.get("start_line"),
