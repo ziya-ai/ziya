@@ -26,6 +26,9 @@ export interface HandoffState {
   openBeads: { id: string; content: string; status: string }[];
   additionalFiles: string[];
   contextPressure: number | null;
+  /** The last prompt as sent, after the tributary fold.  Lower than
+   *  contextPressure only while older tool output is folded. */
+  sentPressure?: number | null;
 }
 
 export interface HandoffCommitResponse {
