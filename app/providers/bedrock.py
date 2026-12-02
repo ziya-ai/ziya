@@ -808,7 +808,7 @@ class BedrockProvider(LLMProvider):
             for _i in range(1, len(_msgs)):
                 if _msgs[_i].get("role") == _msgs[_i-1].get("role"):
                     _alt.append(_i)
-            logger.info(
+            logger.debug(
                 "🧪 MSG_STRUCT n=%d seq=%s dangling_tool_use=%s orphan_tool_result=%s "
                 "same_role_adjacent_idx=%s unpaired_search=%s",
                 len(_msgs), " | ".join(_seq), _dangling or "-", _orphan or "-", _alt or "-",

@@ -140,7 +140,7 @@ def test_request_body_never_carries_an_unanswered_search():
     line = next(w for w in warned if "TOOL_SEARCH_UNPAIRED" in w)
     assert "messages.1" in line and "srvtoolu_1" in line and "server_tool_use" in line
     # and MSG_STRUCT reports the same message and id
-    struct = next(c.args[0] % c.args[1:] for c in log.info.call_args_list
+    struct = next(c.args[0] % c.args[1:] for c in log.debug.call_args_list
                   if "MSG_STRUCT" in c.args[0])
     assert "unpaired_search=[(1, 'srvtoolu_1')]" in struct
 
@@ -149,7 +149,7 @@ def test_msg_struct_reports_no_unpaired_search_for_a_valid_request():
     from unittest.mock import patch
     with patch("app.providers.bedrock.logger") as log:
         _body(_long([TEXT, SRV, RES, USE]))
-    struct = next(c.args[0] % c.args[1:] for c in log.info.call_args_list
+    struct = next(c.args[0] % c.args[1:] for c in log.debug.call_args_list
                   if "MSG_STRUCT" in c.args[0])
     assert struct.endswith("unpaired_search=-")
     assert not any("TOOL_SEARCH_UNPAIRED" in c.args[0] for c in log.warning.call_args_list)
