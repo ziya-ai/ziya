@@ -371,6 +371,8 @@ export const App: React.FC = () => {
     // Sync panelWidth state with CSS variable
     useEffect(() => {
         document.documentElement.style.setProperty('--folder-panel-width', `${panelWidth}px`);
+        // The full-screen drawer opens at this width even while the panel is collapsed.
+        document.documentElement.style.setProperty('--z-drawer-width', `${getValidPanelWidth(panelWidth)}px`);
     }, [panelWidth]);
 
     // Add window resize handler to update panel width when viewport changes

@@ -328,6 +328,9 @@ export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => 
                     },
                     {
                         key: '3',
+                        // Mounted even if never opened: Cmd/Ctrl+←/→ steps
+                        // through this list's order with the panel hidden.
+                        forceRender: true,
                         label: (
                             <span style={{ display: 'flex', alignItems: 'center', whiteSpace: 'nowrap', gap: getTabDisplayMode('3') === 'full' ? 6 : 0 }}>
                                 <MessageOutlined style={{ fontSize: 16 }} />
