@@ -1901,11 +1901,15 @@ class MCPClient:
             else:
                 self._record_call_result(False)
                 
-                # For external servers with consistent failures, provide helpful error
+                # Health metadata must not replace the operation's diagnostics.
                 if self._consecutive_failures >= 3:
                     server_name = self.server_config.get('name', 'unknown')
                     logger.warning(f"External MCP server {server_name} has {self._consecutive_failures} consecutive failures")
                     
+                    if isinstance(result, dict):
+                        return {**result, "consecutive_failures": self._consecutive_failures}
+
+                    # No result to preserve: keep the existing fallback.
                     return {
                         "error": True,
                         "message": f"External MCP server '{server_name}' is experiencing issues. Consider using alternative tools or restarting the server.",
