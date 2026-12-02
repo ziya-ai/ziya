@@ -44,6 +44,23 @@ from app.shadow.sock_server import ShadowSocketServer
 from app.shadow.title import TitleRewriter
 from app.shadow import prompt_marker
 
+
+def child_env(session_id: str) -> Dict[str, str]:
+    """Environment for the wrapped command.
+
+    The host is a CLI process, so app.main set ZIYA_MODE=chat and defaulted
+    ZIYA_LOG_LEVEL=WARNING for it.  Those describe this process, not what
+    runs in the terminal: a `ziya` server started there would otherwise run
+    in chat mode.  A log level the user chose (anything but the default) is
+    kept.
+    """
+    env = dict(os.environ)
+    env.pop("ZIYA_MODE", None)
+    if env.get("ZIYA_LOG_LEVEL") == "WARNING":
+        env.pop("ZIYA_LOG_LEVEL")
+    env["ZIYA_SHADOW_SESSION"] = session_id
+    return env
+
 MENU_PREFIX = b"\x18"   # C-x
 MENU_KEY = b"\x1a"      # C-z
 # Overlay colour.  Not SGR 2 (dim): ghostty and some other emulators fade
