@@ -59,18 +59,25 @@ import AddIcon from '@mui/icons-material/Add';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PushPinIcon from '@mui/icons-material/PushPin';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import WarningIcon from '@mui/icons-material/Warning';
+import CancelIcon from '@mui/icons-material/Cancel';
+import MailOutlineIcon from '@mui/icons-material/MailOutline';
+import { unreadMark as conversationUnreadMark, UnreadOutcome } from '../utils/unreadOutcome';
 import DownloadIcon from '@mui/icons-material/Download';
 import UploadIcon from '@mui/icons-material/Upload';
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
 import ArrowRightIcon from '@mui/icons-material/ArrowRight';
 import SyncIcon from '@mui/icons-material/Sync';
 import SettingsIcon from '@mui/icons-material/Settings';
+import PauseIcon from '@mui/icons-material/Pause';
+import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import SearchIcon from '@mui/icons-material/Search';
 import SortIcon from '@mui/icons-material/Sort';
 import HistoryIcon from '@mui/icons-material/History';
 import CloseIcon from '@mui/icons-material/Close';
 import AddCommentIcon from '@mui/icons-material/AddComment';
 import RunStatusGears from './TaskCard/RunStatusGears';
+import { gearFontSize, GEAR_SPIN_SECONDS, RUN_STATUS_FILL, RUN_STATUS_CHIP_TEXT } from './TaskCard/runStatusVocabulary';
 import JobStatusGlyphs from './TaskCard/JobStatusGlyphs';
 import { jobsSignature } from './TaskCard/jobStatusGlyph';
 import { readJobsSeen, markJobsSeen } from '../utils/jobSeen';
@@ -188,16 +195,36 @@ interface ChatTreeItemProps {
   /** Epoch seconds the user last opened this conversation (utils/jobSeen). */
   jobsSeenAt?: number;
   hasUnreadResponse?: boolean;
+  /** How the unread turn ended: the check is drawn only for 'complete'
+   *  (utils/unreadOutcome.ts). */
+  unreadMark?: UnreadOutcome | null;
   /** The turn is held until its diffs are applied (design/await-diff-apply.md):
    *  it needs the user, so the row shows the check, not "Processing…". */
   awaitingApply?: boolean;
+  /** The turn is held on the context recovery card
+   *  (design/context-overflow-recovery.md): the row shows the
+   *  "Waiting on you" chip, not "Processing…". */
+  awaitingRecovery?: boolean;
+  /** A tool call of the turn is waiting for approval
+   *  (design/consent-runtime.md): the same chip, with a key glyph. */
+  awaitingConsent?: boolean;
   conversationCount?: number;
   // Direct child folders (folder rows only) — shown in the trailing badge so
   // a folder containing only subfolders is distinguishable from an empty one.
   subfolderCount?: number;
+  // Descendants' status for a COLLAPSED folder row (unread / processing /
+  // run-status counts).  Null when there is nothing to show or the folder
+  // is open: an expanded folder's children carry their own indicators.
+  folderRollup?: FolderStatusRollup | null;
   // This folder is currentFolderId: where New chat / New folder will land.
   // Distinct from isCurrentItem (the open conversation).
   isTargetFolder?: boolean;
+  // Child conversations of a conversation row (spawned, forked, branched,
+  // continued) and how the user has folded them (utils/chatTreeChildren).
+  childSummary?: ChildSummary | null;
+  childFold?: ChildFold;
+  onSetChildFold?: (id: string, fold: ChildFold | null) => void;
+  onExpandDescendants?: (id: string) => void;
   // Open-work indicators (conversation rows only): parked+active beads and
   // open work items.  openWorkItemCount is a correct shell — always 0 until
   // the work-item queue is built (design/work-primitives-taxonomy.md).
@@ -273,10 +300,18 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
     jobs,
     jobsSeenAt,
     hasUnreadResponse = false,
+    unreadMark = null,
     awaitingApply = false,
+    awaitingRecovery = false,
+    awaitingConsent = false,
     conversationCount = 0,
     subfolderCount = 0,
+    folderRollup = null,
     isTargetFolder = false,
+    childSummary = null,
+    childFold,
+    onSetChildFold,
+    onExpandDescendants,
     openBeadCount = 0,
     openWorkItemCount = 0,
     flags = [],
@@ -587,6 +622,24 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     its rail and exit card cover the rest. */}
                 {!isFolder && jobs && jobs.length > 0 && (
                   <JobStatusGlyphs jobs={jobs} seenAt={jobsSeenAt} hideFinished={isCurrentItem} compact={compact} />
+                )}
+                {/* Held for a decision: the same chip a task question uses
+                    ("nothing moves until you act"), static, with a pause glyph. */}
+                {(awaitingRecovery || awaitingConsent) && (
+                  <Tooltip title={awaitingRecovery
+                    ? "Held: this turn did not fit in the model's context window. Open it to choose what to keep."
+                    : 'Held: a tool call is waiting for your approval. Open it to answer.'}>
+                    <Box role="status" data-testid="chat-row-waiting-on-you" aria-label="Waiting on you"
+                      data-reason={awaitingRecovery ? 'context' : 'consent'}
+                      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, ml: 0.75, px: 0.75, py: 0.125,
+                        borderRadius: '10px', flexShrink: 0, lineHeight: 1.4,
+                        bgcolor: RUN_STATUS_FILL.awaiting_input, color: RUN_STATUS_CHIP_TEXT.awaiting_input }}>
+                      {awaitingRecovery ? <PauseIcon sx={{ fontSize: '13px' }} /> : <VpnKeyIcon sx={{ fontSize: '13px' }} />}
+                      <Typography variant="caption" sx={{ fontSize: '11px', fontWeight: 700, color: 'inherit', whiteSpace: 'nowrap' }}>
+                        {compact ? 'Waiting' : 'Waiting on you'}
+                      </Typography>
+                    </Box>
+                  </Tooltip>
                 )}
                 {isStreaming && (
                   <Tooltip title="Processing…">
@@ -1199,6 +1252,8 @@ const MUIChatHistory = () => {
     forkConversation,
   } = useConversationList();
   const isAwaitingApply = useDiffWaitLookup();
+  const isAwaitingRecovery = useRecoveryHoldLookup();
+  const isAwaitingConsent = useConsentWaitLookup();
   const {
     currentConversationId,
     setCurrentConversationId,
@@ -4485,11 +4540,18 @@ const MUIChatHistory = () => {
                 const isEphemeralItem = !isFolder && node.conversation?.isEphemeral === true;
                 const hasUnreadResponse = !isFolder && nodeId.startsWith('conv-') &&
                   node.conversation?.hasUnreadResponse && nodeId.substring(5) !== currentConversationId;
+                const rowUnreadMark = hasUnreadResponse ? conversationUnreadMark(node.conversation) : null;
                 const convId = !isFolder && nodeId.startsWith('conv-') ? nodeId.substring(5) : null;
                 const isStreamingConv = !!(convId && streamingConversations.has(convId));
                 // Held for its diffs to be applied.  Only while the stream is
                 // live, so a stale entry cannot outlive its stream.
                 const rowAwaitingApply = isStreamingConv && isAwaitingApply(convId);
+                // Held on the context recovery card; same stream-live rule.
+                const rowAwaitingRecovery = isStreamingConv && !rowAwaitingApply
+                  && isAwaitingRecovery(convId);
+                // A tool call waiting for approval; same rule.
+                const rowAwaitingConsent = isStreamingConv && !rowAwaitingApply && !rowAwaitingRecovery
+                  && isAwaitingConsent(convId);
                 // Optimistic pre-binding indicator only; every terminal
                 // status is reported by the gear cluster from the bindings
                 // below.  This declaration was overwritten when the
