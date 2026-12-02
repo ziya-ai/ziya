@@ -1217,8 +1217,47 @@ export function ChatProvider({ children }: ChatProviderProps) {
         }
 
         messageUpdateCount.current += 1;
+        const routeToHomeProject = (homePid: string) => {
+            // The updater can run twice (StrictMode); route each message once.
+            if (routedToHomeRef.current.has(message.id!)) return;
+            routedToHomeRef.current.add(message.id!);
+            console.warn(`📦 FOREIGN_CONVERSATION: ${conversationId.substring(0, 8)} lives in project ` +
+                `${homePid.substring(0, 8)}, not ${currentProjectIdRef.current?.substring(0, 8)}; ` +
+                `writing the ${message.role} message there instead of creating a copy here`);
+            appendToHomeProject(conversationId, homePid, message, {
+                readLocal: (id) => db.getConversation(id) as Promise<any>,
+                readServer: (p, id) => syncApi.getChat(p, id),
+                saveLocal: async (c) => {
+                    await db.saveConversations([c]);
+                    projectSync.post('conversations-changed', { ids: [conversationId] });
+                },
+                push: async (p, c) => {
+                    await syncApi.bulkSync(p, [syncApi.conversationToServerChat(c, p)]);
+                },
+                hold: (id, m) => saveHeldMessages(id, [...loadHeldMessages(id), m]),
+            }, mintedId).then(outcome => {
+                if (outcome === 'appended' && message.role === 'human') {
+                    uiMessage.info('This conversation belongs to another project. Your message was added '
+                        + 'there; switch back to that project to continue it.', 8);
+                } else if (outcome === 'held') {
+                    uiMessage.error('A message for a conversation in another project could not be saved '
+                        + `there; it is kept in this browser (localStorage "${heldMessagesKey(conversationId)}").`);
+                }
+            }).catch(e => console.error('FOREIGN_CONVERSATION: routing to home project failed:', e));
+        };
         setConversations(prevConversations => {
             const existingConversation = prevConversations.find(c => c.id === conversationId);
+
+            // Absent from this project's list but known to live in another:
+            // never create a copy here (utils/foreignConversation.ts).
+            if (!existingConversation) {
+                const home = foreignHomeProject(conversationId, conversationHomeRef.current,
+                    currentProjectIdRef.current, false);
+                if (home) {
+                    routeToHomeProject(home);
+                    return prevConversations;
+                }
+            }
 
             // SHELL_GUARD: If the conversation is still a shell (only first+last
             // messages loaded), appending a new message would destroy all
