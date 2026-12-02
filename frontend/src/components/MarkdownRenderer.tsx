@@ -89,7 +89,7 @@ import { useProject } from '../context/ProjectContext';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { useStreamingContext } from '../context/StreamingContext';
 import { parseD3Spec } from '../utils/d3SpecParser';
-import { escapeNestedBacktickFences, stripBareProseFences, matchFenceOpen, applyOutsideFences, applyOutsideCodeSpans, splitJsonSpecTrailingContent, upgradeNestedFences, repairAtomicFenceRuns, repairGluedFenceOpeners, isPreformattedTextToken, isFenceClosed, reabsorbLeakedTailContent } from './fenceScanner';
+import { escapeNestedBacktickFences, stripBareProseFences, matchFenceOpen, applyOutsideFences, applyOutsideCodeSpans, splitJsonSpecTrailingContent, upgradeNestedFences, repairAtomicFenceRuns, repairGluedFenceOpeners, isPreformattedTextToken, isFenceClosed, reabsorbLeakedTailContent, classifyFenceLines, findCodeSpans } from './fenceScanner';
 import { convertLatexDelimiterDialects } from '../utils/latexDelimiterDialects';
 import { convertMarkdownDialects } from '../utils/markdownDialects';
 import {
@@ -6935,6 +6935,76 @@ function _installThrottleObserver(scanFn: () => void) {
     });
 }
 
+/**
+ * While a message streams, hide a tool call that is still arriving: cut
+ * from its opening sentinel to the end of the text and show a placeholder.
+ *
+ * Only a sentinel in prose counts.  One inside a fenced block (a tool
+ * result, a code block still being written) or an inline code span is
+ * quoted text, and cutting there removed every later tool block and the
+ * answer from the streaming view.  The cut starts at the last prose
+ * sentinel, and only when no closing sentinel follows it.
+ */
+const TOOL_SENTINEL_OPEN = '<TOOL_SENTINEL>';
+const TOOL_SENTINEL_CLOSE = '</TOOL_SENTINEL>';
+/** Offsets of every opening sentinel written in prose: outside fenced
+ *  blocks and inline code spans. */
+function proseSentinelOffsets(markdown: string): number[] {
+    const found: number[] = [];
+    if (!markdown.includes(TOOL_SENTINEL_OPEN)) return found;
+    const lines = markdown.split('\n');
+    const classes = classifyFenceLines(markdown);
+    let offset = 0;
+    let i = 0;
+    while (i < lines.length) {
+        if (classes[i]?.kind !== 'text') {
+            offset += lines[i].length + 1;
+            i += 1;
+            continue;
+        }
+        // A run of prose lines: code spans may cross line breaks within it.
+        const start = offset;
+        const run: string[] = [];
+        while (i < lines.length && classes[i]?.kind === 'text') {
+            run.push(lines[i]);
+            offset += lines[i].length + 1;
+            i += 1;
+        }
+        const prose = run.join('\n');
+        const spans = findCodeSpans(prose);
+        let at = prose.indexOf(TOOL_SENTINEL_OPEN);
+        while (at !== -1) {
+            if (!spans.some(([s, e]) => at >= s && at < e)) found.push(start + at);
+            at = prose.indexOf(TOOL_SENTINEL_OPEN, at + 1);
+        }
+    }
+    return found;
+}
+
+function hideArrivingToolCall(markdown: string): string {
+    const offsets = proseSentinelOffsets(markdown);
+    const cut = offsets.length > 0 ? offsets[offsets.length - 1] : -1;
+    if (cut === -1 || markdown.indexOf(TOOL_SENTINEL_CLOSE, cut) !== -1) return markdown;
+    return markdown.slice(0, cut) + '\n\n🔧 Preparing tool execution...\n';
+}
+
+/**
+ * The first complete tool call written in prose, or null.  A call quoted in
+ * a fenced block or a code span (a tool result printing a prompt file or a
+ * fixture) is text, not a call.
+ */
+function firstProseToolCall(
+    markdown: string,
+): { at: number; call: NonNullable<ReturnType<typeof parseToolCall>> } | null {
+    for (const at of proseSentinelOffsets(markdown)) {
+        const close = markdown.indexOf(TOOL_SENTINEL_CLOSE, at);
+        if (close === -1) break;
+        const call = parseToolCall(markdown.slice(at, close + TOOL_SENTINEL_CLOSE.length));
+        if (call) return { at, call };
+    }
+    return null;
+}
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdown, enableCodeApply, isStreaming: externalStreaming = false, forceRender = false, isSubRender = false, breaks = false, onOpenShellConfig, role, superseded = false }) => {
     const { isDarkMode } = useTheme();
     const containerRef = useRef<HTMLDivElement>(null);
@@ -7151,7 +7221,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdow
     processedMarkdown = applyOutsideFences(processedMarkdown, (s) => repairNearMissTableSeparator(s));
 
     // Pre-process tool calls to handle both <n> and <name> formats
-    const toolCallMatch = parseToolCall(processedMarkdown);
+    // Only a call written in prose is a call.  The text before it, which may
+    // quote calls, is set aside so the replacement below acts on the real
+    // one, and is put back afterwards.
+    const proseCall = firstProseToolCall(processedMarkdown);
+    const beforeCall = proseCall ? processedMarkdown.slice(0, proseCall.at) : '';
+    if (proseCall) processedMarkdown = processedMarkdown.slice(proseCall.at);
+    const toolCallMatch = proseCall ? proseCall.call : null;
     if (toolCallMatch) {
         // Replace the tool call with a formatted display version
         const formattedToolCall = formatToolCallForDisplay(toolCallMatch);
@@ -7159,16 +7235,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdow
             /<TOOL_SENTINEL>[\s\S]*?<\/TOOL_SENTINEL>/,
             formattedToolCall
         );
-    } else if (externalStreaming && processedMarkdown.includes('<TOOL_SENTINEL>')) {
-        // During streaming, if we have an incomplete tool call, don't try to parse it yet
-        // This prevents showing malformed content while the tool call is being streamed
-        const incompleteToolMatch = processedMarkdown.match(/<TOOL_SENTINEL>[\s\S]*$/);
-        if (incompleteToolMatch && !processedMarkdown.includes('</TOOL_SENTINEL>')) {
-            // Remove the incomplete tool call from display until it's complete
-            processedMarkdown = processedMarkdown.replace(/<TOOL_SENTINEL>[\s\S]*$/, '');
-            // Add a placeholder to show tool execution is starting
-            processedMarkdown += '\n\n🔧 Preparing tool execution...\n';
-        }
+    }
+    processedMarkdown = beforeCall + processedMarkdown;
+    if (externalStreaming) {
+        // A tool call still arriving is hidden until it is complete.
+        processedMarkdown = hideArrivingToolCall(processedMarkdown);
     }
 
     // Thinking is no longer extracted from the text stream: the executor

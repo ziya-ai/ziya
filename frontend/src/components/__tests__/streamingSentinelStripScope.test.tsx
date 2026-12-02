@@ -165,3 +165,66 @@ describe('streaming: an arriving tool call is hidden, quoted sentinel text is no
     expect(out).not.toContain(PREPARING);
   });
 });
+
+// A COMPLETE call is replaced with a formatted display block.  That branch
+// matched over the whole message too: a complete call quoted in a tool result
+// was rewritten inside its fence, and because the branch had matched, a real
+// call arriving later in the same streaming message was not hidden.
+describe('a complete tool call is formatted only where it is written in prose', () => {
+  const call = (name: string) =>
+    `${OPEN}\n<name>${name}</name>\n<arguments>{"path": "a.py"}</arguments>\n${CLOSE}`;
+  const formatted = (name: string) => `🔧 **${name}**`;
+  const QUOTED_BLOCK = [
+    `${F4}tool:mcp_run_shell_command|Shell: cat fixture.txt|bash`,
+    '$ cat fixture.txt',
+    call('mcp_quoted_tool'),
+    F4,
+  ].join('\n');
+
+  it('control: a complete call in prose is formatted', async () => {
+    const out = await lexInput(`Calling.\n\n${call('mcp_real_tool')}\n\nAFTER_CALL.`, false);
+    expect(out).toContain(formatted('mcp_real_tool'));
+    expect(out).not.toContain(OPEN);
+    expect(out).toContain('AFTER_CALL');
+  });
+
+  it('a complete call quoted in a tool result is left as printed', async () => {
+    const out = await lexInput(`Reading.\n\n${QUOTED_BLOCK}\n\nAFTER_BLOCK.`, false);
+    expect(out).toContain('<name>mcp_quoted_tool</name>');
+    expect(out).not.toContain(formatted('mcp_quoted_tool'));
+    expect(out).toContain('AFTER_BLOCK');
+  });
+
+  it('a complete call quoted in inline code is left as written', async () => {
+    const inline = call('mcp_inline_tool').replace(/\n/g, ' ');
+    const out = await lexInput(`The form is \`${inline}\` exactly.\n\nAFTER_INLINE.`, false);
+    expect(out).toContain('<name>mcp_inline_tool</name>');
+    expect(out).not.toContain(formatted('mcp_inline_tool'));
+  });
+
+  it('the real call after a quoted one is the one formatted', async () => {
+    const out = await lexInput(`${QUOTED_BLOCK}\n\nNow the call.\n\n${call('mcp_real_tool')}\n\nEND.`, false);
+    expect(out).toContain(formatted('mcp_real_tool'));
+    expect(out).toContain('<name>mcp_quoted_tool</name>');
+    expect(out).not.toContain(formatted('mcp_quoted_tool'));
+    expect(out).toContain('END.');
+  });
+
+  it('streaming: a quoted complete call does not stop a later arriving call being hidden', async () => {
+    const out = await lexInput(
+      `${QUOTED_BLOCK}\n\nKEPT_PROSE.\n\n${OPEN}\n<name>mcp_arriving_tool</name>\n<arguments>{"path": "a`);
+    expect(out).toContain('KEPT_PROSE.');
+    expect(out).toContain('<name>mcp_quoted_tool</name>');
+    expect(out).toContain(PREPARING);
+    expect(out).not.toContain('mcp_arriving_tool');
+  });
+
+  it('streaming: a formatted call does not stop a later arriving call being hidden', async () => {
+    const out = await lexInput(
+      `${call('mcp_real_tool')}\n\nBETWEEN.\n\n${OPEN}\n<name>mcp_arriving_tool</name>\n<arguments>{"path": "a`);
+    expect(out).toContain(formatted('mcp_real_tool'));
+    expect(out).toContain('BETWEEN.');
+    expect(out).toContain(PREPARING);
+    expect(out).not.toContain('mcp_arriving_tool');
+  });
+});
