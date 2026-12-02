@@ -283,12 +283,21 @@ def _popen_group(argv: list, timeout: float, cwd: Optional[str],
             input=input_data.encode('utf-8') if input_data is not None else None,
             timeout=timeout,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         _kill_process_group(proc, job)
         try:
             # Reap the child and drain pipes; with the group dead this
             # returns promptly.  Bounded as a last-resort safety net.
-            proc.communicate(timeout=5)
+            out, err = proc.communicate(timeout=5)
+            # communicate() returns the complete capture, including bytes
+            # already attached to the exception. Replace, never append.
+            exc.output, exc.stderr = out, err
+        except subprocess.TimeoutExpired as drain:
+            if drain.output is not None:
+                exc.output = drain.output
+            if drain.stderr is not None:
+                exc.stderr = drain.stderr
+            proc.kill()
         except Exception:
             proc.kill()
         raise
@@ -1640,14 +1649,13 @@ class ShellServer:
             if not inner_cmd.strip():
                 return ""
             inherited = {k: v for k, v in (extra_env or {}).items() if k != 'PWD'}
-            try:
-                r = self._execute_pipeline(
-                    inner_cmd, timeout, cwd, shell_vars=inherited or None,
-                )
-                return r.stdout.rstrip("\n")
-            except Exception as exc:
-                print(f"Substitution failed for '{inner_cmd}': {exc}", file=sys.stderr)
-                return ""
+            # Nonzero exit codes remain ordinary shell results. Execution
+            # exceptions must reach the request handler, not become empty
+            # arguments that allow the enclosing command to run.
+            r = self._execute_pipeline(
+                inner_cmd, timeout, cwd, shell_vars=inherited or None,
+            )
+            return r.stdout.rstrip("\n")
 
         # Locate substitutions with the shared quote- and nesting-aware
         # span-finder (the same one the validator uses), then splice each
@@ -1778,7 +1786,14 @@ class ShellServer:
             seg_vars = {'PWD': _shell_path(seg_cwd), **shell_vars}
             # Resolve command substitutions first -- in the segment's cwd,
             # so ``cd sub && echo $(pwd)`` runs ``pwd`` inside ``sub``.
-            resolved = self._resolve_substitutions(cmd_segment, timeout, seg_cwd, seg_vars)
+            try:
+                resolved = self._resolve_substitutions(cmd_segment, timeout, seg_cwd, seg_vars)
+            except subprocess.TimeoutExpired as exc:
+                # The inner pipeline already attached its capture. Add this
+                # enclosing pipeline's completed output exactly once.
+                exc.output = accumulated_stdout.encode('utf-8') + (exc.output or b'')
+                exc.stderr = accumulated_stderr.encode('utf-8') + (exc.stderr or b'')
+                raise
             # Expand shell special parameters ($?, $$, $!) using the previous
             # segment's exit status. Bash treats $? as 0 before any command has
             # run, so default to 0 for the first segment. Must happen before
@@ -1904,6 +1919,12 @@ class ShellServer:
                     stdout=stdout_target,
                     stderr=stderr_target,
                 )
+            except subprocess.TimeoutExpired as exc:
+                # Earlier completed output must survive the later failure.
+                # Keep bytes here, matching subprocess.TimeoutExpired.
+                exc.output = accumulated_stdout.encode('utf-8') + (exc.output or b'')
+                exc.stderr = accumulated_stderr.encode('utf-8') + (exc.stderr or b'')
+                raise
             except FileNotFoundError:
                 # A shell reports a missing executable as exit 127 and
                 # keeps going; letting the exception escape turned the
@@ -2996,11 +3017,18 @@ class ShellServer:
                         }
                     }
                     
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     # Always return timeout error instead of suppressing it
                     # and point at the supported way to run something long:
                     # the managed job runner (design/job-runner.md), not a
                     # backgrounding operator, which stays refused.
+                    captured = ""
+                    if exc.output:
+                        captured += "[stdout]\n" + (_decode_output(exc.output) or "")
+                    if exc.stderr:
+                        captured += "\n[stderr]\n" + (_decode_output(exc.stderr) or "")
+                    partial = ("\n\n[Captured output before timeout; command incomplete]\n"
+                               + self._bound_output(captured)) if captured else ""
                     return {
                         "jsonrpc": "2.0",
                         "id": request_id,
@@ -3008,7 +3036,7 @@ class ShellServer:
                             "code": -32603,
                             "message": (f"Command timed out after {timeout} seconds; for long "
                                         f"commands use job_start (then job_wait), which has no "
-                                        f"such ceiling and runs under the same policy")
+                                        f"such ceiling and runs under the same policy" + partial)
                         }
                     }
                 except Exception as e:

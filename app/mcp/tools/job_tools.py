@@ -70,7 +70,8 @@ class JobStartInput(BaseModel):
                                           "Checked against the same allowlist and write policy before anything "
                                           "runs; background operators (&, nohup, setsid) are refused -- the "
                                           "runner does the backgrounding.")
-    cwd: Optional[str] = Field(None, description="Working directory (default: the project root).")
+    cwd: Optional[str] = Field(None, description="Working directory: absolute or relative to the project root "
+                                               "(default: the project root).")
     outputs: Optional[List[str]] = Field(None, description="Paths the job will write (a trailing / means a "
                                                             "directory). Each must be writable under the policy; "
                                                             "parents are created before the job starts and the "

@@ -144,6 +144,40 @@ def test_missing_declared_output_is_reported_not_hidden(proj):
     assert r["ok"] is True and r["exit_code"] == 0, r
     meta = json.loads((proj / ".ziya" / "jobs" / r["job_id"] / "job.json").read_text())
     assert meta["outputs_missing"] == [str(proj / ".ziya" / "evidence" / "never.txt")]
+    assert r["outputs_missing"] == meta["outputs_missing"]
+    assert r["obs_id"] == meta["obs_id"]
+
+    # Repeated waits and a fresh manager must expose the same recorded check.
+    again = _tool("JobWaitTool", job_id=r["job_id"], timeout_s=5)
+    assert again["outputs_missing"] == r["outputs_missing"]
+    from app.jobs.manager import JobManager
+    attached = JobManager().wait(r["job_id"], project_root=str(proj), timeout_s=5)
+    assert attached["outputs_missing"] == r["outputs_missing"]
+    assert attached["obs_id"] == r["obs_id"]
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_completed_wait_reports_no_missing_outputs_when_checked(proj, declared):
+    outputs = [".ziya/evidence/"] if declared else []
+    # Declared directories are created before execution.
+    r = _tool("JobStartTool", command="echo completed", outputs=outputs, wait_s=15)
+    assert r["ok"] is True and r["exit_code"] == 0, r
+    assert r["state"] == "exited" and r["obs_id"]
+    assert r["outputs_missing"] == []
+    if declared:
+        assert (proj / ".ziya/evidence").is_dir()
+
+
+def test_unrecorded_output_check_is_not_reported_as_empty(proj, monkeypatch):
+    from app.jobs.manager import get_job_manager
+    monkeypatch.setattr(get_job_manager(), "_record_exit", lambda *args: None)
+    r = _tool(
+        "JobStartTool", command="echo completed",
+        outputs=[".ziya/evidence/never.txt"], wait_s=15,
+    )
+    assert r["ok"] is True and r["exit_code"] == 0, r
+    assert r["state"] == "exited" and r["obs_id"] is None
+    assert "outputs_missing" not in r
 
 
 def test_long_job_outlives_the_shell_ceiling_shape(proj):
@@ -337,6 +371,47 @@ def test_job_preserves_pythonpath_without_injecting_ziya(proj, monkeypatch, pyth
     assert json.loads(probes[0]) == {
         "pythonpath": pythonpath, "job_id": result["job_id"],
     }
+
+
+@pytest.mark.parametrize("mode", ["default", "dot", "relative", "absolute"])
+def test_job_cwd_is_resolved_against_its_project(proj, tmp_path, monkeypatch, mode):
+    launch = tmp_path / "server"
+    (launch / "work").mkdir(parents=True)
+    (proj / "work").mkdir()
+    absolute = tmp_path / "explicit"
+    absolute.mkdir()
+    monkeypatch.chdir(launch)
+    cwd, expected = {
+        "default": (None, proj),
+        "dot": (".", proj),
+        "relative": ("work", proj / "work"),
+        "absolute": (str(absolute), absolute),
+    }[mode]
+    result = _tool(
+        "JobStartTool",
+        command="python3 -c 'import os; print(\"CWD=\" + os.getcwd())'",
+        cwd=cwd, wait_s=15,
+    )
+    assert result["ok"] is True and result["exit_code"] == 0, result
+    assert result["still_running"] is False
+    page = _tool("JobReadTool", job_id=result["job_id"], max_records=500)
+    output = "".join(rec.get("text", "") for rec in page["records"]
+                     if rec.get("t") == "output")
+    actual = [line[4:] for line in output.splitlines() if line.startswith("CWD=")]
+    assert actual == [os.path.realpath(expected)]
+    meta = json.loads((proj / ".ziya/jobs" / result["job_id"] / "job.json").read_text())
+    assert meta["cwd"] == os.path.realpath(expected)
+    assert os.getcwd() == str(launch)  # Starting a job must not chdir the server.
+
+
+def test_missing_project_cwd_does_not_fall_back_to_server_directory(proj, tmp_path, monkeypatch):
+    launch = tmp_path / "server"
+    (launch / "work").mkdir(parents=True)
+    monkeypatch.chdir(launch)
+    result = _tool("JobStartTool", command="pwd", cwd="work", wait_s=15)
+    assert result["ok"] is False and result["error"] == "bad_request"
+    assert str(proj / "work") in result["message"]
+    assert _job_dirs(proj) == []
 
 
 def test_detach_run_drops_block_from_owner_so_block_end_kill_skips_it(proj, monkeypatch):

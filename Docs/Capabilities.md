@@ -1863,6 +1863,14 @@ Also known as: permission audit, who-can-do-what report, escalation inventory, a
 
 ### Shell command guards
 
+For managed jobs, `job_start(cwd=...)` accepts an absolute directory or a path relative to the job's project root—not Ziya's launch directory. Omitting `cwd` uses the project root. Relative declared `outputs` remain project-relative, independent of `cwd`.
+
+Completed `job_wait` and `job_start(wait_s=...)` results include `outputs_missing` when the output inspection was recorded. An empty list means no declared paths were missing at that inspection; an absent field means no recorded inspection is available. This is separate from `exit_code` and does not prove output correctness or completeness. Repeated waits return the recorded inspection rather than rechecking files.
+
+Shell-server timeout errors retain captured output from completed segments and the timed-out process, within the existing output-size limit. The output is labeled incomplete, and later segments are not executed. Output redirected to files is not read back into the error. This does not recover a response lost to a client disconnect or an outer transport deadline.
+
+In the pipeline orchestrator, execution exceptions inside command substitutions abort the call rather than silently substituting empty text. Substitution timeouts preserve captured output through nested substitutions. Ordinary nonzero exits, such as `$(false)`, retain their existing shell behavior. Compound commands and heredocs still use the native-shell execution path.
+
 **The injection-resistant command allowlist** means the shell tool does not hand strings to a shell by default. It parses and validates every command segment against a per-command regex allowlist and then executes with `shell=False` through a hand-rolled pipeline orchestrator. Validation splits across `&&`, `||`, `;`, `|` and newline separators, recurses into `$()` and backtick command substitutions, strips and re-validates heredoc bodies, rejects unterminated quotes (including the ANSI-C `$'…'` bypass), peels `VAR=value` prefixes to reject loader-hijack variables, and inspects the bodies of compound constructs (`if`/`while`/`for`) rather than naively splitting on `;`. A per-task grant is only consulted when the base patterns decline, and never for always-blocked commands. Limit: it is an allowlist by command name/pattern, not an OS-level sandbox — an allowlisted binary still runs in the user's environment (see runtime hardening below; there is no seccomp/Landlock/bubblewrap).
 Also known as: command allowlist, shell command filtering, shell-injection prevention, safe command execution, allowed-commands gate. <!-- cap: shell-command-allowlist-engine -->
 

@@ -268,7 +268,7 @@ class JobManager:
         if not os.path.isdir(project_root):
             raise JobError("bad_request", f"project root is not a directory: {project_root}")
         self._ensure_scanned(project_root)
-        cwd = os.path.realpath(cwd) if cwd else project_root
+        cwd = os.path.realpath(os.path.join(project_root, cwd)) if cwd else project_root
         if not os.path.isdir(cwd):
             raise JobError("bad_request", f"cwd is not a directory: {cwd}")
         outputs = [str(o) for o in (outputs or []) if str(o).strip()]
@@ -409,6 +409,8 @@ class JobManager:
             result["exit_code"] = state.get("exit_code")
             result["still_running"] = False
             result["obs_id"] = self._record_exit(job, state)
+            if "outputs_missing" in job.meta:
+                result["outputs_missing"] = list(job.meta["outputs_missing"])
         elif state["state"] == "lost":
             result["still_running"] = False
         return result
