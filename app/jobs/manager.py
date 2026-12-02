@@ -327,11 +327,11 @@ class JobManager:
         # 5. Spawn the wrapper, detached, under the shell tool's child env.
         env = policy.child_env(shell_env, project_root=project_root, cwd=cwd, job_id=job_id,
                                conversation_id=conversation_id)
-        import app as _app_pkg
-        pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(_app_pkg.__file__)))
-        env["PYTHONPATH"] = os.pathsep.join(
-            [pkg_root] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
-        argv = [sys.executable, "-m", "app.jobs.wrap", "--job-dir", str(job_dir), "--cwd", cwd,
+        # The stdlib-only wrapper needs no package import path. Any path
+        # injected here would also affect the job's own Python commands.
+        from app.jobs import wrap
+        argv = [sys.executable, os.path.abspath(wrap.__file__),
+                "--job-dir", str(job_dir), "--cwd", cwd,
                 "--max-runtime", str(runtime), "--", command]
         try:
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

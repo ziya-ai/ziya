@@ -313,6 +313,32 @@ def test_child_env_has_job_id_and_no_credentials(proj):
     assert "ZIYA_SESSION_GRANT" not in env_text and "ZIYA_SCOPE_SIG" not in env_text
 
 
+@pytest.mark.parametrize("pythonpath", [None, "", "custom"])
+def test_job_preserves_pythonpath_without_injecting_ziya(proj, monkeypatch, pythonpath):
+    if pythonpath == "custom":
+        pythonpath = os.pathsep.join([str(proj / "first libs"), str(proj / "second libs")])
+    if pythonpath is None:
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONPATH", pythonpath)
+    command = (
+        "python3 -c 'import json, os; print(\"PROBE=\" + json.dumps("
+        "{\"pythonpath\": os.environ.get(\"PYTHONPATH\"), "
+        "\"job_id\": os.environ.get(\"ZIYA_JOB_ID\")}))'"
+    )
+    result = _tool("JobStartTool", command=command, wait_s=15)
+    assert result["ok"] is True and result["exit_code"] == 0, result
+    assert result["still_running"] is False
+    page = _tool("JobReadTool", job_id=result["job_id"], max_records=500)
+    output = "".join(rec.get("text", "") for rec in page["records"]
+                     if rec.get("t") == "output")
+    probes = [line[len("PROBE="):] for line in output.splitlines() if line.startswith("PROBE=")]
+    assert len(probes) == 1, output
+    assert json.loads(probes[0]) == {
+        "pythonpath": pythonpath, "job_id": result["job_id"],
+    }
+
+
 def test_detach_run_drops_block_from_owner_so_block_end_kill_skips_it(proj, monkeypatch):
     """The tool derives the owner from the server's context, never the caller;
     detach='run' removes only block_id so run-end cleanup still reaches it."""
