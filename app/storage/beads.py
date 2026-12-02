@@ -397,27 +397,24 @@ def save_bead_tree(tree: BeadTree, chat_storage=None, conversation_id: str = Non
         _save_fallback(bead_id, bead_dicts)
         return
 
-    # Write to the chat's extra fields
-    if hasattr(chat, "__pydantic_extra__"):
-        if chat.__pydantic_extra__ is None:
-            chat.__pydantic_extra__ = {}
-        chat.__pydantic_extra__[_BEADS_FIELD] = bead_dicts
-    else:
-        setattr(chat, _BEADS_FIELD, bead_dicts)
+    from app.utils.chat_message_ops import chat_record_lock
 
-    # Write the mutated chat directly rather than routing through
-    # ChatStorage.update().  update() re-reads a fresh Chat from disk and
-    # copies fields via setattr(); an underscore-prefixed key like
-    # "_beads" is treated by pydantic v2 as a *private attribute* (not an
-    # extra field), so it never reaches __pydantic_extra__ and model_dump()
-    # silently drops it — discarding every bead write.  Dumping this object
-    # (whose __pydantic_extra__ already holds _beads) and setting the key
-    # explicitly on the dict guarantees it persists regardless of pydantic's
-    # underscore handling.
-    d = chat.model_dump()
-    d[_BEADS_FIELD] = bead_dicts
-    d["_version"] = int(time.time() * 1000)
-    chat_storage._write_json(chat_storage._chat_file(bead_id), d)
+    # Resolution above may have read a snapshot before a post or sync.
+    # Re-read under the shared record lock and change only bead state.
+    # Raw dict access also preserves underscore fields without pydantic's
+    # private-attribute handling dropping them.
+    with chat_record_lock(chat_storage):
+        path = chat_storage._chat_file(bead_id)
+        d = chat_storage._read_json(path)
+        if not d:
+            # Never recreate a vanished/unreadable chat from the old snapshot.
+            _save_fallback(bead_id, bead_dicts)
+            return
+        d[_BEADS_FIELD] = bead_dicts
+        d["_version"] = max(
+            int(time.time() * 1000), int(d.get("_version") or 0) + 1,
+        )
+        chat_storage._write_json(path, d)
     logger.debug(f"📿 Saved {len(tree.beads)} beads for conv {bead_id[:8]}"
                  + (f" (lineage root of {conversation_id[:8]})" if bead_id != conversation_id else ""))
 

@@ -411,6 +411,8 @@ Also called: memory dashboard, memory management UI, memory inspector, knowledge
 <!-- cap: bead-branching-fork -->
 Also called: conversation branching, fork from here, split conversation, timeline branching, non-destructive fork.
 
+Bead saves reread their owning chat under the shared message-record lock and update only bead state and record version, preserving intervening posts and metadata. This does not merge concurrent edits to the bead tree itself.
+
 ---
 
 ## Code Intelligence (AST)
