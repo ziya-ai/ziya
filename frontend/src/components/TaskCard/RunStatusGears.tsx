@@ -44,6 +44,7 @@ import {
   statusClusters, clustersFromCounts, showCount,
   RUN_STATUS_FILL, RUN_STATUS_CHIP_TEXT, RUN_STATUS_CHIP_LABEL,
   RUN_STATUS_CHIP_LABEL_COMPACT,
+  gearFontSize, GEAR_OPACITY_IDLE, GEAR_SPIN_SECONDS,
 } from './runStatusVocabulary';
 
 // Glyph per needs-human status.  Kept here rather than in the vocabulary
@@ -60,8 +61,9 @@ const CHIP_ICON: Partial<Record<RunStatus, React.ElementType>> = {
 // Slower rotation than the chat-streaming spinner so it reads as
 // "machinery" rather than "thinking" — the distinction that lets a user
 // tell at a glance which kind of work the row is waiting on.
+// Size, not rotation, separates a live gear from a stopped one.
 const SpinningGear = styled(SettingsIcon)({
-  animation: 'gear-spin 4s linear infinite',
+  animation: `gear-spin ${GEAR_SPIN_SECONDS}s linear infinite`,
   '@keyframes gear-spin': {
     '0%': { transform: 'rotate(0deg)' },
     '100%': { transform: 'rotate(360deg)' },
@@ -156,7 +158,8 @@ export const RunStatusGears: React.FC<Props> = ({ bindings, counts, compact = fa
           placement="top"
         >
           <Box
-            sx={{ display: 'flex', alignItems: 'center', color: c.color }}
+            sx={{ display: 'flex', alignItems: 'center', color: c.color,
+                  opacity: c.animate ? 1 : GEAR_OPACITY_IDLE }}
             // The status word is in the accessible name, not only the
             // colour: a colour-only encoding is unreadable to a
             // colour-blind user and invisible to a screen reader, and
@@ -168,8 +171,8 @@ export const RunStatusGears: React.FC<Props> = ({ bindings, counts, compact = fa
             }
           >
             {c.animate
-              ? <SpinningGear sx={{ fontSize: '12px' }} />
-              : <SettingsIcon sx={{ fontSize: '12px' }} />}
+              ? <SpinningGear sx={{ fontSize: gearFontSize(true) }} />
+              : <SettingsIcon sx={{ fontSize: gearFontSize(false) }} />}
             {showCount(c) && (
               <Typography
                 variant="caption"

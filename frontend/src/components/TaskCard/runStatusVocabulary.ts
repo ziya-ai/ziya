@@ -90,6 +90,29 @@ export const RUN_STATUS_ANIMATES: Record<RunStatus, boolean> = {
 };
 
 /**
+ * Glyph geometry for a status gear in a conversation row.
+ *
+ * A live gear is LARGER than a stopped one, not only rotating.  A gear is
+ * close to radially symmetric, so at 12px a 4s revolution reads as a
+ * static glyph.  Size is visible without waiting for motion.  Stopped
+ * gears are also dimmed so the live one stands out in a row of several.
+ */
+export const GEAR_PX_LIVE = 18;
+export const GEAR_PX_IDLE = 12;
+export const GEAR_OPACITY_IDLE = 0.7;
+
+/** Rotation period in seconds.  4s read as static. */
+export const GEAR_SPIN_SECONDS = 2;
+
+/**
+ * Font size for a gear, from the same ``animate`` bit that drives the
+ * rotation, so size and motion cannot disagree.
+ */
+export function gearFontSize(animate: boolean): string {
+  return `${animate ? GEAR_PX_LIVE : GEAR_PX_IDLE}px`;
+}
+
+/**
  * One-word label for a gear cluster.  Short because it sits in a
  * conversation row beside a count, not in a banner.
  */
