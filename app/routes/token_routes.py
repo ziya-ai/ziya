@@ -285,14 +285,25 @@ async def context_estimate(request: ContextEstimateRequest) -> Dict[str, Any]:
     model_id, family = _resolve_model_identity(request.model)
 
     def _run():
+        # The files a turn of this conversation sends: the selection, minus
+        # files the model removed, plus the files on the chat record.
+        from app.utils.chat_context_files import files_for_turn
+        files, from_record, dropped = files_for_turn(
+            request.conversation_id, request.files)
         mcp_defs, builtin_defs, known_mcp = _current_tool_definitions(
             base_dir, request.conversation_id, request.model)
-        return estimate_context(
-            request.files, base_dir, get_token_calibrator(),
+        out = estimate_context(
+            files, base_dir, get_token_calibrator(),
             model_family=family, model_id=model_id,
             mcp_tool_defs=mcp_defs, builtin_tool_defs=builtin_defs,
             known_mcp_tool_defs=known_mcp,
         ).to_dict()
+        record = set(from_record)
+        out["conversation_files"] = from_record
+        out["conversation_file_tokens"] = sum(
+            f["tokens"] for f in out["files"] if f["path"] in record)
+        out["excluded_files"] = dropped
+        return out
     return await asyncio.to_thread(_run)
 
 @router.get('/api/cache-stats')

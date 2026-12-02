@@ -185,6 +185,7 @@ export const TokenCountDisplay = memo(() => {
     const [serverEstimate, setServerEstimate] = useState<{
         file_tokens: number; overhead_tokens: number; overhead_source: string;
         unreadable: string[]; model_key: string | null;
+        conversation_files: number; conversation_file_tokens: number;
     } | null>(null);
     const estimateSeqRef = useRef(0);
     // Bumped when a placement or server changes: the tools figure moves
@@ -805,6 +806,8 @@ export const TokenCountDisplay = memo(() => {
                     overhead_source: data.overhead_source ?? '',
                     unreadable: Array.isArray(data.unreadable) ? data.unreadable : [],
                     model_key: data.model_key ?? null,
+                    conversation_files: Array.isArray(data.conversation_files) ? data.conversation_files.length : 0,
+                    conversation_file_tokens: data.conversation_file_tokens ?? 0,
                 });
             } catch (error) {
                 // Leave whatever estimate we had; the tree walk remains the floor.
@@ -812,7 +815,7 @@ export const TokenCountDisplay = memo(() => {
             }
         }, 800);
         return () => clearTimeout(timer);
-    }, [checkedKeys, folders, activeModelPin?.model, currentConversationId, toolsRevision]);
+    }, [checkedKeys, folders, activeModelPin?.model, currentConversationId, toolsRevision, isStreaming]);
 
     // Legend figures are plain bold; the budget zone is shown by the bar's
     // outline and the total row, not by colouring every number.
@@ -986,6 +989,7 @@ export const TokenCountDisplay = memo(() => {
     breakdownItems.push(
         <Tooltip key="files" title={serverEstimate
             ? `Tokens from selected files as the prompt will render them (line prefixes included, ${serverEstimate.model_key || 'current model'} ratio)`
+                + (serverEstimate.conversation_files > 0 ? `\n${serverEstimate.conversation_files} file(s) kept on this conversation, not checked here: ${serverEstimate.conversation_file_tokens.toLocaleString()} tokens` : '')
                 + (unreadable.length ? `\n${unreadable.length} selected path(s) could not be read and are not counted: ${unreadable.slice(0, 5).join(', ')}${unreadable.length > 5 ? '…' : ''}` : '')
             : 'Tokens from selected files (tree estimate)'}>
             <span style={{ fontSize: '10px' }}>

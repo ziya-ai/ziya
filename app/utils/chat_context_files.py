@@ -118,6 +118,28 @@ def merge_context_files(
     return merged, added
 
 
+def files_for_turn(
+    conversation_id: Optional[str], files: Optional[List[str]],
+) -> Tuple[List[str], List[str], List[str]]:
+    """The files a turn of ``conversation_id`` sends, given the window's
+    selection: ``(files, from_record, dropped)``.
+
+    The selection without the files the model removed, then the chat
+    record's ``additionalFiles`` it does not already hold.  This is the
+    rule ``build_messages_for_streaming`` applies; the context estimate
+    (POST /api/context-estimate) uses it so the token bar prices what is
+    sent, not only what the tab has checked.  Read-only; never raises.
+    """
+    selection = [p for p in (files or []) if isinstance(p, str) and p]
+    if not conversation_id:
+        return selection, [], []
+    kept, dropped = apply_context_exclusions(
+        selection, get_context_exclusions(conversation_id))
+    merged, from_record = merge_context_files(
+        kept, get_model_pinned_files(conversation_id))
+    return merged, from_record, dropped
+
+
 def resolve_auto_add_token_limit(project_root: Optional[str] = None) -> int:
     """
     Read the project's ``contextManagement.auto_add_token_limit``.
