@@ -4835,6 +4835,10 @@ const MUIChatHistory = () => {
             <FixedSizeList
               height={treeContainerHeight}
               width="100%"
+              // No sideways scrolling: a horizontal scrollbar appearing and
+              // disappearing changes the viewport height and, at the bottom,
+              // re-clamps the scroll position on every flip.
+              style={{ overflowX: 'hidden' }}
               ref={virtualListRef}
               itemCount={chatListItemCount(flatNodes.length)}
               itemSize={rowHeight}
