@@ -295,6 +295,7 @@ class TestReportDict:
         assert rep == {
             "duplicate_sets": 0,
             "shadow_copies": 0,
+            "conflicting_copies": 0,
             "sets_with_salvageable_metadata": 0,
             "sets": [],
         }
@@ -443,3 +444,90 @@ class TestIntegrityEndpoints:
         assert body["shadows_removed"] == 1
         assert not shadow.exists()
         assert (ziya_home / "projects" / "owner" / "chats" / "c1.json").exists()
+
+
+# ── Copies that are not clones are never deleted ─────────────────────
+#
+# 2026-11-19: on a real ~/.ziya, all 61 duplicated ids had every copy
+# re-stamped with its own directory's project id, so the canonical copy was
+# picked by recency alone.  Of 150 "shadows", 19 held messages the canonical
+# copy lacked -- 14 diverged branches, one longer tail, and 4 entirely
+# different conversations that shared an id (e.g. a 14-message chat whose
+# "canonical" twin was a 1-message "New Conversation").  Reconcile would
+# have deleted all of them.
+
+def _msgs(*texts):
+    return [{"role": "human" if i % 2 == 0 else "assistant", "content": t}
+            for i, t in enumerate(texts)]
+
+
+class TestConflictingCopies:
+
+    def _pair(self, ziya_home, canon_msgs, other_msgs, *, other_newer=False):
+        _make_project(ziya_home, "pA")
+        _make_project(ziya_home, "pB")
+        canon = _write_chat(ziya_home, "pA", "c1", stated_project_id="pA",
+                            last_active=2000, messages=canon_msgs)
+        other = _write_chat(ziya_home, "pB", "c1", stated_project_id="pB",
+                            last_active=3000 if other_newer else 1000,
+                            messages=other_msgs)
+        return canon, other
+
+    def test_different_conversation_same_id_is_kept(self, ziya_home):
+        canon, other = self._pair(ziya_home, _msgs("hi"),
+                                  _msgs("demonstrate", "ok", "more", "done"))
+        (d,) = scan_chat_integrity(ziya_home)
+        assert d.canonical.path == canon
+        assert [c.path for c in d.conflicts] == [other] and d.shadows == []
+        res = reconcile_chat_integrity(ziya_home, dry_run=False)
+        assert other.exists() and canon.exists()
+        assert res["shadows_removed"] == 0 and res["conflicts_kept"] == 1
+        assert res["details"][0]["conflicts_kept"] == [str(other)]
+
+    def test_diverged_branch_is_kept(self, ziya_home):
+        _, other = self._pair(ziya_home, _msgs("a", "b", "c"), _msgs("a", "b", "X"))
+        reconcile_chat_integrity(ziya_home, dry_run=False)
+        assert other.exists()
+
+    def test_longer_tail_is_kept(self, ziya_home):
+        _, other = self._pair(ziya_home, _msgs("a", "b"), _msgs("a", "b", "c"))
+        reconcile_chat_integrity(ziya_home, dry_run=False)
+        assert other.exists()
+
+    def test_prefix_and_identical_clones_are_removed(self, ziya_home):
+        """Positive control: real clones still go."""
+        _, prefix = self._pair(ziya_home, _msgs("a", "b", "c"), _msgs("a", "b"))
+        _make_project(ziya_home, "pC")
+        same = _write_chat(ziya_home, "pC", "c1", stated_project_id="pC",
+                           last_active=500, messages=_msgs("a", "b", "c"))
+        res = reconcile_chat_integrity(ziya_home, dry_run=False)
+        assert res["shadows_removed"] == 2 and res["conflicts_kept"] == 0
+        assert not prefix.exists() and not same.exists()
+
+    def test_clone_with_regenerated_ids_and_whitespace_is_a_clone(self, ziya_home):
+        canon_m = [dict(m, id=f"x{i}") for i, m in enumerate(_msgs("a  b", "c"))]
+        other_m = [dict(m, id=f"y{i}") for i, m in enumerate(_msgs("a b", "c"))]
+        _, other = self._pair(ziya_home, canon_m, other_m)
+        (d,) = scan_chat_integrity(ziya_home)
+        assert [c.path for c in d.shadows] == [other] and d.conflicts == []
+
+    def test_no_metadata_salvaged_from_a_conflict(self, ziya_home):
+        _make_project(ziya_home, "pA")
+        _make_project(ziya_home, "pB")
+        _write_chat(ziya_home, "pA", "c1", stated_project_id="pA",
+                    last_active=2000, messages=_msgs("mine"))
+        _write_chat(ziya_home, "pB", "c1", stated_project_id="pB", group_id="g9",
+                    is_global=True, last_active=1000, messages=_msgs("theirs"))
+        (d,) = scan_chat_integrity(ziya_home)
+        assert d.salvageable_group_id is None and d.salvageable_is_global is None
+
+    def test_report_lists_conflicts(self, ziya_home):
+        self._pair(ziya_home, _msgs("hi"), _msgs("other"))
+        rep = report_dict(scan_chat_integrity(ziya_home))
+        assert rep["conflicting_copies"] == 1 and rep["shadow_copies"] == 0
+        assert rep["sets"][0]["conflicts"][0]["project"] == "pB"
+
+    def test_startup_auto_reconcile_keeps_conflicts(self, ziya_home):
+        _, other = self._pair(ziya_home, _msgs("hi"), _msgs("other"))
+        run_startup_check(ziya_home, auto_reconcile=True)
+        assert other.exists()
