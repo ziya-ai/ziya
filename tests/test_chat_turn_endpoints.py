@@ -249,6 +249,11 @@ class TestRoutesRegistered:
         ("/api/chat/turn/{conversation_id}", "GET"),
         ("/api/chat/turn/{conversation_id}/stream", "GET"),
         ("/api/abort-stream", "POST"),
+        # The mux (app/agents/chat_turn_mux.py) is a router of its own; it
+        # serves nothing until app.server includes it.
+        ("/api/chat/turns/mux", "GET"),
+        ("/api/chat/turns/mux/{mux_id}/attach", "POST"),
+        ("/api/chat/turns/mux/{mux_id}/detach", "POST"),
     ])
     def test_route_mounted(self, path, method):
         hits = [r for r in server.app.routes
