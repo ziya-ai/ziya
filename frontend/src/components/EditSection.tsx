@@ -1,13 +1,16 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useConversationList } from '../context/ConversationListContext';
-import { Message, ImageAttachment } from "../utils/types";
+import { Message, ImageAttachment, DocumentAttachment } from "../utils/types";
 import { useFolderContext } from "../context/FolderContext";
 import { useProject } from "../context/ProjectContext";
 import { Button, Tooltip, Input, Space, message, Image as AntImage } from "antd";
 import { modelCapabilitiesService } from '../services/modelCapabilitiesService';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { messageLocator, ownerProjectId, rewindMessages, patchMessage } from '../api/conversationSyncApi';
+import { DocumentChip } from './FileChip';
+import { persistAttachments } from '../utils/attachmentStore';
+import { contentWithDocuments } from '../utils/messageBody';
 import {
     EditOutlined, CheckOutlined, CloseOutlined, SaveOutlined,
     PictureOutlined, PaperClipOutlined, DeleteOutlined
@@ -40,6 +43,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
 
     const { send } = useSendPayload();
     const [attachedImages, setAttachedImages] = useState<ImageAttachment[]>([]);
+    const [attachedDocuments, setAttachedDocuments] = useState<DocumentAttachment[]>([]);
     const [editedMessage, setEditedMessage] = useState('');
     const [supportsVision, setSupportsVision] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -94,11 +98,12 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
         editSessionRef.current = sessionKey;
         const msg = currentMessages[index];
         setAttachedImages(msg?.images || []);
+        setAttachedDocuments(msg?.documents || []);
         setEditedMessage(msg?.content || '');
     }, [isEditing, index, currentConversationId, currentMessages]);
 
     // Process image files (from file input or drag-drop)
-    const processImageFiles = async (files: FileList | null) => {
+    const processImageFiles = async (files: FileList | File[] | null) => {
         if (!files || files.length === 0) return;
 
         const maxSize = 5 * 1024 * 1024; // 5MB limit
@@ -198,9 +203,11 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
         }
     };
 
-    // Handle image selection from file input
+    // Files picked with the paperclip go where a drop would send them.
     const handleImageSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
-        await processImageFiles(event.target.files);
+        const input = event.target;
+        await ingestFiles(input.files);
+        input.value = '';
     };
 
     // Handle drag and drop
@@ -212,8 +219,20 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
     const handleDrop = async (e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
+        await ingestFiles(e.dataTransfer.files);
+    };
 
-        const files = e.dataTransfer.files;
+    const addDocument = (filename: string, text: string) => {
+        const type = filename.split('.').pop()?.toLowerCase() || 'txt';
+        // Only keys the chip; uuid is not used here because it ships as ESM.
+        const id = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        setAttachedDocuments(prev => [...prev, { id, filename, text, type, chars: text.length }]);
+    };
+
+    // Route files the way the composer does: images to the image list, text
+    // and extracted documents to document chips.  Drop and the paperclip both
+    // come here, so the button accepts what a drop accepts.
+    const ingestFiles = async (files: FileList | null) => {
         if (!files || files.length === 0) return;
 
         const docExts = new Set(['pdf','doc','docx','xls','xlsx','ppt','pptx']);
@@ -259,7 +278,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
             if (!supportsVision) {
                 message.warning('Current model does not support image attachments');
             } else {
-                await processImageFiles(files);
+                await processImageFiles(imageFiles);
             }
         }
 
@@ -270,7 +289,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
             }
             try {
                 const content = await file.text();
-                setEditedMessage(prev => prev + `\n\n--- ${file.name} ---\n${content}`);
+                addDocument(file.name, content);
             } catch {
                 message.error(`Failed to read ${file.name}`);
             }
@@ -293,7 +312,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
                 const result = await resp.json();
 
                 if (result.text) {
-                    setEditedMessage(prev => prev + `\n\n--- ${result.filename} ---\n${result.text}`);
+                    addDocument(result.filename, result.text);
                     message.success(`Extracted text from ${file.name}`);
                 } else if (result.images && result.images.length > 0) {
                     if (!supportsVision) {
@@ -325,11 +344,12 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
         setAttachedImages(prev => prev.filter((_, i) => i !== imgIndex));
     };
 
+    const removeDocument = (docIndex: number) => {
+        setAttachedDocuments(prev => prev.filter((_, i) => i !== docIndex));
+    };
+
+    // Not tied to vision: images are only one of the kinds the picker takes.
     const triggerFileInput = () => {
-        if (!supportsVision) {
-            message.warning('Current model does not support image attachments');
-            return;
-        }
         fileInputRef.current?.click();
     };
 
@@ -337,21 +357,36 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
         setEditingMessageIndex(index);
     };
 
+    // An empty human message is not drawn, so saving one would hide the turn.
+    const isEmptyEdit = () =>
+        !editedMessage.trim() && attachedImages.length === 0 && attachedDocuments.length === 0;
+    const warnEmpty = () => message.warning(
+        'Nothing would be left in this message. Cancel, then mute or delete it instead.');
+
     const handleSave = async () => {
+        if (isEmptyEdit()) { warnEmpty(); return; }
         const images = attachedImages.length > 0 ? attachedImages : null;
         // Locator and ids captured before the local rewrite below.
         const locator = messageLocator(currentMessages, index);
         const pid = ownerPid();
         const convId = currentConversationId;
+        // Newly added documents get a path; saved ones come back unchanged.
+        // Awaited only when there are documents, so a text edit still
+        // applies at once.
+        const documents = attachedDocuments.length > 0
+            ? await persistAttachments(convId, attachedDocuments)
+            : [];
         // Local first, so the edit appears at once and is not gated on the
         // network.  State AND IndexedDB: a state-only edit let IDB restore
-        // the old text.
+        // the old text.  Documents are not a core field: bulk-sync carries
+        // them to the server from this copy.
         replaceMessages(currentConversationId, msgs => msgs.map((msg, i) =>
             i === index
                 ? {
                     ...msg,
                     content: editedMessage,
                     images: attachedImages.length > 0 ? attachedImages : undefined,
+                    documents: documents.length > 0 ? documents : undefined,
                     _timestamp: Date.now(),  // Update timestamp to mark as modified
                 }
                 : msg
@@ -378,12 +413,17 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
     };
 
     const handleSubmit = async () => {
+        if (isEmptyEdit()) { warnEmpty(); return; }
         setEditingMessageIndex(null);
         setAttachedImages([]);
+        setAttachedDocuments([]);
         // Captured before any local truncation below.
         const locator = messageLocator(currentMessages, index);
         const pid = ownerPid();
         const images = attachedImages.length > 0 ? attachedImages : null;
+        const documents = attachedDocuments.length > 0
+            ? await persistAttachments(currentConversationId, attachedDocuments)
+            : [];
 
         // Clear any existing streamed content
         setStreamedContentMap(new Map());
@@ -396,6 +436,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
             ...truncatedMessages[index],
             content: editedMessage,
             images: attachedImages.length > 0 ? attachedImages : undefined,
+            documents: documents.length > 0 ? documents : undefined,
             _timestamp: Date.now(),
             // Add a marker to indicate this message was edited and truncated
             _edited: true,
@@ -419,7 +460,9 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
             }
             const result = await send({
                 messages: truncatedMessages,
-                question: editedMessage,
+                // The documents and the text, as the composer sends them;
+                // a documents-only turn would otherwise send ''.
+                question: contentWithDocuments(truncatedMessages[index]),
             });
             // sendPayload already adds the response to the conversation.
             void result;
@@ -451,8 +494,8 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
                     }}>
                         <div className="message-sender">You:</div>
                         <Space>
-                            <Tooltip title="Attach image">
-                                <Button icon={<PaperClipOutlined />} onClick={triggerFileInput} size="small" disabled={!supportsVision || attachedImages.length >= 5} />
+                            <Tooltip title="Attach files (images, text, documents)">
+                                <Button icon={<PaperClipOutlined />} onClick={triggerFileInput} size="small" />
                             </Tooltip>
                             <Tooltip title="Cancel editing">
                                 <Button icon={<CloseOutlined />} onClick={handleCancel} size="small">
@@ -471,6 +514,20 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
                             </Tooltip>
                         </Space>
                     </div>
+
+                    {/* Attached documents, removable */}
+                    {attachedDocuments.length > 0 && (
+                        <div style={{
+                            marginBottom: '8px',
+                            display: 'flex',
+                            gap: '6px',
+                            flexWrap: 'wrap'
+                        }}>
+                            {attachedDocuments.map((doc, docIdx) => (
+                                <DocumentChip key={doc.id || docIdx} doc={doc} onRemove={() => removeDocument(docIdx)} />
+                            ))}
+                        </div>
+                    )}
 
                     {/* Display attached images */}
                     {attachedImages.length > 0 && (
@@ -541,7 +598,6 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
                     <input
                         ref={fileInputRef}
                         type="file"
-                        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
                         multiple
                         style={{ display: 'none' }}
                         onChange={handleImageSelect}
