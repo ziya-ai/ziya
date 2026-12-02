@@ -33,7 +33,7 @@ import { FileOperationRenderer } from './FileOperationRenderer';
 import { parseMockupFence } from '../utils/mockupFence';
 import { blockquoteTheme } from '../utils/blockquoteTheme';
 import { repairNearMissTableSeparator } from '../utils/tableSeparatorRepair';
-import { DraggableTable } from './DraggableTable';
+import { SortableTable } from './SortableTable';
 import { FailedHunkList } from './FailedHunkList';
 import { FileDragChip, FileDragIcon, FilePathLink, filePathFromHeader } from './FileDragChip';
 import { fileLinkPath } from '../utils/fileLinks';
@@ -5816,30 +5816,20 @@ export const renderTokens = (tokens: (Tokens.Generic | TokenWithText)[], enableC
                 case 'table':
                     const tableToken = token as Tokens.Table;
                     return (
-                        <DraggableTable key={sk} markdown={tableToken.raw} isDarkMode={isDarkMode}>
-                        <table style={{ borderCollapse: 'collapse', width: '100%', marginBottom: 0 }}>
-                            <thead>
-                                <tr>
-                                    {tableToken.header.map((cell, cellIndex) => (
-                                        <th key={cellIndex} style={{ borderBottom: '2px solid #ddd', padding: '8px', textAlign: tableToken.align[cellIndex] || 'left' }}>
-                                            {renderTokens(cell.tokens || [{ type: 'text', text: cell.text }], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig)}
-                                        </th>
-                                    ))}
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {tableToken.rows.map((row, rowIndex) => (
-                                    <tr key={rowIndex}>
-                                        {row.map((cell, cellIndex) => (
-                                            <td key={cellIndex} style={{ border: '1px solid #ddd', padding: '8px', textAlign: tableToken.align[cellIndex] || 'left' }}>
-                                                {renderTokens(cell.tokens || [], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig)}
-                                            </td>
-                                        ))}
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                        </DraggableTable>
+                        <SortableTable
+                            key={sk}
+                            viewId={sk}
+                            markdown={tableToken.raw}
+                            isDarkMode={isDarkMode}
+                            headerText={tableToken.header.map(cell => cell.text)}
+                            rowText={tableToken.rows.map(row => row.map(cell => cell.text))}
+                            align={tableToken.align}
+                            renderHeader={(col) => {
+                                const cell = tableToken.header[col];
+                                return renderTokens(cell.tokens || [{ type: 'text', text: cell.text }], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig);
+                            }}
+                            renderCell={(row, col) => renderTokens(tableToken.rows[row]?.[col]?.tokens || [], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig)}
+                        />
                     );
 
                 case 'html':

@@ -1,0 +1,106 @@
+/* Rendered markdown tables (SortableTable.tsx): the look, and the sortable,
+ * movable column headers.  No accent colour: tints are neutral grey and the
+ * drop marker uses the text colour, so the same rules serve both themes.
+ * Sorting, hovering and dragging change no cell's size. */
+
+/* ── look ──────────────────────────────────────────────────────────────────
+ * Rounded frame, tinted header band, alternating row tint, no rules between
+ * cells.  The class is repeated to outrank the per-theme gridline rules in
+ * messageTableGridlineContrast.css (four classes), which still style tables
+ * that are not rendered through SortableTable. */
+.draggable-table .ztbl.ztbl.ztbl.ztbl {
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.draggable-table .ztbl.ztbl.ztbl.ztbl th,
+.draggable-table .ztbl.ztbl.ztbl.ztbl td {
+  border: 0;
+  padding: 8px 12px;
+}
+.draggable-table .ztbl.ztbl.ztbl.ztbl th {
+  background-color: rgba(128, 128, 128, 0.2);
+}
+/* The sorted column: a stronger tint on its header cell, plus the arrow
+ * when the header has room for one. */
+.draggable-table .ztbl.ztbl.ztbl.ztbl th.ztbl-th--sorted {
+  background-color: rgba(128, 128, 128, 0.34);
+}
+/* On the cells, not the row, so a corner cell clips its own tint.  Stripes
+ * follow the displayed order: they stay alternating after a sort. */
+.draggable-table .ztbl.ztbl.ztbl.ztbl tbody tr:nth-child(even) td {
+  background-color: rgba(128, 128, 128, 0.08);
+}
+/* Corner cells carry the radius themselves.  In the chat the table is its own
+ * scroll box and clips to the frame; elsewhere, and in the dragged-out image,
+ * nothing else would round the tints. */
+.draggable-table .ztbl.ztbl.ztbl.ztbl thead tr:first-child th:first-child { border-top-left-radius: 7px; }
+.draggable-table .ztbl.ztbl.ztbl.ztbl thead tr:first-child th:last-child { border-top-right-radius: 7px; }
+.draggable-table .ztbl.ztbl.ztbl.ztbl tbody tr:last-child td:first-child { border-bottom-left-radius: 7px; }
+.draggable-table .ztbl.ztbl.ztbl.ztbl tbody tr:last-child td:last-child { border-bottom-right-radius: 7px; }
+/* A header with no rows under it closes the frame itself. */
+.draggable-table .ztbl.ztbl.ztbl.ztbl thead:last-child tr:last-child th:first-child { border-bottom-left-radius: 7px; }
+.draggable-table .ztbl.ztbl.ztbl.ztbl thead:last-child tr:last-child th:last-child { border-bottom-right-radius: 7px; }
+
+/* ── headers ───────────────────────────────────────────────────────────── */
+.ztbl-th {
+  position: relative;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ztbl--dragging .ztbl-th { cursor: grabbing; }
+.ztbl-th:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+
+/* Resize grip on every cell's right edge, so the whole column edge takes
+ * the gesture.  Out of flow: it changes no cell's size. */
+.ztbl td { position: relative; }
+.ztbl-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ztbl-resize:hover { background-color: rgba(128, 128, 128, 0.3); }
+.ztbl--resizing,
+.ztbl--resizing .ztbl-th { cursor: col-resize; }
+.ztbl--dragging .ztbl-resize { display: none; }
+
+/* Out of flow: drawn in the space the header's alignment leaves free, and
+ * only rendered when that space is wide enough. */
+.ztbl-hint {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-weight: 400;
+  line-height: 1;
+  opacity: 0.5;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ztbl-hint--right { right: 12px; }
+.ztbl-hint--left { left: 12px; }
+.ztbl-th:hover .ztbl-hint,
+.ztbl-th:focus-visible .ztbl-hint { visibility: visible; }
+.ztbl-hint--on { visibility: visible; opacity: 1; }
+.ztbl--dragging .ztbl-th:hover .ztbl-hint:not(.ztbl-hint--on) { visibility: hidden; }
+
+.ztbl-reset {
+  margin-top: 4px;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.ztbl-reset button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
