@@ -141,6 +141,8 @@ export function useDelegatePolling(
           // Surface terminal delegates so the user sees they have results
           if (newStatus === 'crystal' || newStatus === 'interrupted' || newStatus === 'failed') {
             updated.hasUnreadResponse = true;
+            updated.unreadOutcome = newStatus === 'crystal' ? 'complete'
+              : newStatus === 'failed' ? 'error' : 'interrupted';
           }
           if (newStatus === 'crystal' && c.delegateMeta.status !== 'crystal') {
             newlyCrystalConvIds.push(c.id);
@@ -169,7 +171,7 @@ export function useDelegatePolling(
                 if (!c || freshChat.messages.length <= c.messages.length) return prev;
                 return prev.map(c => {
                 if (c.id !== sourceId) return c;
-                return { ...c, messages: freshChat.messages, hasUnreadResponse: true, _version: Date.now() };
+                return { ...c, messages: freshChat.messages, hasUnreadResponse: true, unreadOutcome: 'complete' as const, _version: Date.now() };
                 });
               });
             }
@@ -203,6 +205,7 @@ export function useDelegatePolling(
                     ...c,
                     messages: freshChat.messages,
                     hasUnreadResponse: true,
+                    unreadOutcome: 'complete' as const,
                     _version: Date.now(),
                   };
                 }));
