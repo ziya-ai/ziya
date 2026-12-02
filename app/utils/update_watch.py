@@ -144,8 +144,14 @@ def busy_items() -> List[Dict[str, str]]:
     except (ImportError, AttributeError) as e:
         logger.debug(f"update watch: chat turns: {e!r}")
     try:
-        from app.agents.live_runs import live_run_ids
-        items += [{"kind": "task_run", "id": r} for r in live_run_ids()]
+        from app.agents import live_runs
+        for r in live_runs.live_run_ids():
+            meta = live_runs.run_meta(r)
+            items.append(_located(
+                {"kind": "task_run", "id": r},
+                label=meta.get("card_name"), project_id=meta.get("project_id"),
+                card_id=meta.get("card_id"),
+                conversation_id=meta.get("conversation_id")))
     except (ImportError, AttributeError) as e:
         logger.debug(f"update watch: task runs: {e!r}")
     try:
@@ -153,11 +159,26 @@ def busy_items() -> List[Dict[str, str]]:
         from app.agents import delegate_manager as _dm
         for mgr in list(_dm._instances.values()):
             for plan_id, running in list(mgr._running.items()):
-                if running:
-                    items.append({"kind": "delegates", "id": plan_id})
+                if not running:
+                    continue
+                plan = (getattr(mgr, "_plans", None) or {}).get(plan_id)
+                items.append(_located(
+                    {"kind": "delegates", "id": plan_id},
+                    label=getattr(plan, "name", None),
+                    project_id=getattr(mgr, "project_id", None),
+                    conversation_id=(getattr(plan, "source_conversation_id", None)
+                                     or getattr(plan, "orchestrator_id", None))))
     except (ImportError, AttributeError) as e:
         logger.debug(f"update watch: delegates: {e!r}")
     return items
+
+
+def _located(item: Dict[str, str], **where: Optional[str]) -> Dict[str, str]:
+    """``item`` plus whatever is known about where the user can find it:
+    label, project_id, card_id, conversation_id.  Unknown keys are left
+    out, so the chip links only what it can open."""
+    item.update({k: str(v) for k, v in where.items() if v})
+    return item
 
 
 # -- finding an update --------------------------------------------------------

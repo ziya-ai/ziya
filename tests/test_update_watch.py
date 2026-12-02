@@ -244,3 +244,91 @@ def test_ctrl_c_exits_quietly_and_never_restarts():
 def test_lifespan_starts_the_watcher_only_for_start_server():
     src = (Path(uw.__file__).parents[1] / "server.py").read_text()
     assert "_update_watch.server_attached()" in src and "_update_watch.run_forever()" in src
+
+
+# -- busy items say where to find the work (2026-11-20) -----------------------
+# The chip listed "A Task Card run" with nothing to click, so the user could
+# not find the run a restart would stop.
+
+def test_a_live_run_is_listed_with_its_card_project_and_conversation():
+    from app.agents import live_runs, run_driver
+
+    record = SimpleNamespace(source_conversation_id="conv-9")
+    launch = run_driver.RunLaunch(
+        run_id="run-7", root=None, project_id="proj-1", project_root=None,
+        card=SimpleNamespace(id="card-3", name="Nightly report"),
+        run_storage=SimpleNamespace(get=lambda run_id: record))
+
+    async def listed():
+        async def idle(_launch):
+            await asyncio.sleep(30)
+        orig, run_driver.drive_run = run_driver.drive_run, idle
+        try:
+            task = run_driver.start_run(launch)      # the real registration seam
+            try:
+                return uw.status()["busy"]
+            finally:
+                task.cancel()
+                live_runs.unregister("run-7")
+        finally:
+            run_driver.drive_run = orig
+
+    assert asyncio.run(listed()) == [{
+        "kind": "task_run", "id": "run-7", "label": "Nightly report",
+        "project_id": "proj-1", "card_id": "card-3", "conversation_id": "conv-9"}]
+    assert live_runs.run_meta("run-7") == {}          # dropped with the run
+
+
+def test_a_scheduled_run_has_no_conversation_key():
+    from app.agents import live_runs, run_driver
+    launch = run_driver.RunLaunch(
+        run_id="run-8", root=None, project_id="proj-1", project_root=None,
+        card=SimpleNamespace(id="card-3", name="Nightly report"),
+        run_storage=SimpleNamespace(
+            get=lambda run_id: SimpleNamespace(source_conversation_id=None)))
+    meta = run_driver._run_meta(launch)
+
+    async def listed():
+        task = asyncio.create_task(asyncio.sleep(30))
+        live_runs.register("run-8", task, meta)
+        try:
+            return uw.busy_items()
+        finally:
+            task.cancel()
+            live_runs.unregister("run-8")
+
+    assert asyncio.run(listed()) == [{
+        "kind": "task_run", "id": "run-8", "label": "Nightly report",
+        "project_id": "proj-1", "card_id": "card-3"}]
+
+
+def test_a_run_record_that_cannot_be_read_still_lists_the_card():
+    from app.agents import run_driver
+
+    def boom(run_id):
+        raise OSError("unreadable")
+    launch = run_driver.RunLaunch(
+        run_id="run-9", root=None, project_id="proj-1", project_root=None,
+        card=SimpleNamespace(id="card-3", name="N"),
+        run_storage=SimpleNamespace(get=boom))
+    assert run_driver._run_meta(launch) == {
+        "project_id": "proj-1", "card_id": "card-3", "card_name": "N"}
+
+
+def test_a_delegate_plan_is_listed_with_its_conversation(monkeypatch):
+    from app.agents import delegate_manager
+    plans = {
+        "plan-1": SimpleNamespace(name="Migrate", source_conversation_id="conv-src",
+                                  orchestrator_id="conv-orch"),
+        "plan-2": SimpleNamespace(name="Sweep", source_conversation_id=None,
+                                  orchestrator_id="conv-orch-2"),
+    }
+    mgr = SimpleNamespace(project_id="proj-2", _plans=plans,
+                          _running={"plan-1": {"d1"}, "plan-2": {"d2"}})
+    monkeypatch.setattr(delegate_manager, "_instances", {"proj-2": mgr})
+    assert uw.busy_items() == [
+        {"kind": "delegates", "id": "plan-1", "label": "Migrate",
+         "project_id": "proj-2", "conversation_id": "conv-src"},
+        {"kind": "delegates", "id": "plan-2", "label": "Sweep",
+         "project_id": "proj-2", "conversation_id": "conv-orch-2"},
+    ]

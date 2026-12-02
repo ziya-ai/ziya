@@ -5,12 +5,15 @@
  * its seam with ServerStatusBanner.  Server side: app/utils/update_watch.py.
  */
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 jest.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
 jest.mock('../../context/ConversationListContext', () => ({
     useConversationList: () => ({ conversations: [{ id: 'c1', title: 'venv fix' }] }),
 }));
+jest.mock('../../context/ProjectContext', () => ({ useProject: () => ({ currentProject: { id: 'p1' } }) }));
+// The real module pulls in the task-binding API; only the event name is used.
+jest.mock('../../hooks/useTaskBindings', () => ({ TASK_CARD_OPEN_EVENT: 'task-card-open' }));
 const mockServerStatus = { isServerReachable: true };
 jest.mock('../../context/ServerStatusContext', () => ({ useServerStatus: () => mockServerStatus }));
 
@@ -72,6 +75,103 @@ it('names what a restart would stop and queues behind it', () => {
     expect(screen.getByText('venv fix')).toBeTruthy();
     expect(screen.getByText('A Task Card run')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Restart when these finish' })).toBeTruthy();
+});
+
+// 2026-11-20: the list named the work but gave no way to reach it.
+describe('each thing a restart would stop can be opened', () => {
+    // Stands in for ZiyaLinkNavigator: a document capture listener that
+    // swallows a ziya:// click, which is why the panel listens on window.
+    const swallow = (e: Event) => {
+        if (!(e.target as Element).closest('a[href^="ziya://"]')) return;
+        e.preventDefault(); e.stopPropagation();
+    };
+    beforeEach(() => document.addEventListener('click', swallow, true));
+    afterEach(() => document.removeEventListener('click', swallow, true));
+
+    const panel = (busy: us.BusyItem[]) => {
+        const done = jest.fn();
+        render(<UpdatePanel status={base({ busy })} onDone={done} />);
+        return done;
+    };
+
+    it('a response links to its conversation, and following it closes the panel', () => {
+        const done = panel([{ kind: 'chat', id: 'c1' }, { kind: 'chat', id: 'elsewhere' }]);
+        const known = screen.getByText('venv fix').closest('a')!;
+        expect(known.getAttribute('href')).toBe('ziya://chat/c1');
+        // Not in this tab's list (another project): still a link.
+        expect(screen.getByText('a conversation').closest('a')!.getAttribute('href'))
+            .toBe('ziya://chat/elsewhere');
+        expect(done).not.toHaveBeenCalled();
+        fireEvent.click(known);
+        expect(done).toHaveBeenCalledTimes(1);
+    });
+
+    it('a run or delegate plan started from a conversation links to that conversation', () => {
+        panel([
+            { kind: 'task_run', id: 'r1', label: 'Nightly report', card_id: 'k1', project_id: 'p1', conversation_id: 'conv-9' },
+            { kind: 'delegates', id: 'pl1', label: 'Migrate', project_id: 'p2', conversation_id: 'conv-src' },
+        ]);
+        expect(screen.getByText('Nightly report').closest('a')!.getAttribute('href')).toBe('ziya://chat/conv-9');
+        expect(screen.getByText('Migrate').closest('a')!.getAttribute('href')).toBe('ziya://chat/conv-src');
+    });
+
+    it('a scheduled run in this project opens its card in the deck', () => {
+        const opened: any[] = [];
+        const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
+        window.addEventListener('task-card-open', onOpen);
+        const done = panel([{ kind: 'task_run', id: 'r2', label: 'Sweep', card_id: 'k2', project_id: 'p1' }]);
+        fireEvent.click(screen.getByText('Sweep'));
+        window.removeEventListener('task-card-open', onOpen);
+        expect(opened).toEqual([{ cardId: 'k2' }]);
+        expect(done).toHaveBeenCalledTimes(1);
+    });
+
+    it('a scheduled run in another project links to that project', () => {
+        panel([{ kind: 'task_run', id: 'r3', label: 'Sweep', card_id: 'k2', project_id: 'p2' }]);
+        expect(screen.getByText('Sweep').closest('a')).toBeNull();
+        expect(screen.getByText('another project').closest('a')!.getAttribute('href')).toBe('ziya://project/p2');
+    });
+
+    it('the mocked event name is the one App listens for', () => {
+        const fs = require('fs'); const path = require('path');
+        const src = fs.readFileSync(path.resolve(__dirname, '..', '..', 'hooks', 'useTaskBindings.ts'), 'utf8');
+        expect(src).toContain("TASK_CARD_OPEN_EVENT = 'task-card-open'");
+        const app = fs.readFileSync(path.resolve(__dirname, '..', 'App.tsx'), 'utf8');
+        expect(app).toContain('window.addEventListener(TASK_CARD_OPEN_EVENT, onOpenCard)');
+    });
+});
+
+// 2026-11-20: once the restart was queued the chip was a dead button, so the
+// list of what it was waiting for could no longer be reached.
+describe('a queued restart still shows what it is waiting for', () => {
+    const queued = () => base({
+        restart_requested: true,
+        busy: [{ kind: 'chat', id: 'c1' }, { kind: 'task_run', id: 'r1', label: 'Sweep', conversation_id: 'conv-9' }],
+    });
+
+    it('the chip opens the list, and each entry links to its work', async () => {
+        statusBody = queued();
+        render(<UpdateChip />);
+        const chip = await screen.findByText('Restarting after 2 tasks');
+        expect(screen.queryByTestId('update-queued-panel')).toBeNull();
+        fireEvent.click(chip);
+        const panel = await screen.findByTestId('update-queued-panel');
+        expect(panel.textContent).toContain('Restarting into 2.0');
+        expect(within(panel).getByText('venv fix').closest('a')!.getAttribute('href')).toBe('ziya://chat/c1');
+        expect(within(panel).getByText('Sweep').closest('a')!.getAttribute('href')).toBe('ziya://chat/conv-9');
+    });
+
+    it('Cancel restart in the list cancels, and the update panel does not open by itself', async () => {
+        statusBody = queued();
+        render(<UpdateChip />);
+        fireEvent.click(await screen.findByText('Restarting after 2 tasks'));
+        const panel = await screen.findByTestId('update-queued-panel');
+        fireEvent.click(within(panel).getByRole('button', { name: 'Cancel restart' }));
+        await waitFor(() => expect(calls.find(c => c.url === '/api/update/restart')?.init?.body)
+            .toBe(JSON.stringify({ cancel: true })));
+        expect(await screen.findByText('Update ready')).toBeTruthy();
+        expect(screen.queryByTestId('update-panel')).toBeNull();
+    });
 });
 
 it('the auto-restart switch saves the preference on the server', async () => {

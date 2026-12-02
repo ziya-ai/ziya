@@ -30,15 +30,30 @@ from typing import Dict, List, Optional, Set
 
 _LIVE: Dict[str, "asyncio.Task[object]"] = {}
 _ABORT_REQUESTED: Set[str] = set()
+# run_id -> where the run can be found in the UI (project_id, card_id,
+# card_name, conversation_id; any may be absent).  Display only.
+_META: Dict[str, Dict[str, str]] = {}
 
 
-def register(run_id: str, task: "asyncio.Task[object]") -> None:
+def register(run_id: str, task: "asyncio.Task[object]",
+             meta: Optional[Dict[str, Optional[str]]] = None) -> None:
     _LIVE[run_id] = task
+    kept = {k: str(v) for k, v in (meta or {}).items() if v}
+    if kept:
+        _META[run_id] = kept
+    else:
+        _META.pop(run_id, None)
 
 
 def unregister(run_id: str) -> None:
     _LIVE.pop(run_id, None)
+    _META.pop(run_id, None)
     _ABORT_REQUESTED.discard(run_id)
+
+
+def run_meta(run_id: str) -> Dict[str, str]:
+    """Where a live run can be found in the UI; {} when not recorded."""
+    return dict(_META.get(run_id) or {})
 
 
 def get(run_id: str) -> Optional["asyncio.Task[object]"]:

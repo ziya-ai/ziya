@@ -6,10 +6,13 @@
  * server restarts, a card replaces the "server unreachable" banner.
  * State and polling: utils/updateStatus.ts; server: app/utils/update_watch.py.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Popover, Switch } from 'antd';
 import { useTheme } from '../context/ThemeContext';
 import { useConversationList } from '../context/ConversationListContext';
+import { useProject } from '../context/ProjectContext';
+import { TASK_CARD_OPEN_EVENT } from '../hooks/useTaskBindings';
+import { chatLink, projectLink, ziyaLinkFromEvent } from '../utils/ziyaLinks';
 import {
     BusyItem, UpdateStatus, cancelRestart, clearRestartedNotice, dismissUpdate, isDismissed,
     requestRestart, setAutoRestart, startUpdatePolling, updateHooks, useUpdateState,
@@ -51,14 +54,32 @@ const Chip = React.forwardRef<HTMLButtonElement, ChipProps>(({ tone, dark, ring,
 });
 Chip.displayName = 'UpdateChipButton';
 
-const BusyList: React.FC<{ busy: BusyItem[] }> = ({ busy }) => {
+// Each entry opens the work it names.  ziya:// links are followed by
+// ZiyaLinkNavigator; a scheduled run has no conversation, so it opens its
+// card in the deck (this project) or links to its project.
+const BusyList: React.FC<{ busy: BusyItem[]; onNavigate: () => void }> = ({ busy, onNavigate }) => {
     const { conversations } = useConversationList();
+    const { currentProject } = useProject();
+    const openCard = (cardId: string) => (e: React.MouseEvent) => {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent(TASK_CARD_OPEN_EVENT, { detail: { cardId } }));
+        onNavigate();
+    };
     const label = (b: BusyItem) => {
         if (b.kind === 'chat') {
             const title = conversations.find(c => c.id === b.id)?.title;
-            return <>A response in <b>{title || 'a conversation'}</b></>;
+            return <>A response in <a href={chatLink(b.id)} style={{ fontWeight: 600 }}>{title || 'a conversation'}</a></>;
         }
-        return b.kind === 'task_run' ? <>A Task Card run</> : <>Delegated sub-tasks</>;
+        const what = b.kind === 'task_run' ? 'A Task Card run' : 'Delegated sub-tasks';
+        const text = b.label ? <>{what}: <b>{b.label}</b></> : <>{what}</>;
+        if (b.conversation_id) return <a href={chatLink(b.conversation_id)}>{text}</a>;
+        if (b.project_id && b.project_id !== currentProject?.id) {
+            return <>{text} in <a href={projectLink(b.project_id)}>another project</a></>;
+        }
+        if (b.kind === 'task_run' && b.card_id) {
+            return <a href="#" onClick={openCard(b.card_id)}>{text}</a>;
+        }
+        return text;
     };
     return (
         <ul style={{ margin: '0 0 12px', paddingLeft: 18, fontSize: 12 }}>
@@ -69,12 +90,42 @@ const BusyList: React.FC<{ busy: BusyItem[] }> = ({ busy }) => {
 
 const muted: React.CSSProperties = { opacity: 0.75 };
 
+// Close a popover panel when a ziya:// link in it is followed.  On window,
+// capture phase: ZiyaLinkNavigator stops the click at document, before any
+// React handler would see it.
+const useCloseOnZiyaLink = (onDone: () => void) => {
+    const panelRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const onClick = (e: MouseEvent) => {
+            const inside = e.target instanceof Node && panelRef.current?.contains(e.target);
+            if (inside && ziyaLinkFromEvent(e.target)) onDone();
+        };
+        window.addEventListener('click', onClick, true);
+        return () => window.removeEventListener('click', onClick, true);
+    }, [onDone]);
+    return panelRef;
+};
+
+// What a queued restart is waiting for, behind the "Restarting after N tasks" chip.
+export const QueuedPanel: React.FC<{ status: UpdateStatus; onDone: () => void }> = ({ status, onDone }) => {
+    const panelRef = useCloseOnZiyaLink(onDone);
+    return (
+        <div ref={panelRef} data-testid="update-queued-panel" style={{ width: 300, fontSize: 13 }}>
+            <div style={{ fontWeight: 600, marginBottom: 2 }}>Restarting into {status.update!.version}</div>
+            <div style={{ ...muted, marginBottom: 6 }}>Waiting for these to finish:</div>
+            <BusyList busy={status.busy} onNavigate={onDone} />
+            <Button size="small" onClick={() => { void cancelRestart(); onDone(); }}>Cancel restart</Button>
+        </div>
+    );
+};
+
 export const UpdatePanel: React.FC<{ status: UpdateStatus; onDone: () => void }> = ({ status, onDone }) => {
     const u = status.update!;
     const busy = status.busy;
     const primary = busy.length ? 'Restart when these finish' : (u.ready ? 'Restart now' : 'Restart when ready');
+    const panelRef = useCloseOnZiyaLink(onDone);
     return (
-        <div data-testid="update-panel" style={{ width: 300, fontSize: 13 }}>
+        <div ref={panelRef} data-testid="update-panel" style={{ width: 300, fontSize: 13 }}>
             <div style={{ fontWeight: 600, marginBottom: 2 }}>Ziya {u.version} is installed</div>
             {busy.length === 0 ? (
                 <div style={{ ...muted, marginBottom: 10 }}>
@@ -84,7 +135,7 @@ export const UpdatePanel: React.FC<{ status: UpdateStatus; onDone: () => void }>
             ) : (
                 <>
                     <div style={{ ...muted, marginBottom: 6 }}>Restarting now would stop:</div>
-                    <BusyList busy={busy} />
+                    <BusyList busy={busy} onNavigate={onDone} />
                 </>
             )}
             {!u.ready && !status.prepare_failed && (

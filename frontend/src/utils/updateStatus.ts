@@ -16,7 +16,17 @@
  */
 import { useEffect, useState } from 'react';
 
-export interface BusyItem { kind: 'chat' | 'task_run' | 'delegates'; id: string }
+export interface BusyItem {
+    kind: 'chat' | 'task_run' | 'delegates';
+    id: string;
+    /** Card or plan name. */
+    label?: string;
+    project_id?: string;
+    card_id?: string;
+    /** The conversation a run or plan was started from; absent for a
+     *  scheduled run. */
+    conversation_id?: string;
+}
 
 export interface UpdateStatus {
     boot_id: string;

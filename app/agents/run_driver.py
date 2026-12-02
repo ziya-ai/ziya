@@ -314,5 +314,23 @@ def start_run(launch: RunLaunch) -> "asyncio.Task[None]":
     live_runs -- the only in-process lever that can interrupt a run stuck
     inside a block (see app/agents/live_runs.py)."""
     task = asyncio.create_task(drive_run(launch), name=f"ziya-run-{launch.run_id[:8]}")
-    _live_runs.register(launch.run_id, task)
+    _live_runs.register(launch.run_id, task, _run_meta(launch))
     return task
+
+
+def _run_meta(launch: RunLaunch) -> Dict[str, Any]:
+    """Where this run can be found in the UI, for surfaces that list live
+    runs (the update chip's "restarting would stop" list)."""
+    meta: Dict[str, Any] = {
+        "project_id": launch.project_id,
+        "card_id": getattr(launch.card, "id", None),
+        "card_name": getattr(launch.card, "name", None),
+    }
+    try:
+        # The run record is the authority for the conversation it is
+        # anchored to (None for a scheduled fire).
+        run = launch.run_storage.get(launch.run_id)
+        meta["conversation_id"] = getattr(run, "source_conversation_id", None)
+    except Exception as e:  # noqa: BLE001 -- display only
+        logger.debug(f"run meta: conversation lookup failed: {e!r}")
+    return meta
