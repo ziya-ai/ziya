@@ -47,7 +47,7 @@ import { taskCardApi, type CardScopeStatus } from '../services/taskCardApi';
 import { CommandBlock } from './CommandBlock';
 import { CARD_SCOPE_REFRESH_EVENT } from './TaskCard/useCardSignatureStatus';
 import { createBinding } from '../services/taskBindingApi';
-import type { TaskCard, TaskCardCreate } from '../types/task_card';
+import type { Block, TaskCard, TaskCardCreate } from '../types/task_card';
 import { normalizeBlockTree, normalizeTaskScope } from '../utils/taskCardBlocks';
 
 // Marks a card as having come from an AI proposal in chat, so the deck can
@@ -162,6 +162,19 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
   // otherwise the user signs the saved copy and runs an unsigned twin,
   // and the run is still clamped to the floor with no visible reason.
   const [savedCardId, setSavedCardId] = useState<string | null>(null);
+  // The card's root as the server last stored it, block ids included.
+  // Approvals key on persisted block ids, and TaskCardStorage.update mints
+  // a fresh id for any block that arrives without one, so re-sending the
+  // id-less tree parsed from the message renames every block and orphans
+  // the signature just obtained.  Every write adopts the response's root;
+  // every later write sends it back.
+  const [persistedRoot, setPersistedRoot] = useState<Block | null>(null);
+  const adoptPersistedRoot = useCallback((card: TaskCard) => {
+    setPersistedRoot(card.root);
+    // An open preview takes the real id and the assigned block ids, so the
+    // editor reads by-id signature status and its next write renames nothing.
+    setPreviewCard(pc => (pc ? { ...pc, id: card.id, root: card.root } : pc));
+  }, []);
   // Whether that persisted card is still a DRAFT — stored, so its blocks
   // have ids an approval can key on, but absent from every deck listing.
   // Signing needed persisted ids; it never needed a deck entry, and
@@ -188,15 +201,6 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
   const [recheckPending, setRecheckPending] = useState(false);
 
   const spec = useMemo(() => parseTaskCardSpec(messageContent), [messageContent]);
-
-  const openPreview = useCallback(() => {
-    if (!spec) return;
-    // Once saved, the draft carries the persisted id so the modal's editor
-    // reads real by-id signature status (with its re-check button) instead
-    // of the preview reading, which reports "unsigned" by contract.
-    setPreviewCard({ ...makeDraftCard(spec), id: savedCardId ?? 'draft' });
-    setShowPreview(true);
-  }, [spec, savedCardId]);
 
   // Whichever reading reflects what Start would actually launch.  Once the
   // card is PERSISTED, the by-id reading is authoritative: it is the only
@@ -310,8 +314,10 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
         is_template: previewCard.is_template,
       };
     }
+    // The stored root (ids intact), not the id-less tree from the message.
+    if (spec && persistedRoot) return { ...spec, root: persistedRoot };
     return spec;
-  }, [previewCard, spec]);
+  }, [previewCard, spec, persistedRoot]);
 
   // Persist the spec — create on the first call, update thereafter.
   //
@@ -329,25 +335,68 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
       ? toSave.tags
       : [...(toSave.tags ?? []), PROPOSED_TAG];
     if (savedCardId) {
-      await taskCardApi.update(currentProject.id, savedCardId, {
+      // draft is left unset when asDraft: TaskCardUpdate is partial, so
+      // omitting the field preserves whatever the card already is.
+      const updated = await taskCardApi.update(currentProject.id, savedCardId, {
         name: toSave.name, description: toSave.description,
         root: toSave.root, scope: toSave.scope, tags,
-        // Left unset when asDraft: TaskCardUpdate is partial, so omitting
-        // the field preserves whatever the card already is.
         ...(asDraft ? {} : { draft: false }),
       });
+      adoptPersistedRoot(updated);
       if (!asDraft) setSavedDraft(false);
       return savedCardId;
     }
     const card = await taskCardApi.create(
       currentProject.id, { ...toSave, tags, draft: asDraft });
     setSavedCardId(card.id);
+    adoptPersistedRoot(card);
     setSavedDraft(asDraft);
-    // If the preview modal is open its draft now has a real id — switch
-    // it over so the editor reads by-id signature status from here on.
-    setPreviewCard(pc => (pc ? { ...pc, id: card.id } : pc));
     return card.id;
-  }, [currentProject?.id, savedCardId]);
+  }, [currentProject?.id, savedCardId, adoptPersistedRoot]);
+
+  // Preview of an ESCALATING proposal: store it first, as an unlisted
+  // draft, and read its by-id status.  The sign-all command names a card
+  // id and the signer reads the card off disk, so an unsaved preview has
+  // no runnable command to show (scope-preview returns "" by contract).
+  // Silent: nothing is added to the deck, so nothing is announced.
+  const materializeForSigning = useCallback(async (): Promise<string | null> => {
+    if (savedCardId) return savedCardId;
+    if (!spec || !currentProject?.id) return null;
+    setPreparing(true);
+    try {
+      const cardId = await ensureCard(spec, true);
+      if (cardId) {
+        try {
+          setSavedScope(await taskCardApi.scopeStatus(currentProject.id, cardId));
+        } catch { /* advisory: the editor reads by-id status itself */ }
+      }
+      return cardId;
+    } catch {
+      return null;  // the preview still opens, as an unsaved draft
+    } finally {
+      setPreparing(false);
+    }
+  }, [savedCardId, spec, currentProject?.id, ensureCard]);
+
+  const openPreview = useCallback(async () => {
+    if (!spec) return;
+    // The root comes from the stored card once one exists: rebuilding it
+    // from the message spec would bring back the id-less tree, and the
+    // next write would rename every block under its signature.
+    const draft = makeDraftCard(spec);
+    setPreviewCard({
+      ...draft,
+      id: savedCardId ?? 'draft',
+      root: persistedRoot ?? draft.root,
+    });
+    // A clean proposal is not stored just for being looked at.
+    const cardId = needsSigning ? await materializeForSigning() : savedCardId;
+    // materializeForSigning's write has already put the stored root on
+    // the preview card (adoptPersistedRoot); the id makes the editor read
+    // by-id status, which is the reading that carries the sign-all command.
+    if (cardId) setPreviewCard(pc => (pc ? { ...pc, id: cardId } : pc));
+    setShowPreview(true);
+  }, [spec, savedCardId, persistedRoot, needsSigning, materializeForSigning]);
 
   // Make the proposal signable without filing it in the deck.  The by-id
   // status fetch is load-bearing, not cosmetic: it mints the runnable
@@ -462,10 +511,11 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
       const toPersist = currentSpec();
       if (toPersist) {
         try {
-          await taskCardApi.update(currentProject.id, savedCardId, {
+          const updated = await taskCardApi.update(currentProject.id, savedCardId, {
             name: toPersist.name, description: toPersist.description,
             root: toPersist.root, scope: toPersist.scope, tags: toPersist.tags,
           });
+          adoptPersistedRoot(updated);
         } catch { /* advisory — the launch path's update reports real failures */ }
       }
       const fresh = await refreshSavedScope();
@@ -500,7 +550,7 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
       onOk: () => { void handleLaunch(); },
     });
   }, [activeScope, savedCardId, currentProject?.id, currentSpec,
-      refreshSavedScope, handleLaunch]);
+      refreshSavedScope, handleLaunch, adoptPersistedRoot]);
 
   if (!spec) return null;
 
@@ -529,7 +579,8 @@ export const TaskCardLaunchButton: React.FC<Props> = ({ messageContent, messageI
             Needs signing · {unsignedCount}
           </Tag>
         )}
-        <Button size="small" onClick={openPreview} disabled={launching || launched}>
+        <Button size="small" loading={preparing}
+          onClick={() => void openPreview()} disabled={preparing || launching || launched}>
           Preview
         </Button>
         {/* Signing needs persisted block ids, not a deck entry.  This
