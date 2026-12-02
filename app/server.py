@@ -1800,6 +1800,18 @@ async def chat_turns_list():
     return JSONResponse({"turns": chat_turn_relay.all_statuses()})
 
 
+@app.get('/api/chat/turns/active')
+async def chat_turns_active():
+    """Turns running in this process right now.
+
+    In memory only, so browsers can poll it: it is how they find turns the
+    server started (a post from another conversation, a spawned child) and
+    attach to them.
+    """
+    from app.agents import chat_turn_relay
+    return JSONResponse({"turns": chat_turn_relay.active_statuses()})
+
+
 @app.get('/api/chat/turn/{conversation_id}/stream')
 async def chat_turn_stream(conversation_id: str):
     """Reattach to a turn: replay of buffered frames, then the live tail.
@@ -1839,7 +1851,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],
-    expose_headers=["X-Ziya-Instance"],
+    expose_headers=["X-Ziya-Instance", "X-Ziya-Server-Message-Id"],
 )
 
 # Add streaming middleware
