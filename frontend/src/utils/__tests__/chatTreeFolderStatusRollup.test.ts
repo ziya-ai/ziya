@@ -55,7 +55,7 @@ describe('rollUpFolderStatus', () => {
   it('counts streaming descendants from the streaming set', () => {
     const f = folder('f', [conv('a'), conv('b')]);
     const r = rollUpFolderStatus(f, ctx({ streamingIds: new Set(['b']) }));
-    expect(r).toEqual({ unread: 0, processing: 1, counts: {} });
+    expect(r).toEqual({ unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 1, waiting: 0, counts: {} });
   });
 
   it('sums run-status counts per status across descendants', () => {
@@ -76,7 +76,7 @@ describe('rollUpFolderStatus', () => {
     const parent = { ...conv('p'), children: [fork] };
     const f = folder('top', [folder('mid', [folder('deep', [conv('x', { hasUnreadResponse: true })])]), parent]);
     const r = rollUpFolderStatus(f, ctx({ runStatusCounts: { x: { held: 1 } } }));
-    expect(r).toEqual({ unread: 2, processing: 0, counts: { held: 1 } });
+    expect(r).toEqual({ unread: 2, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0, counts: { held: 1 } });
   });
 
   it('ignores zero counts and does not mutate the index it reads', () => {
@@ -121,11 +121,17 @@ describe('MUIChatHistory consumes the rollup (seam)', () => {
   });
 
   it('renders the rollup gated on !isExpanded and reuses RunStatusGears for the counts', () => {
-    const render = src.match(/\{isFolder && !isExpanded && folderRollup && \(([\s\S]*?)\n\s*\)\}/);
-    expect(render).not.toBeNull();
-    expect(render![1]).toMatch(/data-testid="folder-rollup"/);
-    expect(render![1]).toMatch(/<RunStatusGears counts=\{folderRollup\.counts\}/);
-    expect(render![1]).toMatch(/folderRollup\.unread/);
-    expect(render![1]).toMatch(/folderRollup\.processing/);
+    // From the gate to the count badge that follows it in the row.  (A lazy
+    // match to the first ")}" stopped at the first inner block, before the
+    // unread check and the gears.)
+    const start = src.indexOf('{isFolder && !isExpanded && folderRollup && (');
+    expect(start).toBeGreaterThan(-1);
+    const end = src.indexOf('folderBadge({', start);
+    expect(end).toBeGreaterThan(start);
+    const render = src.slice(start, end);
+    expect(render).toMatch(/data-testid="folder-rollup"/);
+    expect(render).toMatch(/<RunStatusGears counts=\{folderRollup\.counts\}/);
+    expect(render).toMatch(/folderRollup\.unread/);
+    expect(render).toMatch(/folderRollup\.processing/);
   });
 });
