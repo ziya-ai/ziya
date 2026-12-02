@@ -5,7 +5,9 @@
  * each row into three short lines.
  *
  * Dates are built with the local-time Date constructor so the expected
- * strings hold in any time zone.  27 Oct 2026 is a Tuesday.
+ * date strings hold in any time zone.  27 Oct 2026 is a Tuesday.  Elapsed
+ * spans between two local dates do NOT hold everywhere: US zones leave DST
+ * on 1 Nov 2026, so NOW -> MON_6 is 5d 15h there and 5d 14h elsewhere.
  */
 import {
   describeCall, formatWhen, humanizeCadence, humanizeCron, lastOutcome, lockLine, nextLine,
@@ -82,7 +84,13 @@ describe('formatWhen', () => {
 
 describe('nextLine', () => {
   it('gives the date and the distance', () => {
-    expect(nextLine(row(), NOW)).toEqual({ text: 'Next Mon 2 Nov, 06:00 (in 5d 14h)', tone: 'normal' });
+    // The distance is elapsed time, so it is 14h or 15h past 5 days
+    // depending on whether the local zone changes clocks in between.
+    const hours = Math.floor((MON_6 - NOW) / H) - 5 * 24;
+    expect([14, 15]).toContain(hours);
+    expect(nextLine(row(), NOW)).toEqual({ text: `Next Mon 2 Nov, 06:00 (in 5d ${hours}h)`, tone: 'normal' });
+    // The same distance stated as elapsed time is exact in every zone.
+    expect(nextLine(row({ next_fire_at: NOW + (5 * 24 + 14) * H }), NOW).text).toMatch(/ \(in 5d 14h\)$/);
   });
   it('a problem outranks every other state, including paused', () => {
     const n = nextLine(row({ enabled: false, problem: 'cron needs 5 fields' }), NOW);
