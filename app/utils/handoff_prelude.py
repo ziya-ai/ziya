@@ -159,7 +159,22 @@ def record_context_overflow(conversation_id: Optional[str], error_message: str,
         except ValueError:
             pass
     record_context_pressure(conversation_id, tokens, int(limit))
+    _overflowed.add(conversation_id)
     return tokens
+
+
+# Conversations whose last send the provider rejected as too long.  Read
+# once by app/utils/auto_handoff.py when a server-started turn ends.
+_overflowed: set = set()
+
+
+def pop_context_overflow(conversation_id: Optional[str]) -> bool:
+    """Whether a rejection was recorded for ``conversation_id`` since this
+    was last asked; clears it."""
+    if conversation_id in _overflowed:
+        _overflowed.discard(conversation_id)
+        return True
+    return False
 
 
 def get_context_pressure_chars(conversation_id: Optional[str]) -> Optional[int]:

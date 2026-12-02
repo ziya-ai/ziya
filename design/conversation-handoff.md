@@ -8,7 +8,9 @@ Companion to `design/conversation-graph-tracker.md`.
 
 A handoff is a **conscious, user-initiated** move from one conversation
 ("segment") to a fresh one when the first has accumulated more context than is
-useful. It is not auto-compaction and must never be triggered automatically:
+useful. It is not auto-compaction and is never triggered automatically in a
+conversation a person is driving (the one exception, a turn nobody is
+watching, is "Automatic handoff for unattended turns" below):
 
 - Nothing is summarized *away*. The source segment stays whole, searchable and
   fully usable.
@@ -438,6 +440,113 @@ record).
    row marks from step 4 are the whole chat-list treatment.
 6. Check-coverage agent.
 
+## Automatic handoff for unattended turns (built 2026-11-27)
+
+`app/utils/auto_handoff.py`. A server-started turn (a `chat_spawn` child, a
+parent resumed by its children's join, a turn started by a post) has nobody
+to commit a handoff, and a research child's whole assignment is one turn of
+many tool iterations. The tributary fold acts between turns only, so such a
+turn grew until the provider rejected the prompt, and the child's role ended
+with it: no report to its parent, and its own children reporting to a
+conversation that would never run again.
+
+Applies only to a turn `stream_chunks` was told is `server_started`. A turn
+a browser sent is never touched, at any rigor.
+
+```mermaid
+flowchart LR
+  T[before the turn's first model call] --> B{reading 80% or more?}
+  B -->|no| RUN[turn runs, no reading ends it]
+  B -->|yes| C[notice: write the draft now]
+  C --> R{next reading under 75%?}
+  R -->|yes| W[withdrawn: carry on]
+  W --> RUN
+  R -->|no| D
+  RUN --> X{provider refuses a request}
+  X --> S[remove the tool results that request added]
+  S --> N[notice: write the draft now, request sent once more]
+  N --> D{draft saved, or 3 more calls}
+  D --> H[hand off]
+  X -->|refused again, or nothing to remove| E[turn ends in the error]
+  E --> H
+  H --> I[continuation running, source turn ends]
+```
+
+- **Notice** (once per turn, at its start or after a refusal): unlike the silent 90% draft instruction, the
+  model is told the conversation is being continued and to call
+  `handoff_write(mode='replace')` as its only call, for a successor with
+  none of the transcript; not to report, spawn or start new work.
+- **Cut**: the executor asks `at_iteration` before each model call. On
+  `handoff` it writes one line into the source's transcript (a link to the
+  continuation) and ends the turn. The research gate does not run.
+- **No draft**: the document is written by the harness: the assignment and
+  an instruction to read the source's last turn with `chat_read`.
+- **Rejected prompt**: `ServerTurnWriter._finish` calls `after_turn`, which
+  hands off when `record_context_overflow` fired during the turn.
+- **Continuation**: the record a commit writes (`build_handoff_child`), title
+  "(N)", `handoff.auto = {sourceId, reason, generation, assignment}`, and a
+  first message that says whose role it has taken, the assignment, who waits
+  for its report and which children report to it. Its turn is started before
+  the source's turn ends.
+- **Role**: `spawnedBy` and `researchContext` are the source's, so the depth
+  and the rigor are unchanged and `chat_post(chat_id="parent")` reaches the
+  conversation that is waiting. `spawn_join.transfer` replaces the source
+  with the continuation in its parent's pending join and re-keys the
+  source's own pending join; a report addressed to the old id is counted for
+  the new one. `chat_post` resolves `"parent"` through an automatic handoff
+  (not through one the user committed).
+- **Refused** (nothing created): a handoff drafter; a continuation that has
+  produced nothing (it would hand off to another that is over the limit
+  too); generation 10 of a chain; a continuation whose turn cannot start.
+- Settings: `ZIYA_AUTO_HANDOFF=0` turns it off;
+  `ZIYA_AUTO_HANDOFF_TURN_START_RATIO` (0.80) is the only ratio.
+  `ZIYA_AUTO_HANDOFF_RATIO` and `ZIYA_AUTO_HANDOFF_HARD_RATIO` are no
+  longer read.
+
+- A running turn is never cut on a context reading (changed 2026-11-29;
+  it was asked for a draft at 80% and cut at 92%). What a turn read and
+  reasoned over since it began does not survive a handoff: the
+  continuation gets the draft and a pointer to the transcript. A reading
+  is also an indirect measure; a handoff was reported at 43% that the
+  code could not account for. The trigger for a running turn is the
+  provider refusing a request as larger than the window
+  (`on_rejection`, called from the executor's `CONTEXT_LIMIT` branch).
+  The refused request is the previous one, which was accepted, plus the
+  model's reply and the tool results that followed. Results of 2,000
+  characters or more among those are replaced by a stub, the model is
+  told to write the draft (`REJECTED_NOTICE`) and the request is sent
+  again, once per turn. The cut then follows the draft, or three more
+  model calls, and is not withdrawn on a reading (it fell because results
+  were removed). When there is nothing to remove, or the request is
+  refused again, the turn ends in the error and `after_turn` continues
+  it with a harness-written document.
+
+- Before a turn's first model call the prompt is the replayed record, the
+  previous turn has ended and printed its result, and nothing in-turn
+  exists to lose; that is the one place a reading (80%) asks for a draft.
+  After the notice, every later check re-reads the pressure first; under
+  the ratio less `CLEAR_MARGIN` (five points) the request is withdrawn,
+  the model is told to carry on (`WITHDRAWN`) and the turn is no longer
+  armed.
+
+- Every automatic handoff records why on the continuation,
+  `handoff.auto.trigger`: `by` (`turn_start` or `rejection`), the
+  iteration, the reading and ratio or the provider's message and what was
+  removed, tokens and limit as recorded, and the iteration, reading and
+  reason at the cut. The same dict is logged (`⛓ AUTO_HANDOFF: … cut:`).
+
+Not covered:
+
+- Pressure is the last provider-billed input, one model call behind. Tool
+  results that overflow the window are removed by `on_rejection`; the
+  model's own reply to the refused request is not, so a reply that alone
+  overflows goes to the harness-written path.
+- Reports that reached the source before the handoff stay in its record; the
+  continuation is told to read them there.
+- The first, browser-sent turn of an exhaustive question is interactive and
+  is not handed off; its join-resumed turns are.
+- State is in memory, like the join's.
+
 ## Tests that matter
 
 - Handoff child shares the bead tree: complete a bead in the child, the
@@ -459,6 +568,9 @@ record).
   `handoff_write` each turn once it exists; a continuation child does not
   start its own draft until asked or nudged by context pressure — user,
   2026-09-20. Replaces the one-shot "draft endpoint" design.
+- A server-started turn is handed off automatically near its context limit
+  and the continuation takes over its role; interactive conversations keep
+  "the user commits" — user, 2026-11-27.
 - Review findings, 2026-09-20: volatile prelude parts moved out of the system
   prompt onto the final user message (cache busting on every turn once a
   draft existed); `handoffDraft`/`handoff`/`handedOffTo` made server-owned on

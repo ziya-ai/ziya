@@ -434,12 +434,25 @@ class ServerTurnWriter:
             # Cancelled a second time while saving.  The shielded write is
             # still running; do not start another.
             pass
+        if how != "cancelled":
+            # A prompt the provider rejected as too long: continue the
+            # conversation's role in a fresh one (app/utils/auto_handoff.py).
+            # Here, before the relay marks this turn ended, so a join
+            # watching this conversation sees the continuation running.
+            from app.utils import auto_handoff
+            await auto_handoff.after_turn(
+                self.conversation_id, self.asm.error,
+                progressed=bool(_without_markers(self.asm.content).strip()))
 
     async def wrap(self, source: AsyncIterator[str]) -> AsyncIterator[str]:
         """Yield ``source``'s frames unchanged, saving as they pass."""
         how = "complete"
         try:
             async for frame in source:
+                segment = _hold_segment(frame)
+                if segment and segment not in self._held_segments:
+                    self._held_segments.add(segment)
+                    await self._hold_boundary(segment)
                 changed = self.asm.feed(frame)
                 if changed:
                     self._checkpoint(force=changed == "tool")

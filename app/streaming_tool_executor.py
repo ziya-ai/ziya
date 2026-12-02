@@ -3560,6 +3560,23 @@ class StreamingToolExecutor:
             # in later turns with numbers that were no longer true.
             model_message = warning_message
 
+            # Automatic handoff (app/utils/auto_handoff.py): a server-started
+            # turn nearing its context limit is told to write its handoff
+            # draft, then ended here and continued in a fresh conversation
+            # that takes over its role.  A no-op for a turn a browser sent.
+            from app.utils import auto_handoff
+            _auto_step = await auto_handoff.at_iteration(
+                conversation_id, iteration, background=self._background_turn)
+            if _auto_step.action == 'handoff':
+                yield track_yield({'type': 'text', 'content': _auto_step.text})
+                yield track_yield({'type': 'stream_end'})
+                if _feedback_monitor_task:
+                    _feedback_monitor_task.cancel()
+                return
+            if _auto_step.notice:
+                model_message = (f"{model_message.strip()}\n\n{_auto_step.notice}"
+                                 if model_message else _auto_step.notice)
+
             # Inject warning message into conversation if needed
             if model_message:
                 # The visible yield above only reaches the user's screen.
