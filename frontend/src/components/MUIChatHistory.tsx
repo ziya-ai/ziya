@@ -894,9 +894,19 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                       onConfigure={onConfigure} onPin={onPin} isPinned={isPinned} onCreateSubfolder={onCreateSubfolder}
                       flags={flags} flagColor={flagColor}
                       onToggleFlag={onToggleFlag} onSetFlagColor={onSetFlagColor}
+                      childSummary={childSummary} childFold={childFold}
+                      onSetChildFold={onSetChildFold} onExpandDescendants={onExpandDescendants}
                     />}
                     trigger={['click']}
                     placement="bottomRight"
+                    // antd's corner placements only flip (adjustY); with no
+                    // shiftY a menu taller than the space both above and below
+                    // the row (e.g. with the child-fold items) stays below and
+                    // runs off the screen.  shiftY slides it back into view.
+                    // antd's AdjustOverflow type only declares adjustX/adjustY
+                    // as 0 | 1, but getOverflowOptions merges the whole object
+                    // into the trigger's overflow config, so shiftY is honoured.
+                    autoAdjustOverflow={{ adjustY: 1, shiftY: true } as { adjustY: 1 }}
                     open={isActionMenuOpen}
                     onOpenChange={setIsActionMenuOpen}
                   >
@@ -1109,7 +1119,10 @@ const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, 
     );
   }
 
-  return <AntMenu items={items} />;
+  // Cap at the viewport so a window shorter than the menu scrolls it instead
+  // of clipping; submenus (Flags) render in their own portal, so they are not
+  // clipped by this scroll container.
+  return <AntMenu items={items} style={{ maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' }} />;
 };
 
 // Re-anchor TaskPlan folders immediately after their source conversation.
