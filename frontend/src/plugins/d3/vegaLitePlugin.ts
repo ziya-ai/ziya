@@ -1045,6 +1045,58 @@ export function fixLogScales(
   return rewrites;
 }
 
+// Fix 3.71: explicit axis.values that include fractions, with no format.
+// Vega takes the label precision from the scale's domain span and tick count,
+// not from the listed values, so on a linear or symlog scale spanning tens the
+// ticks 0.1 and 0.3 are both labelled "0". The axis gets a format with as many
+// decimals as its values need. An authored format, formatType or labelExpr is
+// kept, and a log axis is left alone (its own formatter labels these values).
+// Returns one message per axis changed.
+export function fixFractionalAxisValueLabels(view: any, path = 'top level'): string[] {
+  if (!view || typeof view !== 'object') return [];
+  const rewrites: string[] = [];
+  const sub = (key: string) => (path === 'top level' ? key : `${path}.${key}`);
+  const encoding = view.encoding;
+
+  if (encoding && typeof encoding === 'object') {
+    for (const channel of ['x', 'y']) {
+      const def = encoding[channel];
+      const axis = def?.axis;
+      if (!axis || typeof axis !== 'object' || !Array.isArray(axis.values)) continue;
+      if (def.type !== 'quantitative') continue;
+      if (axis.format !== undefined || axis.formatType !== undefined || axis.labelExpr !== undefined) continue;
+      const scaleType = def.scale?.type;
+      if (scaleType === 'log' || scaleType === 'time' || scaleType === 'utc') continue;
+
+      // Decimals needed by the listed values, capped at 6 so float noise
+      // (0.30000000000000004) counts as 0.3.
+      let decimals = 0;
+      for (const v of axis.values) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        const text = String(Number(v.toFixed(6)));
+        const dot = text.indexOf('.');
+        if (dot >= 0) decimals = Math.max(decimals, text.length - dot - 1);
+      }
+      if (decimals === 0) continue;
+
+      axis.format = `,.${decimals}~f`;
+      rewrites.push(`Set ${channel} axis format "${axis.format}" at ${path} (fractional axis.values would be labelled as whole numbers)`);
+    }
+  }
+
+  ['layer', 'hconcat', 'vconcat', 'concat'].forEach(key => {
+    if (Array.isArray(view[key])) {
+      view[key].forEach((child: any, i: number) => {
+        rewrites.push(...fixFractionalAxisValueLabels(child, sub(`${key}[${i}]`)));
+      });
+    }
+  });
+  if (view.spec && typeof view.spec === 'object') {
+    rewrites.push(...fixFractionalAxisValueLabels(view.spec, sub('spec')));
+  }
+  return rewrites;
+}
+
 // Fix 3.8: a spec that computes log(field) in a calculate transform and plots
 // it against a small numeric domain (log10 exponents) is rewritten to plot the
 // original field on a real log scale. Skipped when the axis has a labelExpr:
@@ -2313,6 +2365,21 @@ export const vegaLitePlugin: D3RenderPlugin = {
 
           // Get fields available in original data (before fold)
           const originalDataFields = new Set(Object.keys(spec.data.values[0]));
+          // A field some transform produces exists too (calculate, bin,
+          // timeUnit, window, aggregate, ...).  Treating only raw columns and
+          // fold outputs as real rewrote `color.field: "Stage"` from a
+          // calculate back to the fold key, so the legend showed column names
+          // instead of the author's labels.
+          const addAs = (as: any) => {
+            for (const a of Array.isArray(as) ? as : [as]) if (typeof a === 'string') originalDataFields.add(a);
+          };
+          for (const t of spec.transform) {
+            if (!t || typeof t !== 'object') continue;
+            addAs(t.as);
+            for (const key of ['aggregate', 'window', 'joinaggregate']) {
+              if (Array.isArray(t[key])) t[key].forEach((op: any) => addAs(op?.as));
+            }
+          }
           console.info('🔧 FOLD-FIELD-MAP-FIX: Original data fields:', Array.from(originalDataFields));
 
           // Check each encoding channel for non-existent field references
@@ -3005,6 +3072,11 @@ export const vegaLitePlugin: D3RenderPlugin = {
 
       // Fix 3.7: log -> symlog where a value on the scale is <= 0 (see fixLogScales).
       fixLogScales(spec).forEach(msg => { console.info(`🔧 VEGA-PREPROCESS: ${msg}`); });
+
+      // Fix 3.71: fractional axis.values with no format are labelled as whole
+      // numbers (see fixFractionalAxisValueLabels). After 3.7, so a log axis
+      // converted to symlog is covered.
+      fixFractionalAxisValueLabels(spec).forEach(msg => { console.info(`🔧 VEGA-PREPROCESS: ${msg}`); });
 
       // Fix 3.72: timeFormat/utcFormat over a field that is still a string
       // (never encoded temporal) formats every row to "NaN" (see vegaDateExpr).
