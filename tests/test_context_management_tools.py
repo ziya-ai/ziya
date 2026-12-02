@@ -281,14 +281,16 @@ class TestContextRemoveFile:
         assert "src/main.py" not in chat["additionalFiles"]
         assert "src/main.py" not in chat[_OWNERSHIP_FIELD]
 
-    def test_refuses_to_remove_user_pinned_file(self, chat_env):
+    def test_removes_user_pinned_file(self, chat_env):
+        # The model may remove any file in context, the user's included
+        # (tests/test_context_selection_tools.py covers the selection).
         result = run(
             ContextRemoveFileTool().execute(path="existing/user-pinned.txt")
         )
-        assert result.get("error") is True
-        # User-pinned file is still there
+        assert result.get("success") is True
+        assert result["owner"] == "user"
         chat = _read_chat(chat_env)
-        assert "existing/user-pinned.txt" in chat["additionalFiles"]
+        assert "existing/user-pinned.txt" not in chat["additionalFiles"]
 
     def test_refuses_unknown_file(self, chat_env):
         result = run(ContextRemoveFileTool().execute(path="not/in/context.py"))
@@ -312,7 +314,7 @@ class TestContextListFiles:
         assert by_path["src/main.py"]["removable"] is True
         assert by_path["README.md"]["owner"] == "model"
         assert by_path["existing/user-pinned.txt"]["owner"] == "user"
-        assert by_path["existing/user-pinned.txt"]["removable"] is False
+        assert by_path["existing/user-pinned.txt"]["removable"] is True
 
     def test_empty_list_for_fresh_chat(self, chat_env):
         # Strip everything
