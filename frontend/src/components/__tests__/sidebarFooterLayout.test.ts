@@ -64,8 +64,13 @@ describe('sidebar footer layout', () => {
         expect(tokensCss).toMatch(/--z-tok-warning:/);
         const warn = blocksFor(tokensCss, '.ziya-tok-bar.warning').join('\n');
         const danger = blocksFor(tokensCss, '.ziya-tok-bar.danger').join('\n');
-        expect(warn).toMatch(/box-shadow:[^;]*var\(--z-tok-warning\)/);
-        expect(danger).toMatch(/box-shadow:[^;]*var\(--z-tok-danger\)/);
+        // A CSS outline with an offset (the "ring", chosen 2026-10-20), not
+        // a box-shadow: the gap shows the surface behind on any paper tone.
+        expect(warn).toMatch(/outline:[^;]*var\(--z-tok-warning\)/);
+        expect(danger).toMatch(/outline:[^;]*var\(--z-tok-danger\)/);
+        expect(warn).toMatch(/outline-offset:\s*\d/);
+        expect(danger).toMatch(/outline-offset:\s*\d/);
+        expect(warn + danger).not.toMatch(/box-shadow/);
         // The total row carries the warning colour too, not only danger.
         expect(tokensCss).toMatch(/\.ziya-tok-total\.warning b/);
     });
