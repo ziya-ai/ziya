@@ -100,12 +100,12 @@ describe('accumulateLive task_progress handling', () => {
   it('captures the note from a task_progress event', () => {
     const out = apply(EMPTY, {
       type: 'task_progress', block_id: 'b1',
-      note: 'ran run_shell_command: git status', ts: 123_000,
+      note: 'ran run_shell_command: git status', ts: 123,
     });
     expect(out.progressNote).toBe('ran run_shell_command: git status');
-    // The wire carries the server clock in epoch MS (every emitter is
-    // `now_ms()`), the same unit as run.last_activity_at (record schema
-    // 2), so the hook passes it through unconverted.
+    // The wire carries the server clock in epoch SECONDS (the executor
+    // emits `"ts": time.time()`); the hook converts to ms, the unit of
+    // run.last_activity_at (record schema 2) that the tile compares with.
     expect(out.lastActivityTs).toBe(123_000);
   });
 
@@ -121,8 +121,8 @@ describe('accumulateLive task_progress handling', () => {
   });
 
   it('later task_progress overwrites the note (last-write-wins)', () => {
-    let s = apply(EMPTY, { type: 'task_progress', block_id: 'b1', note: 'ran a', ts: 1_000 });
-    s = apply(s, { type: 'task_progress', block_id: 'b1', note: 'ran b', ts: 2_000 });
+    let s = apply(EMPTY, { type: 'task_progress', block_id: 'b1', note: 'ran a', ts: 1 });
+    s = apply(s, { type: 'task_progress', block_id: 'b1', note: 'ran b', ts: 2 });
     expect(s.progressNote).toBe('ran b');
     expect(s.lastActivityTs).toBe(2_000);
   });
@@ -133,7 +133,7 @@ describe('accumulateLive task_progress handling', () => {
     // happened to be larger.  A wire event 5s after the record must win.
     const recordMs = 1_789_601_617_000;
     const out = apply(EMPTY, {
-      type: 'task_progress', block_id: 'b1', note: 'newer', ts: recordMs + 5_000,
+      type: 'task_progress', block_id: 'b1', note: 'newer', ts: recordMs / 1000 + 5,
     });
     expect(out.lastActivityTs!).toBeGreaterThan(recordMs);
     expect(out.lastActivityTs! - recordMs).toBe(5_000);
@@ -146,8 +146,8 @@ describe('accumulateLive task_progress handling', () => {
   });
 
   it('event ts is preferred over wall clock when present', () => {
-    const out = apply(EMPTY, { type: 'task_tool_call', block_id: 'b1', tool_name: 't', ts: 555_500 });
-    // Wire ms passes through unchanged.
+    const out = apply(EMPTY, { type: 'task_tool_call', block_id: 'b1', tool_name: 't', ts: 555.5 });
+    // Wire seconds, converted to ms; not the client clock.
     expect(out.lastActivityTs).toBe(555_500);
   });
 });
