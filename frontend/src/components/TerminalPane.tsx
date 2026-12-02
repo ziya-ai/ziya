@@ -15,6 +15,14 @@ import React, { useMemo, useState } from 'react';
 import type { ChipTone, PaneChip, PaneLineKind, TerminalPaneModel } from '../utils/terminalPane';
 
 export const COLLAPSED_ROWS = 8;
+// Height of COLLAPSED_ROWS unwrapped rows (12.5px font x 1.55 line height)
+// plus the body's 8px top and bottom padding.  The collapsed body is capped
+// at this, so rows that wrap cannot make a collapsed pane taller than it.
+export const COLLAPSED_BODY_PX = Math.round(COLLAPSED_ROWS * 12.5 * 1.55) + 16;
+// Columns assumed per visual line when estimating whether rows will wrap
+// past the cap.  An underestimate of wrapping only means no cap is applied,
+// which is how the pane behaved before.
+const WRAP_COLS = 120;
 
 const TONE: Record<ChipTone, { bg: string; fg: string; dbg: string; dfg: string }> = {
     ok:      { bg: '#dcfce7', fg: '#166534', dbg: 'rgba(34,197,94,0.18)',  dfg: '#86efac' },
@@ -84,7 +92,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({ model, isDarkMode, v
     const mode = isDarkMode ? 'dark' : 'light';
     const accent = theme.accent[mode];
     const rows = useMemo(() => toRows(model), [model]);
-    const clippable = rows.length > COLLAPSED_ROWS;
+    const hiddenRows = Math.max(0, rows.length - COLLAPSED_ROWS);
+    const wrappedRows = useMemo(
+        () => rows.slice(0, COLLAPSED_ROWS)
+            .reduce((n, r) => n + Math.max(1, Math.ceil(r.text.length / WRAP_COLS)), 0),
+        [rows]);
+    const clippable = hiddenRows > 0 || wrappedRows > COLLAPSED_ROWS;
     const [expanded, setExpanded] = useState(!!defaultExpanded || !clippable);
     const [showHidden, setShowHidden] = useState(false);
     const visible = expanded ? rows : rows.slice(0, COLLAPSED_ROWS);
@@ -143,9 +156,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({ model, isDarkMode, v
             </div>
 
             {visible.length > 0 && (
-                <div style={{
+                <div data-testid="tp-body" style={{
                     display: 'grid', gridTemplateColumns: gutter ? '44px 1fr' : '1fr',
                     fontFamily: MONO, lineHeight: 1.55, padding: '8px 0',
+                    boxSizing: 'border-box', maxHeight: !expanded ? COLLAPSED_BODY_PX : undefined,
+                    overflow: !expanded ? 'hidden' : undefined,
                     maskImage: !expanded ? 'linear-gradient(to bottom, #000 70%, transparent)' : undefined,
                     WebkitMaskImage: !expanded ? 'linear-gradient(to bottom, #000 70%, transparent)' : undefined,
                 }}>
@@ -178,7 +193,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({ model, isDarkMode, v
                 }}>
                     {clippable && (
                         <button type="button" data-testid="tp-expand" onClick={() => setExpanded(e => !e)} style={linkBtn}>
-                            {expanded ? '▴ collapse' : `▸ ${rows.length - COLLAPSED_ROWS} more lines`}
+                            {expanded ? '▴ collapse'
+                                : hiddenRows > 0 ? `▸ ${hiddenRows} more line${hiddenRows === 1 ? '' : 's'}`
+                                : '▸ show all'}
                         </button>
                     )}
                     {model.hidden.length > 0 && (

@@ -14,7 +14,7 @@ jest.mock('uuid', () => ({ v4: () => 'test-uuid' }));
 
 import React from 'react';
 import { render, screen, fireEvent, within, act } from '@testing-library/react';
-import { TerminalPane, COLLAPSED_ROWS } from '../TerminalPane';
+import { TerminalPane, COLLAPSED_ROWS, COLLAPSED_BODY_PX } from '../TerminalPane';
 import { ToolBlock } from '../MarkdownRenderer';
 import { buildTerminalPaneModel } from '../../utils/terminalPane';
 import { publishAttachedShadow, resetShadowPresence } from '../../utils/shadowPresence';
@@ -98,6 +98,42 @@ describe('TerminalPane', () => {
         fireEvent.click(btn);
         expect(screen.getByTestId('terminal-pane').textContent).toContain(`line ${COLLAPSED_ROWS + 4}`);
         expect(screen.getByTestId('tp-expand').textContent).toBe('▴ collapse');
+    });
+
+    // Reported 2026-11-22: a command printed nine lines, each several
+    // thousand characters.  The collapsed pane cut at 8 ROWS, every row
+    // wrapped to a dozen visual lines, and the "collapsed" block filled the
+    // screen with "1 more lines" under it.
+    it('a few very long lines are clipped by height, not only by row count', () => {
+        const long = (c: string) => c.repeat(4000);
+        const model = buildTerminalPaneModel('run_shell_command', `$ dump\n${long('a')}\n${long('b')}\n${long('c')}`)!;
+        render(<TerminalPane model={model} isDarkMode={false} />);
+        const body = screen.getByTestId('tp-body');
+        expect(body.style.maxHeight).toBe(`${COLLAPSED_BODY_PX}px`);
+        expect(body.style.overflow).toBe('hidden');
+        // Fewer rows than the row cap, so there is no row count to announce.
+        const btn = screen.getByTestId('tp-expand');
+        expect(btn.textContent).toBe('▸ show all');
+        fireEvent.click(btn);
+        expect(screen.getByTestId('tp-body').style.maxHeight).toBe('');
+        expect(screen.getByTestId('tp-expand').textContent).toBe('▴ collapse');
+        expect(screen.getByTestId('terminal-pane').textContent).toContain(long('c'));
+    });
+
+    it('a short transcript is not clipped and has no expand control', () => {
+        const model = buildTerminalPaneModel('run_shell_command', '$ ls\na\nb')!;
+        render(<TerminalPane model={model} isDarkMode={false} />);
+        expect(screen.getByTestId('tp-body').style.maxHeight).toBe('');   // the body rendered
+        expect(screen.queryByTestId('tp-expand')).toBeNull();
+    });
+
+    it('one hidden row is "1 more line"', () => {
+        const out = Array.from({ length: COLLAPSED_ROWS + 1 }, (_, i) => `line ${i}`).join('\n');
+        const model = buildTerminalPaneModel('run_shell_command', `$ seq\n${out}`)!;
+        render(<TerminalPane model={model} isDarkMode={false} />);
+        // Pin the premise: exactly one row is past the cap.
+        expect(screen.getByTestId('terminal-pane').textContent).not.toContain(`line ${COLLAPSED_ROWS}`);
+        expect(screen.getByTestId('tp-expand').textContent).toBe('▸ 1 more line');
     });
 });
 
