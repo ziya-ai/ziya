@@ -163,12 +163,21 @@ export const UpdateChip: React.FC = () => {
     if (!s || !s.update) return null;
     if (s.restart_requested) {
         const n = s.busy.length;
+        const chip = (
+            <Chip tone="amber" dark={isDarkMode} ring title={`Restarting into ${s.update.version}`}>
+                {n ? `Restarting after ${n} ${n === 1 ? 'task' : 'tasks'}` : 'Restarting…'}
+            </Chip>
+        );
         return (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                <Chip tone="amber" dark={isDarkMode} ring title={`Restarting into ${s.update.version}`}>
-                    {n ? `Restarting after ${n} ${n === 1 ? 'task' : 'tasks'}` : 'Restarting…'}
-                </Chip>
-                <Button type="link" size="small" onClick={() => { void cancelRestart(); }}>Cancel</Button>
+                {n ? (
+                    <Popover open={open} onOpenChange={setOpen} trigger="click" placement="bottomRight"
+                        content={<QueuedPanel status={s} onDone={() => setOpen(false)} />}>
+                        {chip}
+                    </Popover>
+                ) : chip}
+                {/* Closing here keeps the "Update ready" popover from opening by itself after a cancel. */}
+                <Button type="link" size="small" onClick={() => { setOpen(false); void cancelRestart(); }}>Cancel</Button>
             </span>
         );
     }
