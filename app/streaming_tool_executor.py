@@ -2205,19 +2205,7 @@ class StreamingToolExecutor:
                 error_message = str(error)
             else:
                 error_message = auth_provider.get_credential_help_message() if auth_provider else "AWS credentials have expired."
-            return {
-                'type': 'auth',
-                'should_retry': False,
-                'delay': 0,
-                'reduced_max_tokens': None,
-                'error_message': error_message,
-                'error_chunk': {
-                    'type': 'error', 'error': 'authentication_error',
-                    'error_type': 'authentication_error',
-                    'content': error_message, 'detail': error_str,
-                    'can_retry': True, 'retry_message': error_message
-                }
-            }
+            return self._auth_error_info(error_message, error_str)
         
         if not (is_throttling or is_read_timeout or is_transient):
             return {
@@ -2325,6 +2313,50 @@ class StreamingToolExecutor:
                 'is_transient': is_transient,
             }
         }
+
+    def _auth_error_info(self, error_message: str, error_str: str) -> dict:
+        """The classification record for a credential failure: never
+        retried; the chunk the frontend shows as an authentication error."""
+        return {
+            'type': 'auth',
+            'should_retry': False,
+            'delay': 0,
+            'reduced_max_tokens': None,
+            'error_message': error_message,
+            'error_chunk': {
+                'type': 'error', 'error': 'authentication_error',
+                'error_type': 'authentication_error',
+                'content': error_message, 'detail': error_str,
+                'can_retry': True, 'retry_message': error_message
+            }
+        }
+
+    async def _credential_failure_behind_timeout(self, iteration: int) -> Optional[str]:
+        """When a stream times out, ask whether this endpoint's credential is
+        still valid before retrying the timeout.
+
+        A session credential that had expired surfaced as a read timeout
+        from the provider host, so the retry ladder spent five attempts and
+        printed five urllib3 tracebacks, and the log never named the cause
+        (reported 2026-11-30).  Which endpoints have a check, and what it
+        is, lives in app/utils/credential_preflight.py; this only asks.
+        Returns the help text when the credential is bad; None when it is
+        valid, when the check hit the network, or when there is no check.
+        Never raises.
+        """
+        try:
+            from app.utils.credential_preflight import credential_failure
+            help_text = await asyncio.to_thread(
+                credential_failure, getattr(self, 'endpoint', None))
+        except Exception as probe_err:  # noqa: BLE001 -- a failed probe keeps the timeout verdict
+            logger.debug(f"credential probe after read timeout failed: {probe_err}")
+            return None
+        if help_text:
+            first = help_text.strip().splitlines()[0] if help_text.strip() else help_text
+            logger.error(
+                f"🔐 AUTH_ERROR: the read timeout at iteration {iteration} is a credential "
+                f"failure; the credential check says: {first}")
+        return help_text
 
     def _handle_usage_event(
         self,
@@ -6240,7 +6272,12 @@ Please retry the tool call with valid JSON. Ensure:
             except Exception as e:  # Intentionally broad: delegates to _classify_and_handle_error()
                 # which triages throttling, auth, transient, read-timeout, and generic errors
                 error_str = str(e)
-                logger.error(f"Error in stream_with_tools iteration {iteration}: {error_str}", exc_info=True)
+                # One line per failure.  The traceback goes to debug here and
+                # to error below, once the failure is known not to be retried:
+                # a read timeout retried five times printed five full urllib3
+                # stacks and nothing that said what was wrong.
+                logger.warning(f"Error in stream_with_tools iteration {iteration}: {error_str}")
+                logger.debug(f"stream_with_tools iteration {iteration} traceback", exc_info=e)
                 
                 # A "prompt is too long" / context-limit rejection is raised
                 # synchronously by the provider client BEFORE any streaming
@@ -6306,6 +6343,18 @@ Please retry the tool call with valid JSON. Ensure:
                     throttle_state, inter_tool_delay,
                     iteration_usages, provider_config
                 )
+                # A Bedrock read timeout while the credential has expired
+                # looks exactly like a slow endpoint.  Ask before retrying.
+                if error_info['type'] == 'read_timeout':
+                    _auth_help = await self._credential_failure_behind_timeout(iteration)
+                    if _auth_help:
+                        error_info = self._auth_error_info(_auth_help, error_str)
+                if error_info['type'] == 'generic':
+                    logger.error(f"Unrecoverable error in stream_with_tools iteration "
+                                 f"{iteration}: {error_str}", exc_info=e)
+                elif not error_info['should_retry']:
+                    logger.error(f"{error_info['type']} error in stream_with_tools iteration "
+                                 f"{iteration}, not retried: {error_str}")
                 
                 if error_info['type'] in ('read_timeout', 'transient') and error_info['should_retry']:
                     logger.warning(f"🔄 {error_info['type'].upper()}_RETRY: "

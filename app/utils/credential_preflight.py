@@ -93,29 +93,77 @@ def _google_adc_present() -> bool:
     return (Path.home() / ".config" / "gcloud" / "application_default_credentials.json").is_file()
 
 
+def _bedrock_check() -> Tuple[bool, str, str]:
+    """``(ok, provider message, help text)`` from the active auth provider.
+    Blocking (an STS round trip).  ``provider message`` is the provider's
+    own words, kept so a caller can tell a rejected credential from a
+    check that never reached the identity provider."""
+    from app.plugins import get_active_auth_provider
+    provider = get_active_auth_provider()
+    if provider is None:
+        return True, "no auth provider; not verified", ""
+    try:
+        from app.agents.models import ModelManager
+        state = ModelManager.get_state() or {}
+    except Exception:  # noqa: BLE001
+        state = {}
+    ok, msg = provider.check_credentials(
+        profile_name=state.get("aws_profile"), region=state.get("aws_region"))
+    if ok:
+        return True, msg or "credentials valid", ""
+    # The provider's own guidance names the renewal step for THIS
+    # environment (the community default says how to configure AWS
+    # credentials; an enterprise plugin names its own login tool).
+    help_text = provider.get_credential_help_message(msg) or msg
+    return False, msg or "", help_text or "credentials are not valid"
+
+
+def credential_failure(endpoint: Optional[str]) -> Optional[str]:
+    """Help text when ``endpoint``'s credential is invalid NOW, else None.
+
+    For the streaming executor's read-timeout path, which knows nothing
+    about endpoints: a stream that times out while the session credential
+    has expired (observed on Bedrock with an expired enterprise SSO session,
+    2026-11-30) was retried five times, each retry logging a full urllib3
+    traceback and nothing that named the cause.  The check is the launch
+    preflight's, per endpoint, run uncached.  None when the credential is
+    valid, when the check itself hit the network (that outage is what the
+    timeout already reports; it is not an expired credential), when the
+    endpoint needs no credential or has no check, when ``SKIP_ENV`` is set,
+    or when the check cannot run.  Blocking for bedrock; call it off the
+    event loop.  Never raises."""
+    if skipped() or not endpoint:
+        return None
+    try:
+        if endpoint == "bedrock":
+            ok, raw, help_text = _bedrock_check()
+        else:
+            ok, help_text = _check_uncached(endpoint)
+            raw = help_text
+    except Exception as e:  # noqa: BLE001 -- "cannot verify" is not "invalid"
+        logger.debug(f"credential probe after read timeout could not run for {endpoint!r}: {e}")
+        return None
+    now = time.monotonic()
+    if ok:
+        with _lock:
+            _cache[endpoint] = (True, raw, now)
+        return None
+    from app.utils.infra_errors import is_network_failure_text
+    if is_network_failure_text(raw):
+        logger.debug(f"credential probe after read timeout hit the network, not verified: {raw}")
+        return None
+    with _lock:
+        _cache[endpoint] = (False, help_text, now)
+    return help_text
+
+
 def _check_uncached(endpoint: str) -> Tuple[bool, str]:
     """The endpoint-specific check.  Blocking for bedrock; never raises."""
     if endpoint in NO_CREDENTIAL_ENDPOINTS:
         return True, "no credential required"
     if endpoint == "bedrock":
-        from app.plugins import get_active_auth_provider
-        provider = get_active_auth_provider()
-        if provider is None:
-            return True, "no auth provider; not verified"
-        try:
-            from app.agents.models import ModelManager
-            state = ModelManager.get_state() or {}
-        except Exception:  # noqa: BLE001
-            state = {}
-        ok, msg = provider.check_credentials(
-            profile_name=state.get("aws_profile"), region=state.get("aws_region"))
-        if ok:
-            return True, msg or "credentials valid"
-        # The provider's own guidance names the renewal step for THIS
-        # environment (the community default says how to configure AWS
-        # credentials; an enterprise plugin names its own login tool).
-        help_text = provider.get_credential_help_message(msg) or msg
-        return False, help_text or "credentials are not valid"
+        ok, msg, help_text = _bedrock_check()
+        return (True, msg) if ok else (False, help_text)
     from app.utils.provider_detection import credential_error, credential_keys_for, resolve_credential
     if not credential_keys_for(endpoint):
         return True, f"no credential check registered for endpoint {endpoint!r}"
