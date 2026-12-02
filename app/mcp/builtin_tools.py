@@ -169,6 +169,17 @@ BUILTIN_TOOL_CATEGORIES: Dict[str, Dict[str, any]] = {
         "requires_dependencies": [],
         "tools": [],
     },
+    # Not a user toggle: on only when the server was started in developer
+    # mode (app/utils/developer_mode.py).  Hidden so no settings surface
+    # offers a switch that would do nothing.
+    "developer": {
+        "name": "Developer Mode",
+        "description": "Read Ziya's own stored state, decrypted, for analysis (state_list / state_read / state_query). Set by ZIYA_DEVELOPER_MODE at server start only",
+        "enabled_by_default": False,
+        "requires_dependencies": [],
+        "tools": [],
+        "hidden": True,
+    },
 }
 
 
@@ -461,6 +472,22 @@ def get_job_tools() -> List[Type[BaseMCPTool]]:
         return []
 
 
+def get_developer_tools() -> List[Type[BaseMCPTool]]:
+    """Developer-mode state tools (design/developer-mode.md).  Empty unless
+    the server was started in developer mode."""
+    try:
+        from app.utils import developer_mode
+        if not developer_mode.enabled():
+            return []
+        from app.mcp.tools.developer_state_tools import (
+            StateListTool, StateReadTool, StateQueryTool,
+        )
+        return [StateListTool, StateReadTool, StateQueryTool]
+    except ImportError as e:
+        logger.warning(f"Could not import developer state tools: {e}")
+        return []
+
+
 def get_output_contract_tools() -> List[Type[BaseMCPTool]]:
     """Get the plain-chat output-schema check (design/typed-findings.md)."""
     try:
@@ -506,6 +533,7 @@ def get_builtin_tools_for_category(category: str) -> List[Type[BaseMCPTool]]:
         "evidence": get_evidence_tools,
         "output_contracts": get_output_contract_tools,
         "jobs": get_job_tools,
+        "developer": get_developer_tools,
     }
 
     getter = tool_getters.get(category)
@@ -546,6 +574,16 @@ def is_builtin_category_enabled(category: str) -> bool:
     """Check if a builtin tool category is enabled."""
     if category not in BUILTIN_TOOL_CATEGORIES:
         return False
+
+    # Developer mode is decided at process start, never by the toggle, the
+    # persisted store or ZIYA_ENABLE_DEVELOPER, and is not cached here.
+    if category == "developer":
+        try:
+            from app.utils import developer_mode
+            return developer_mode.enabled()
+        except Exception as e:  # noqa: BLE001 -- unreadable means off
+            logger.debug(f"builtin_tools: developer mode unreadable: {e}")
+            return False
 
     cached = _category_enabled_cache.get(category)
     if cached is not None:

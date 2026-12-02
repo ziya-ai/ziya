@@ -389,6 +389,7 @@ export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => 
                 {modelId && (
                     <span style={{ flex: 1 }} className={modelJustChanged ? 'model-label-pulse' : undefined}>
                         Model: {displayedModel}
+                        <DeveloperModeTag />
                         {activePin && (() => {
                             // Higher-resolution pin indicator: the scope word
                             // ({conv|folder|proj}) says which hierarchy level

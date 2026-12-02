@@ -29,6 +29,17 @@ Ziya includes several security controls relevant to self-hosted deployments:
 - **Data retention policies** — configurable TTLs per data category via the `DataRetentionProvider` plugin
 - **Endpoint restriction** — enterprise plugins can restrict which model providers are available
 
+### Developer mode
+
+Off by default. A server started with `ZIYA_DEVELOPER_MODE=1` in its environment gives the model three read-only tools over Ziya's own stored state under the Ziya home: `state_list`, `state_read` (one file, decrypted) and `state_query` (one read-only SQL query over many decrypted records, held in memory). It exists for work on Ziya itself: analysing past conversations, task runs and memory.
+
+- **It does not change what is on disk.** Files stay encrypted, and the tools cannot write. Decrypted content exists only in memory and in the tool result.
+- **It does change where that content goes.** What the model reads is sent to the model provider and saved, encrypted, in the conversation that read it.
+- **Not readable in any mode:** key material (`keys/`, `keyring.json`, its backups, the passphrase salt), the session nonce, signed approvals, consent records and MCP configuration.
+- **The switch cannot be set from inside a running server,** and a value from a `.env` file is ignored, because a `.env` can sit in a directory the model is allowed to write.
+- **An encryption provider can forbid it** with `EncryptionPolicy.allow_developer_read = False`.
+- **Every read and query is recorded** in `~/.ziya/audit/security_<date>.jsonl` (`developer_state_read`, `developer_state_query`).
+
 See [Docs/MCPSecurityControls.md](Docs/MCPSecurityControls.md) for details on MCP security (including §9, the shell privilege escalation gate).
 See [Docs/MCPRegistryTrust.md](Docs/MCPRegistryTrust.md) for what Ziya does and does not vouch for when you install an MCP server from a registry.
 See [Docs/ThreatModel.md](Docs/ThreatModel.md) for the public threat model and trust boundaries.

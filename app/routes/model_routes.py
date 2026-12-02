@@ -258,6 +258,21 @@ def get_model_tiers(endpoint: Optional[str] = None):
         logger.error(f"Error getting model tiers: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
 
+def _developer_mode_enabled() -> bool:
+    """Whether this server runs in developer mode (design/developer-mode.md)."""
+    try:
+        from app.utils import developer_mode
+        return developer_mode.enabled()
+    except Exception:  # noqa: BLE001 -- unreadable means off
+        return False
+
+
+def _flight_recorder_enabled() -> bool:
+    """ZIYA_FLIGHT_RECORDER, as frontend/src/utils/flightRecorder.ts reads it."""
+    from app.utils.client_flight import enabled
+    return enabled()
+
+
 @router.get('/api/config')
 def get_config():
     """Get application configuration for frontend."""
@@ -280,6 +295,8 @@ def get_config():
         'version': get_current_version(),
         'ephemeralMode': os.environ.get('ZIYA_EPHEMERAL_MODE', 'false').lower() in ('true', '1', 'yes'),
         'memoryEnabled': os.environ.get('ZIYA_ENABLE_MEMORY', '').lower() in ('true', '1', 'yes'),
+        'developerMode': _developer_mode_enabled(),
+        'flightRecorder': _flight_recorder_enabled(),
         'projectRoot': os.environ.get('ZIYA_USER_CODEBASE_DIR', os.getcwd()),
     }
     # Merge frontend config from active config providers

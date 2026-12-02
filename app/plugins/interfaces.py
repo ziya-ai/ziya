@@ -540,6 +540,12 @@ class EncryptionPolicy:
     never_encrypted_categories: Set[str] = field(
         default_factory=lambda: {"task_definition"})
 
+    # Whether developer mode (ZIYA_DEVELOPER_MODE; app/utils/developer_mode.py)
+    # may hand decrypted state to the model.  False forbids it for the
+    # installation, whatever the environment says.  Merged across providers
+    # as "all must allow".
+    allow_developer_read: bool = True
+
     # Human-readable explanation (appears in audit logs / ASR docs).
     policy_reason: str = ""
 

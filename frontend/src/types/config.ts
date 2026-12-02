@@ -31,6 +31,9 @@ export interface AppConfig {
     // Privacy/Storage settings
     ephemeralMode?: boolean;
     memoryEnabled?: boolean;
+    // The server was started with ZIYA_DEVELOPER_MODE: the model can read
+    // Ziya's own stored state (design/developer-mode.md).  Display only.
+    developerMode?: boolean;
     // Plugin-injected frontend config (from the /api/config merge of
     // provider.get_defaults()['frontend']). Community edition supplies none.
     frontend?: {

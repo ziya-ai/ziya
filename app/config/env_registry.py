@@ -327,6 +327,11 @@ _VARS: List[EnvVar] = [
            "an explicit opt-in."),
     EnvVar("ZIYA_DISABLE_AUDIT_LOG", bool, False, EnvCategory.SECURITY,
            "Disable the MCP tool audit log."),
+    EnvVar("ZIYA_DEVELOPER_MODE", bool, False, EnvCategory.SECURITY,
+           "Developer mode: lets the model read Ziya's own stored state, "
+           "decrypted, through state_list / state_read / state_query. Read "
+           "once at server start; no CLI flag; a value from a .env file is "
+           "ignored."),
     EnvVar("ZIYA_ALLOW_ALL_ENDPOINTS", bool, False, EnvCategory.SECURITY,
            "Bypass enterprise endpoint restrictions (dev/testing only)."),
     EnvVar("ZIYA_STRICT_ORIGIN", bool, False, EnvCategory.SECURITY,
@@ -363,6 +368,12 @@ _VARS: List[EnvVar] = [
     EnvVar("ZIYA_DUMP_REQUEST_PARTS", str, None, EnvCategory.LOGGING,
            "Directory to dump the assembled system prompt, tool schemas and "
            "request params on the first request, for offline reproduction."),
+    EnvVar("ZIYA_FLIGHT_RECORDER", bool, True, EnvCategory.LOGGING,
+           "Browser flight recorder: pages keep a small rolling trail in "
+           "localStorage so a page that dies without running JavaScript is "
+           "reported on the next load (getCrashLog() and "
+           "~/.ziya/state/client_crashes.jsonl).  Set false to stop pages "
+           "sampling and the server storing reports."),
 
     # ── Internal (not user-facing) ────────────────────────────────────────
     EnvVar("ZIYA_AUTH_CHECKED", str, None, EnvCategory.INTERNAL,

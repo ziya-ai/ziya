@@ -840,6 +840,8 @@ def get_effective_encryption_policy() -> EncryptionPolicy:
         kek_rotation_interval=min(kek_intervals) if kek_intervals else None,
         categories_requiring_encryption=all_categories,
         never_encrypted_categories=never_encrypted,
+        allow_developer_read=all(
+            getattr(p, "allow_developer_read", True) for _, p in active_policies),
         policy_reason="; ".join(reasons) if reasons else "merged from providers",
     )
 

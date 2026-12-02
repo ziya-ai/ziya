@@ -384,6 +384,19 @@ def _format_data_section() -> List[str]:
     return lines
 
 
+def _format_developer_section() -> List[str]:
+    """Names the developer-mode state tools (design/developer-mode.md).
+
+    Empty unless the server was started in developer mode, which is fixed
+    for the life of the process, so the text sits in the cached prefix.
+    """
+    try:
+        from app.utils.developer_mode import prompt_lines
+        return prompt_lines()
+    except Exception:  # noqa: BLE001 — this block never raises
+        return []
+
+
 def _format_fold_section(project_root: Optional[str]) -> List[str]:
     """Tell the model that quest turns are replayed folded, and what to do
     about it (design/tributary-fold.md, "Division of responsibility").
@@ -496,6 +509,7 @@ def build_session_context_section(
         _format_jobs_section(),
         _format_data_section(),
         _format_fold_section(project_root),
+        _format_developer_section(),
         _format_session_notes_section(project_root, conv_start_iso),
     ]
     for sec in sections:
