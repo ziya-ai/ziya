@@ -93,6 +93,10 @@ def policies_dir() -> Path:
 # ``>|``, ``>(...)``), and ``<(...)`` runs a command.  No whitespace
 # requirement: ``echo hi>f`` is as much a redirection as ``echo hi > f``.
 _REDIRECT_RE = re.compile(r'>|<\(|<>')
+# ``2>&1``, ``>&2``: one descriptor made a copy of another.  Nothing is
+# written to a file.  ``>&word`` and ``>&-`` are not matched: the first sends
+# both streams to a file and the second closes a descriptor.
+_FD_DUP_RE = re.compile(r'(?<![\w&>])\d*>&\d+(?![\w./~-])')
 # In-place editors write a file whose path we cannot vet remotely.  The
 # ``i`` may sit inside a flag cluster (``sed -ni``, ``sed -Ei``, ``perl -pi``).
 _INPLACE_RE = re.compile(r'\b(?:sed|perl|gawk)\b[^|;&]*\s-[A-Za-z]*i'
@@ -158,6 +162,10 @@ def split_segments(command: str):
         if ch in ("'", '"'):
             q = ch; cur.append(ch)
             continue
+        if ch == "&" and cur and cur[-1] == ">":
+            # ``2>&1`` / ``>&word``: part of a redirection, not a separator.
+            cur.append(ch)
+            continue
         if ch in ";|&\n\r":
             seg = "".join(cur).strip()
             if seg:
@@ -176,14 +184,15 @@ def has_redirection(command: str) -> bool:
     substitution or in-place edit.
 
     Quote-aware: quoted spans are removed before scanning, so
-    ``grep ">" file`` is not a redirection but ``x>file`` is.  ``2>&1``
-    and ``>/dev/null`` are redirections too — conservative by design; on
-    a remote host we cannot tell ``/dev/null`` from ``/etc/passwd``.
+    ``grep ">" file`` is not a redirection but ``x>file`` is.
+    ``>/dev/null`` is a redirection too — conservative by design; on a
+    remote host we cannot tell ``/dev/null`` from ``/etc/passwd``.  A
+    descriptor copy (``2>&1``, ``>&2``) is not: it names no file.
     """
     bare = _strip_quoted(command)
     if _INPLACE_RE.search(bare):
         return True
-    return bool(_REDIRECT_RE.search(bare))
+    return bool(_REDIRECT_RE.search(_FD_DUP_RE.sub(" ", bare)))
 
 
 def has_substitution(command: str) -> bool:

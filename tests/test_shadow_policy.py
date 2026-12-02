@@ -24,6 +24,9 @@ from app.shadow import policy as P
     ("foo >&2", False),                  # fd dup
     ("foo 2>&1 | grep x", False),
     ("foo >&out", True),                 # bash: both streams to a FILE
+    ("foo 2>&1file", True),              # not a dup: a file named 1file
+    ("foo 2>&1>f", True),                # a dup does not shelter a write after it
+    ("foo 2>& 1", True),                 # not the dup form; conservative
     ("foo &>out", True),
     ("foo >&-", True),                   # closes an fd; conservative
     ("cat a > /etc/passwd", True),
@@ -44,6 +47,9 @@ def test_fd_dup_is_not_a_segment_separator():
     named ``1``."""
     assert P.split_segments("foo 2>&1 | grep x") == ["foo 2>&1", "grep x"]
     assert P.split_segments("ls & rm -rf /") == ["ls", "rm -rf /"]
+    # A dup followed by a real ``&`` still splits there.
+    assert P.split_segments("ls 2>&1 & rm -rf /") == ["ls 2>&1", "rm -rf /"]
+    assert P.resolve_policy("builtin", "strict").classify("ls 2>&1 & rm -rf /")[0] == P.NOT_ALLOWED
 
 
 def test_fd_dup_reason_is_not_a_file_write():
