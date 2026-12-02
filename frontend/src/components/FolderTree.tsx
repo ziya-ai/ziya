@@ -7,6 +7,8 @@ import { useProject } from '../context/ProjectContext';
 import { TokenCountDisplay } from "./TokenCountDisplay";
 import { FolderOutlined } from '@ant-design/icons'; // Import icons
 import { ModelConfigButton } from './ModelConfigButton';
+import { FooterModePulldowns } from './FooterModePulldowns';
+import { DeveloperModeTag } from './DeveloperModeTag';
 import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
 import { startModelSync } from '../services/modelSyncService';
 import { MessageOutlined } from '@ant-design/icons';
@@ -418,6 +420,9 @@ export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => 
                 )}
                 {modelId && <ModelConfigButton modelId={modelId} />}
             </div>
+            {/* Model effort and research depth, each labelled
+                (design/research-modes.md). */}
+            <FooterModePulldowns />
             {/* design/visual-refresh.md: budget bar + legend live in the footer
                 under the model row, not at the top of the panel. */}
             <TokenCountDisplay />
