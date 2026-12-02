@@ -6572,22 +6572,27 @@ export async function renderMusicSpec(
     }
 
     const stave = vexSystems[systemIndex].addStave({ voices });
-    // Clef, key and time signature are re-printed on EVERY system, which is
-    // what a printed score does at a line break -- a continuation line with no
-    // clef would be unreadable.
+    // Clef and key signature are re-printed on EVERY system, which is what a
+    // printed score does at a line break -- a continuation line with no clef
+    // would be unreadable.  The time signature is NOT: it is printed once at
+    // the start of the piece and again only where the meter changes.
     stave.addClef(clef);
-    // Print the meter at this system's clef.  On the first system that is the
-    // opening meter; on a continuation line it is whatever meter was carried
-    // into the line's first bar, so a score that changed to 3/4 on a previous
-    // line re-prints 3/4 here rather than the stale opening signature.  A
-    // change that first occurs mid-line is still drawn by the TimeSigNote
-    // above; this only re-states the meter in force AT the line's start.
+    // Print the meter at this system's clef on the first system, and on a
+    // later system only when the meter changes AT its first bar (compared
+    // with the bar before it, which sits on the previous system).  A change
+    // that first occurs mid-line is drawn by the TimeSigNote above.
     const systemOpeningMeter = globalMeasureIndices.length > 0
       ? effectiveMeterByMeasure[globalMeasureIndices[0]]
       // The array branch is already sanitized; the empty-system fallback reads
       // the raw top-level meter, so guard it too before it reaches VexFlow.
       : sanitizeMeter(spec.timeSignature);
-    if (systemOpeningMeter) stave.addTimeSignature(systemOpeningMeter);
+    const firstGlobalMeasure = globalMeasureIndices[0];
+    const meterChangesAtSystemStart = firstGlobalMeasure != null
+      && firstGlobalMeasure > 0
+      && systemOpeningMeter !== effectiveMeterByMeasure[firstGlobalMeasure - 1];
+    if (systemOpeningMeter && (systemIndex === 0 || meterChangesAtSystemStart)) {
+      stave.addTimeSignature(systemOpeningMeter);
+    }
     // Sanitize BEFORE the display API: VexFlow's addKeySignature/KeySignature
     // THROWS Vex.RuntimeError('BadKeySignature') on any name outside its ~30
     // recognised keys, and that throw escapes render() -> the SVG never mounts
