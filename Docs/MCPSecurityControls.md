@@ -379,6 +379,8 @@ This produces a report covering all four ATC threat categories and can be submit
 
 ## Tool Execution Timeout Chain
 
+The MCP client and manager select a tool deadline in this order: explicit `timeout`, a positive `shell_timeout_secs` task default for `run_shell_command`, then the selected tool's advertised schema default. Their existing margins are ten and fifteen seconds respectively, without shortening their configured minimum waits. For a shell task grant, the streaming executor already extends its own guard by thirty seconds. This selection does not authorize a grant or change command runtime limits.
+
 Four layers of timeouts protect tool execution. They are ordered so that inner layers fire before outer layers, producing the most descriptive error possible:
 
 | Layer | Default | Env Var | Description |

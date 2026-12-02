@@ -1401,17 +1401,10 @@ class MCPClient:
                 # commands aren't killed by the readline timeout before the
                 # subprocess timeout fires (which gives a cleaner error).
                 if method == 'tools/call' and params:
-                    tool_timeout = params.get('arguments', {}).get('timeout')
-                    if tool_timeout is None:
-                        # An omitted argument still has the server's advertised
-                        # default. Give that deadline the same safety margin
-                        # as an explicitly supplied timeout.
-                        for tool in self.tools:
-                            if tool.name == params.get('name'):
-                                prop = ((tool.inputSchema or {}).get('properties') or {}).get('timeout')
-                                if isinstance(prop, dict):
-                                    tool_timeout = prop.get('default')
-                                break
+                    from app.mcp.tool_timeout import requested_timeout
+                    tool_timeout = requested_timeout(
+                        params.get('name'), params.get('arguments'), self.tools,
+                    )
                     if tool_timeout is not None:
                         try:
                             tool_timeout = float(tool_timeout)

@@ -2464,8 +2464,9 @@ class MCPManager:
         """Call a tool on *client* with a timeout guard.
 
         Timeout behaviour:
-        - If the tool arguments contain a ``timeout`` key (e.g. the shell
-          tool's per-command timeout), the effective timeout is
+        - Select the explicit ``timeout``, the shell task-scope default,
+          or the selected tool's advertised default, in that order.
+          When one is available, the effective timeout is
           ``max(self.tool_timeout, tool_timeout + TOOL_TIMEOUT_BUFFER)``
           so the tool's own inner timeout fires first and produces a
           descriptive error.
@@ -2479,7 +2480,10 @@ class MCPManager:
 
         # Respect the tool's own timeout parameter so we never kill a
         # legitimately long-running command before the inner layer does.
-        tool_requested_timeout = arguments.get("timeout") if isinstance(arguments, dict) else None
+        from app.mcp.tool_timeout import requested_timeout
+        tool_requested_timeout = requested_timeout(
+            tool_name, arguments, getattr(client, "tools", ()),
+        )
         if tool_requested_timeout is not None:
             try:
                 effective_timeout = max(effective_timeout, float(tool_requested_timeout) + TOOL_TIMEOUT_BUFFER)
