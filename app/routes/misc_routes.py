@@ -156,6 +156,29 @@ async def extract_document(file: UploadFile = File(...), request: Request = None
             os.unlink(tmp_path)
 
 
+class AttachmentSaveRequest(BaseModel):
+    conversation_id: str
+    filename: str
+    text: str
+
+
+@router.post("/api/attachments")
+def save_attachment(body: AttachmentSaveRequest):
+    """Give an attached document a path the tools can read: the matching
+    file in the project if there is one, else a copy under
+    .ziya/attachments/.  See design/attachment-handles.md."""
+    from app.context import get_project_root
+    from app.utils.attachment_store import save_attachment_text
+    try:
+        return JSONResponse(save_attachment_text(
+            body.conversation_id, body.filename, body.text, get_project_root()))
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": "bad_request", "message": str(e)})
+    except OSError as e:
+        logger.error(f"Attachment save failed for {body.filename}: {e}")
+        return JSONResponse(status_code=500, content={"error": "server_error", "message": str(e)})
+
+
 @router.get("/api/extract-document/supported-types")
 def supported_document_types():
     """Return the list of file extensions accepted by /api/extract-document."""

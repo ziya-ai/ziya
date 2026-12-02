@@ -26,9 +26,15 @@ export interface ImageAttachment {
 export interface DocumentAttachment {
     id?: string;
     filename: string;
-    text: string;          // extracted text content
+    text: string;          // extracted text content; '' once it is sent only as a handle
     type: string;          // file extension: 'pdf', 'docx', etc.
     chars: number;
+    // Set when the message is sent (design/attachment-handles.md): where the
+    // tools can read it, project-relative.  'project' is the user's own file,
+    // 'copy' is under .ziya/attachments/.
+    path?: string;
+    sha256?: string;
+    source?: 'project' | 'copy';
     // For scanned PDFs rendered as page images
     pageImages?: ImageAttachment[];
 }
