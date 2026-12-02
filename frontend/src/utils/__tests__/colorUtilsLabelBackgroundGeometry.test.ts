@@ -1,4 +1,6 @@
 /**
+ * @jest-environment jsdom
+ *
  * findElementBackground must measure a foreignObject label against a shape
  * that is actually behind it.
  *
@@ -69,8 +71,15 @@ describe('findElementBackground: foreignObject labels', () => {
     expect(findElementBackground(inner, '#ffffff')).toBe('#ECECFF');
   });
 
-  it('keeps the old first-shape behaviour when there is no layout (jsdom)', () => {
+  it('without layout, uses the label\'s own background before any shape', () => {
+    // Previously pinned '#333333' (the first shape under g.root).  That was the
+    // layout-dependent bug in colorUtilsEdgeLabelOwnBackground.test.ts.
     const { lbl } = mount();
-    expect(findElementBackground(lbl, '#ffffff')).toBe('#333333');
+    expect(findElementBackground(lbl, '#ffffff').replace(/\s/g, '')).toBe('rgba(232,232,232,0.8)');
+  });
+
+  it('without layout, a label with no background of its own still takes the first shape', () => {
+    const { inner } = mount();
+    expect(findElementBackground(inner, '#ffffff')).toBe('#ECECFF');
   });
 });

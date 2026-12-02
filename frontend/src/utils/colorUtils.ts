@@ -431,6 +431,19 @@ function compositeShapeFillOverBg(fill: string, shape: Element, bgHex: string): 
 }
 
 /**
+ * True when a computed CSS background colour actually paints something:
+ * not transparent, not rgba(..., 0), and parseable.
+ */
+function isPaintedCssBackground(c: string): boolean {
+    if (!c) return false;
+    const v = c.trim().toLowerCase();
+    if (v === 'transparent' || v === 'none') return false;
+    const m = v.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/);
+    if (m) return parseFloat(m[1]) > 0;
+    return !!paintToRgb(v);
+}
+
+/**
  * Find background color for an SVG element by searching parents and siblings
  * Uses multiple strategies to detect the actual background color
  * 
@@ -450,8 +463,28 @@ export function findElementBackground(element: Element, defaultBg: string = '#ff
         ancestor = ancestor.parentElement;
     }
     if (ancestor && ancestor.tagName === 'foreignObject') {
+        // The label's own HTML background is the surface its text sits on:
+        // mermaid edge labels paint edgeLabelBackground on span.edgeLabel and
+        // its <p>. Check it first, innermost element first, so the answer does
+        // not depend on layout. Without layout the shape search below takes
+        // the first node in the diagram, and a light node fill forced edge
+        // label text black on a dark label background.
+        for (let el: Element | null = element; el && el !== ancestor; el = el.parentElement) {
+            let cssBg = '';
+            try { cssBg = window.getComputedStyle(el).backgroundColor || ''; } catch { cssBg = ''; }
+            if (isPaintedCssBackground(cssBg)) return cssBg;
+        }
         // Found foreignObject - look for sibling shapes in the SVG parent group
         const svgParent = ancestor.parentElement;
+        // A shape is the label's background only if it is behind the label.
+        // Without layout (jsdom: every rect is zero) any filled shape counts.
+        let labelCentre: { x: number; y: number } | null = null;
+        try {
+            const lr = element.getBoundingClientRect();
+            if (lr && lr.width > 0 && lr.height > 0) {
+                labelCentre = { x: lr.left + lr.width / 2, y: lr.top + lr.height / 2 };
+            }
+        } catch { /* no layout */ }
         // Walk up through parent groups (MaxGraph nests foreignObject inside
         // label groups that may not contain the shape rect directly)
         let searchParent = svgParent;
