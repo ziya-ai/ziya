@@ -32,11 +32,26 @@ from app.utils.logging_utils import logger
 
 
 def _persist(ctx: Dict[str, Any], chat_data: Dict[str, Any]) -> None:
+    """Save ``chat_data``'s draft onto the record as it is on disk NOW.
+
+    Re-read under the record lock, as chat_post and the server-turn writer
+    do: writing back the copy read at resolve time erased whatever another
+    writer appended in between, and a write outside the lock could be
+    erased by a writer already inside its read-modify-write."""
     import time
-    now = int(time.time() * 1000)
-    chat_data["lastActiveAt"] = now
-    chat_data["_version"] = now
-    ctx["storage"]._write_json(ctx["chat_file"], chat_data)
+    from app.utils.chat_message_ops import chat_record_lock
+    storage, path = ctx["storage"], ctx["chat_file"]
+    draft = chat_data[DRAFT_FIELD]
+    with chat_record_lock(storage):
+        current = storage._read_json(path) or chat_data
+        messages = current.get("messages")
+        if isinstance(messages, list):
+            draft["sourceMessageCount"] = len(messages)
+        current[DRAFT_FIELD] = draft
+        now = int(time.time() * 1000)
+        current["lastActiveAt"] = now
+        current["_version"] = max(now, int(current.get("_version") or 0) + 1)
+        storage._write_json(path, current)
 
 
 def _retarget(ctx: Dict[str, Any], target: Optional[str]) -> Dict[str, Any]:
@@ -55,7 +70,13 @@ def _retarget(ctx: Dict[str, Any], target: Optional[str]) -> Dict[str, Any]:
             "for the conversation it was created to draft.")}
     from app.utils.chat_home import resolve_chat_home
     from app.utils.paths import get_project_dir
-    home = resolve_chat_home(ctx["project_id"], get_project_dir(ctx["project_id"]), target)
+    # Resolve from the DRAFTER's home, not the sending window's project:
+    # create_drafter wrote the drafter beside the source's real copy, while
+    # the window may hold a stale same-id copy of the source with messages,
+    # which resolve_chat_home would otherwise prefer.  The drawer reads the
+    # home copy, so a draft written to the window's copy is never shown.
+    anchor = ctx["chat_data"].get("projectId") or ctx["project_id"]
+    home = resolve_chat_home(anchor, get_project_dir(anchor), target)
     if home is None:
         return {"ok": False, "error": f"Conversation {target} not found."}
     pid, storage, data = home
