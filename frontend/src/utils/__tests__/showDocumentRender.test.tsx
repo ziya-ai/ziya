@@ -69,7 +69,9 @@ describe('MarkdownRenderer wiring', () => {
 
   it('DocumentBlock renders the body (caption stripped) as markdown, expanded', () => {
     expect(src).toMatch(/const \{ fields, body \} = parseDocumentCaption\(content\)/);
-    expect(src).toMatch(/<MarkdownRenderer markdown=\{body\}/);
+    // The body, or the whole file once "show full" has loaded it
+    // (2026-10-27, ziya://chat/d40ae18f-bf97-47c9-bed4-c48d0c619f18/3).
+    expect(src).toMatch(/<MarkdownRenderer markdown=\{showFull && full \? full\.markdown : body\}/);
     expect(src).toMatch(/data-testid="show-document"/);
   });
 });
