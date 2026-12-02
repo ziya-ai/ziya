@@ -21,10 +21,14 @@ Lifecycle:
     on every following turn; the refusal tells the model to read the
     relevant part instead.  The user's own file-tree selections are
     never subject to that limit.
-  - \`context_remove_file\`: removes the path *only if* the model added
-    it.  User-pinned files are off-limits to keep the trust model clear.
-  - \`context_list_files\`: returns the current chat's \`additionalFiles\`
-    with ownership tags so the model can see what it's already added.
+  - \`context_remove_file\`: removes a file whoever put it there.  A file
+    on the chat record leaves \`additionalFiles\`.  A file selected in the
+    window's file tree cannot be unchecked from here, so it is recorded
+    in \`_modelRemovedFiles\` and the prompt builder leaves it out (see
+    app/utils/chat_context_files.py); the window unchecks it too.
+  - \`context_list_files\`: returns the files a turn is built from: the
+    chat record's \`additionalFiles\` and the window's selection, with
+    owner and approximate size.
 
 Frontend live-sync:
   The frontend's SSE handler watches for \`tool_display\` events with
@@ -250,9 +254,8 @@ class ContextAddFileTool(BaseMCPTool):
         "current content is also returned inline in this tool's result "
         "for immediate use this turn.  "
         "Use this when you realise mid-conversation that you need a "
-        "file you didn't initially have access to.  Only files you "
-        "added with this tool can later be removed with "
-        "context_remove_file — files the user pinned are protected."
+        "file you didn't initially have access to.  Remove it with "
+        "context_remove_file when it is no longer needed."
     )
     InputSchema = ContextAddFileInput
 
@@ -341,6 +344,9 @@ class ContextAddFileTool(BaseMCPTool):
             owned.append(rel_path)
         chat_data["additionalFiles"] = additional
         chat_data[_OWNERSHIP_FIELD] = owned
+        # Adding a file back ends an earlier context_remove_file of it.
+        from app.utils.chat_context_files import clear_context_exclusion
+        clear_context_exclusion(chat_data, rel_path)
 
         # Bump version so a sibling tab's stale chat copy doesn't
         # clobber this on the next sync.
@@ -428,23 +434,25 @@ class ContextRemoveFileInput(BaseModel):
     """Input schema for context_remove_file."""
     path: str = Field(
         ...,
-        description=("Project-relative path to remove from the current "
-                     "conversation's context.  Only files added by the "
-                     "model itself can be removed; user-pinned files "
-                     "are protected."),
+        description=("Path of a file to remove from the current "
+                     "conversation's context, as context_list_files "
+                     "reports it."),
     )
 
 
 class ContextRemoveFileTool(BaseMCPTool):
-    """Remove a model-added file from the current chat's context."""
+    """Remove a file from the current chat's context."""
 
     name: str = "context_remove_file"
     description: str = (
-        "Remove a file from the CURRENT conversation's persistent "
-        "context.  Only files you previously added via "
-        "context_add_file can be removed — files the user pinned via "
-        "the file tree are protected.  Use this to free up context "
-        "budget when a file is no longer needed."
+        "Remove a file from the CURRENT conversation's context: one you "
+        "added, one added automatically because the conversation wrote "
+        "it, or one the user selected in the file tree.  A file the user "
+        "selected is unchecked in their file tree, where they can select "
+        "it again.  The file's content was already sent this turn; it is "
+        "left out from the next turn on.  Use this to free up context "
+        "budget when a file is no longer needed.  context_add_file "
+        "brings a removed file back."
     )
     InputSchema = ContextRemoveFileInput
 
@@ -457,38 +465,21 @@ class ContextRemoveFileTool(BaseMCPTool):
         if not path_str:
             return {"error": True, "message": "path must not be empty"}
 
-        chat_data = ctx["chat_data"]
-        additional = list(chat_data.get("additionalFiles") or [])
-        owned = list(chat_data.get(_OWNERSHIP_FIELD) or [])
-        # Files auto-added because this conversation wrote them (owner
-        # "auto", app/utils/auto_context.py) are removable as well.
-        auto_owned = list(chat_data.get("_autoAddedFiles") or [])
+        from app.utils.chat_context_files import (
+            removal_candidates, remove_from_context,
+        )
+        from app.utils.chat_spawn import turn_files
 
-        match: Optional[str] = None
-        for candidate in (path_str, path_str.lstrip("./")):
-            if candidate in additional:
-                match = candidate
-                break
-        if match is None:
+        chat_data = ctx["chat_data"]
+        # The record's files and the window's selection for this turn.
+        removed = remove_from_context(
+            chat_data, turn_files(ctx["chat_id"]),
+            removal_candidates(path_str, ctx["project_root"]))
+        if removed is None:
             return {"error": True,
                     "message": (f"File '{path_str}' is not in the "
                                 f"conversation context.")}
-
-        if match not in owned and match not in auto_owned:
-            return {"error": True,
-                    "message": (f"File '{match}' was pinned by the user, "
-                                f"not added by the model — refusing to "
-                                f"remove.  Only model-added files can be "
-                                f"removed via this tool.")}
-
-        additional.remove(match)
-        if match in owned:
-            owned.remove(match)
-        if match in auto_owned:
-            auto_owned.remove(match)
-        chat_data["additionalFiles"] = additional
-        chat_data[_OWNERSHIP_FIELD] = owned
-        chat_data["_autoAddedFiles"] = auto_owned
+        match = removed["path"]
 
         import time as _time
         _now_ms = int(_time.time() * 1000)
@@ -506,7 +497,12 @@ class ContextRemoveFileTool(BaseMCPTool):
             "success": True,
             "path": match,
             "removed_from_context": True,
-            "message": f"Removed '{match}' from conversation context.",
+            "owner": removed["owner"],
+            "message": (
+                f"Removed '{match}' from conversation context. Its content "
+                f"was already sent this turn; it is left out from the next "
+                f"turn on."
+            ),
         }
 
 
@@ -524,10 +520,14 @@ class ContextListFilesTool(BaseMCPTool):
 
     name: str = "context_list_files"
     description: str = (
-        "List all files currently in the CURRENT conversation's "
-        "persistent context, with ownership info (model-added vs "
-        "user-pinned).  Useful for checking what's already in context "
-        "before adding more."
+        "List the files the CURRENT conversation's turns are built from: "
+        "the files the user has selected in the file tree and the files "
+        "kept on the conversation, each with its owner (user / model / "
+        "auto / inherited) and approximate token size.  Also lists selected "
+        "files you removed, and handles: files within reach but not in "
+        "context (set aside to fit the window, or held by the conversation "
+        "that started this one).  Use it to see what is in context before adding "
+        "more, or to choose what to remove with context_remove_file."
     )
     InputSchema = ContextListFilesInput
 
@@ -536,34 +536,30 @@ class ContextListFilesTool(BaseMCPTool):
         if not ctx["ok"]:
             return {"error": True, "message": ctx["error"]}
 
+        import asyncio
+        from app.utils.chat_context_files import describe_context_files
+        from app.utils.chat_spawn import turn_files
+
         chat_data = ctx["chat_data"]
-        additional = list(chat_data.get("additionalFiles") or [])
-        owned_set = set(chat_data.get(_OWNERSHIP_FIELD) or [])
-        auto_set = set(chat_data.get("_autoAddedFiles") or [])
         tracked = chat_data.get("_autoTrackedFiles") or {}
         if not isinstance(tracked, dict):
             tracked = {}
-
-        def _owner(p):
-            if p in owned_set:
-                return "model"
-            if p in auto_set:
-                return "auto"
-            return "user"
-
-        files = [
-            {
-                "path": p,
-                "owner": _owner(p),
-                "removable": p in owned_set or p in auto_set,
-            }
-            for p in additional
-        ]
+        # Off the event loop: sizes every listed file.
+        view = await asyncio.to_thread(
+            describe_context_files, chat_data, turn_files(ctx["chat_id"]),
+            ctx["project_root"])
+        files = view["files"]
 
         return {
             "success": True,
             "count": len(files),
             "files": files,
+            "tokens": view["tokens"],
+            # Selected in the file tree, removed by the model: not sent.
+            "removed": view["removed"],
+            # Within reach, not in context (app/utils/context_budget.py).
+            # file_read reads one; context_add_file puts it back.
+            "handles": view.get("handles", []),
             # Written by this conversation but too large to include; their
             # content is not in context (app/utils/auto_context.py).
             "tracked": [

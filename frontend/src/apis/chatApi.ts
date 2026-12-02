@@ -1334,9 +1334,13 @@ export const sendPayload = async (
                 // show the user's view. Reuse the same syncContextFromBackend
                 // event the diff-validation flow uses so the file tree picks
                 // up the change without waiting for a chat reload.
+                // Only for the conversation on screen, like the syncs above.
+                // A background conversation's removal is kept on its own
+                // record (_modelRemovedFiles) by the server.
                 if (unwrappedData.type === 'tool_display'
                     && (unwrappedData.tool_name === 'context_add_file'
-                        || unwrappedData.tool_name === 'context_remove_file')) {
+                        || unwrappedData.tool_name === 'context_remove_file')
+                    && isStreamingToCurrentConversation) {
                     try {
                         // Tool result may arrive as an object or as a JSON
                         // string depending on which provider stringified it.

@@ -209,3 +209,256 @@ def exceeds_auto_add_limit(abs_path: str, limit: int) -> Tuple[bool, int]:
     if tokens <= 0:
         return False, tokens
     return tokens > limit, tokens
+
+
+# ---------------------------------------------------------------------------
+# Files the model removed from the window's selection
+# ---------------------------------------------------------------------------
+#
+# The file-tree selection belongs to the browser tab and arrives with every
+# turn the tab sends.  ``context_remove_file`` cannot edit it from the server,
+# so a removal of a selected file is recorded on the chat record and the
+# prompt builder leaves that file out of the selection for this conversation.
+#
+# The tab showing the conversation also unchecks the file.  Once a turn
+# arrives without it, the exclusion has been honoured and is forgotten
+# (``reconcile_context_exclusions``), so the user checking the file again
+# brings it back.  A tab that is not showing the conversation, and the CLI,
+# keep sending the file; for them the exclusion stays until the model adds
+# the file back with ``context_add_file``.
+
+EXCLUDED_FIELD = "_modelRemovedFiles"
+
+
+def _open_record(conversation_id: Optional[str], project_root: Optional[str]):
+    """(storage, chat_file, chat_data) for an existing record, else None."""
+    if not conversation_id:
+        return None
+    from app.context import get_project_root_or_none
+    from app.utils.auto_context import _open_chat
+    root = (project_root or get_project_root_or_none()
+            or os.environ.get("ZIYA_USER_CODEBASE_DIR"))
+    if not root:
+        return None
+    return _open_chat(conversation_id, root)
+
+
+def get_context_exclusions(conversation_id: Optional[str],
+                           project_root: Optional[str] = None) -> List[str]:
+    """Selected files the model removed from this conversation.  Never raises."""
+    try:
+        opened = _open_record(conversation_id, project_root)
+        if opened is None:
+            return []
+        excluded = opened[2].get(EXCLUDED_FIELD)
+        if not isinstance(excluded, list):
+            return []
+        return [p for p in excluded if isinstance(p, str) and p]
+    except Exception as e:
+        logger.debug(f"get_context_exclusions({conversation_id}): {e}")
+        return []
+
+
+def apply_context_exclusions(
+    files: Optional[List[str]], excluded: Optional[List[str]],
+) -> Tuple[List[str], List[str]]:
+    """``(kept, dropped)``: the selection without the excluded paths."""
+    out = set(excluded or [])
+    kept: List[str] = []
+    dropped: List[str] = []
+    for path in (files or []):
+        (dropped if path in out else kept).append(path)
+    return kept, dropped
+
+
+def reconcile_context_exclusions(
+    conversation_id: Optional[str], request_files: Optional[List[str]],
+    project_root: Optional[str] = None,
+) -> List[str]:
+    """Forget exclusions for files the window no longer sends.
+
+    Called once per turn a window sends, with that turn's selection.  Returns
+    the paths forgotten.  Not for server-started turns: they carry no
+    selection, so an empty list there says nothing about the window.
+    Never raises.
+    """
+    try:
+        opened = _open_record(conversation_id, project_root)
+        if opened is None:
+            return []
+        storage, chat_file, chat = opened
+        excluded = chat.get(EXCLUDED_FIELD)
+        if not isinstance(excluded, list) or not excluded:
+            return []
+        sent = set(p for p in (request_files or []) if isinstance(p, str))
+        keep = [p for p in excluded if p in sent]
+        cleared = [p for p in excluded if p not in sent]
+        if not cleared:
+            return []
+        chat[EXCLUDED_FIELD] = keep
+        storage._write_json(chat_file, chat)
+        logger.info(f"📎 MODEL_CONTEXT: {len(cleared)} removed file(s) no longer "
+                    f"selected in the window; exclusion forgotten: {cleared}")
+        return cleared
+    except Exception as e:
+        logger.warning(f"reconcile_context_exclusions({conversation_id}): {e}")
+        return []
+
+
+# ---------------------------------------------------------------------------
+# What the context tools show and change
+# ---------------------------------------------------------------------------
+#
+# A turn's files come from two places: the window's selection (sent with the
+# turn; ``chat_spawn.turn_files`` keeps the last one per conversation) and
+# the chat record's ``additionalFiles``.  The helpers below work on a chat
+# record dict and a selection list; the tools in
+# app/mcp/tools/context_management.py load and save the record.
+
+_MODEL_OWNER_FIELD = "_modelAddedFiles"
+_AUTO_OWNER_FIELD = "_autoAddedFiles"
+
+
+def file_owner(chat: Dict[str, Any], path: str) -> str:
+    """'model' (context_add_file), 'auto' (the conversation wrote it),
+    'inherited' (copied from the parent at spawn) or 'user'."""
+    from app.utils.context_budget import system_owner
+    return system_owner(chat, path) or "user"
+
+
+def removal_candidates(path_str: str, project_root: Optional[str]) -> List[str]:
+    """Spellings of ``path_str`` a stored context path may have."""
+    out = [path_str]
+    if path_str.startswith("./"):
+        out.append(path_str[2:])
+    try:
+        if project_root:
+            root = os.path.realpath(project_root)
+            target = os.path.realpath(
+                path_str if os.path.isabs(path_str) else os.path.join(root, path_str))
+            if target.startswith(root + os.sep):
+                out.append(os.path.relpath(target, root).replace(os.sep, "/"))
+    except (OSError, TypeError, ValueError):
+        pass
+    seen: List[str] = []
+    for p in out:
+        if p and p not in seen:
+            seen.append(p)
+    return seen
+
+
+def _exclusions(chat: Dict[str, Any]) -> List[str]:
+    excluded = chat.get(EXCLUDED_FIELD)
+    return [p for p in excluded if isinstance(p, str) and p] if isinstance(excluded, list) else []
+
+
+def remove_from_context(chat: Dict[str, Any], selection: Optional[List[str]],
+                        candidates: List[str]) -> Optional[Dict[str, Any]]:
+    """Take one file out of the conversation's context, whoever put it there.
+
+    Updates ``chat`` in place: the path leaves ``additionalFiles`` and its
+    owner list, and, when the window's selection holds it, joins the
+    exclusion list.  Returns ``{"path", "owner", "on_record",
+    "in_selection"}``, or None when no candidate is in context.
+    """
+    additional = [p for p in (chat.get("additionalFiles") or []) if isinstance(p, str)]
+    excluded = _exclusions(chat)
+    selected = [p for p in (selection or []) if isinstance(p, str) and p not in excluded]
+    match = (next((c for c in candidates if c in additional), None)
+             or next((c for c in candidates if c in selected), None))
+    if match is None:
+        # A file held as a handle (app/utils/context_budget.py): not in
+        # context, but listed to the model every turn until removed.
+        from app.utils.context_budget import HANDLES_FIELD, forget
+        handles = chat.get(HANDLES_FIELD) if isinstance(chat.get(HANDLES_FIELD), dict) else {}
+        held = next((c for c in candidates if c in handles), None)
+        if held is None:
+            return None
+        owner = (handles[held] or {}).get("owner") or "inherited"
+        forget(chat, held)
+        return {"path": held, "owner": owner, "on_record": False,
+                "in_selection": False, "handle": True}
+    owner = file_owner(chat, match)
+    on_record = match in additional
+    in_selection = match in selected
+    if on_record:
+        chat["additionalFiles"] = [p for p in additional if p != match]
+    for field in (_MODEL_OWNER_FIELD, _AUTO_OWNER_FIELD):
+        chat[field] = [p for p in (chat.get(field) or []) if p != match]
+    if in_selection:
+        chat[EXCLUDED_FIELD] = excluded + [match]
+    from app.utils.context_budget import forget
+    forget(chat, match)
+    # Also off the conversation's stored selection, so a turn no window
+    # sends leaves it out too (app/utils/conversation_selection.py).
+    if isinstance(chat.get("_selectedFiles"), list):
+        chat["_selectedFiles"] = [p for p in chat["_selectedFiles"] if p != match]
+    return {"path": match, "owner": owner, "on_record": on_record,
+            "in_selection": in_selection}
+
+
+def clear_context_exclusion(chat: Dict[str, Any], path: str) -> bool:
+    """Drop ``path`` from the exclusion list (the model added it back)."""
+    excluded = _exclusions(chat)
+    if path not in excluded:
+        return False
+    chat[EXCLUDED_FIELD] = [p for p in excluded if p != path]
+    return True
+
+
+def _context_file_tokens(path: str, project_root: Optional[str]) -> int:
+    try:
+        from app.utils.file_utils import resolve_external_path
+        return max(0, estimate_file_tokens(resolve_external_path(path, project_root or "")))
+    except Exception:
+        return 0
+
+
+def _is_directory(path: str, project_root: Optional[str]) -> bool:
+    try:
+        from app.utils.file_utils import resolve_external_path
+        return os.path.isdir(resolve_external_path(path, project_root or ""))
+    except Exception:
+        return False
+
+
+def describe_context_files(chat: Dict[str, Any], selection: Optional[List[str]],
+                           project_root: Optional[str]) -> Dict[str, Any]:
+    """The files a turn of this conversation is built from.
+
+    ``files``: record files first (``source: "conversation"``), then the
+    window's selection (``source: "selection"``, owner ``user``), each once,
+    with an approximate token size (0 = unknown).  Folders in the selection
+    are left out: only files are sent.  ``removed``: selected files the
+    model removed, which are not sent.
+    """
+    additional = [p for p in (chat.get("additionalFiles") or []) if isinstance(p, str) and p]
+    excluded = _exclusions(chat)
+    files: List[Dict[str, Any]] = []
+    seen = set()
+    for p in additional:
+        if p in seen:
+            continue
+        seen.add(p)
+        files.append({"path": p, "owner": file_owner(chat, p), "source": "conversation",
+                      "removable": True, "tokens": _context_file_tokens(p, project_root)})
+    for p in (selection or []):
+        if not isinstance(p, str) or not p or p in seen or p in excluded:
+            continue
+        seen.add(p)
+        if _is_directory(p, project_root):
+            continue
+        files.append({"path": p, "owner": "user", "source": "selection",
+                      "removable": True, "tokens": _context_file_tokens(p, project_root)})
+    from app.utils.context_budget import describe_handles
+    from app.utils import peer_files
+    handles = describe_handles(chat)
+    # Files other conversations in this one's tree wrote (peer files).
+    held = seen | {h["path"] for h in handles}
+    handles += [{"path": e["path"], "tokens": e.get("tokens"), "reason": "peer",
+                 "written_by": e.get("title") or e.get("writer")}
+                for e in peer_files.peers_for_conversation(chat, project_root, held)]
+    return {"files": files, "removed": excluded,
+            # Within reach, not in context: one line each in the prompt.
+            "handles": handles,
+            "tokens": sum(f["tokens"] for f in files)}

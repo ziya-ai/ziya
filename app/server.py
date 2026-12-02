@@ -388,7 +388,26 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
     # so anything already stored was deliberate.  Filtering here would
     # silently drop a file the model explicitly asked for.
     try:
-        from app.utils.chat_context_files import get_model_pinned_files, merge_context_files
+        from app.utils.chat_context_files import (
+            apply_context_exclusions, get_context_exclusions,
+            get_model_pinned_files, merge_context_files,
+        )
+        # What the window (or the CLI) selected for this turn, as
+        # context_list_files reports it.
+        from app.utils.chat_spawn import note_turn_files
+        # Not for a background turn (app/utils/background_turn.py): it runs
+        # beside the conversation's own turn and keeps none of its records.
+        if not background:
+            note_turn_files(conversation_id, files)
+        # Selected files the model removed with context_remove_file stay
+        # out of this conversation.  Applied before the merge below: a
+        # file on the record is never dropped.
+        _excluded = get_context_exclusions(conversation_id)
+        if _excluded:
+            files, _dropped = apply_context_exclusions(files, _excluded)
+            if _dropped:
+                logger.info(f"📎 MODEL_CONTEXT: left out {len(_dropped)} selected "
+                            f"file(s) the model removed: {_dropped}")
         _model_files = get_model_pinned_files(conversation_id)
         if _model_files:
             files, _added = merge_context_files(files, _model_files)
@@ -2153,6 +2172,14 @@ async def stream_chunks(body):
         if _stale_fb:
             logger.info(f"🔄 FEEDBACK: discarded {_stale_fb} stale item(s) from a previous turn of {conversation_id}")
     project_root = body.get("config", {}).get("project_root") or body.get("project_root")
+    # A selected file the model removed stays out until the window stops
+    # sending it; after that, checking it again brings it back.  Not for a
+    # server-started turn, which carries no selection.
+    if (conversation_id and not _background
+            and not body.get("config", {}).get("server_started")):
+        from app.utils.chat_context_files import reconcile_context_exclusions
+        await asyncio.to_thread(
+            reconcile_context_exclusions, conversation_id, files, project_root)
     system_prompt_addition = body.get("config", {}).get("systemPromptAddition", "")
     model_overrides = body.get("config", {}).get("modelOverrides", {})
     preferred_tool_ids = body.get("config", {}).get("preferredToolIds", [])
