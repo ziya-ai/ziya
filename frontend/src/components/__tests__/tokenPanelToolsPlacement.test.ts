@@ -39,7 +39,13 @@ describe('the estimate runs with no files selected', () => {
 
 describe('placement and server changes refresh the figure', () => {
   it('the estimate effect depends on a revision counter', () => {
-    expect(estimateEffect()).toMatch(/\[checkedKeys, folders, activeModelPin\?\.model, currentConversationId, toolsRevision\]$/);
+    const deps = /\[([^\]]*)\]$/.exec(estimateEffect())?.[1].split(',').map(s => s.trim()) ?? [];
+    for (const dep of ['checkedKeys', 'folders', 'activeModelPin?.model', 'currentConversationId', 'toolsRevision']) {
+      expect(deps).toContain(dep);
+    }
+    // A turn can add files to the conversation record without changing the
+    // selection; the estimate is refetched when the turn ends.
+    expect(deps).toContain('isStreaming');
     expect(src).toContain('const [toolsRevision, setToolsRevision] = useState(0);');
   });
 
