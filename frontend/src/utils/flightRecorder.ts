@@ -23,6 +23,8 @@
  * scanned or reported.
  */
 
+import { startFreezeWatch } from './freezeWatch';
+
 export interface FineSample { t: number; h: number; l: number; n: number; v: 0 | 1 }
 export type GaugeValues = Record<string, number | string>;
 export interface SlowSample { t: number; h: number; dom: number; g: Record<string, GaugeValues> }
@@ -329,4 +331,17 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
         if (e.persisted) { rec.ended = false; put(REC_PREFIX + tabId, rec); }
     });
     (window as any).flightStatus = () => ({ tabId, persistOk, record: rec, slow, gauges: readFlightGauges() });
+    // Freezes the page recovers from leave no death to report; see freezeWatch.ts.
+    startFreezeWatch({
+        tabId, path: rec.path,
+        report: body => {
+            try {
+                void fetch('/api/debug/client-death', {
+                    method: 'POST', keepalive: true,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                }).catch(() => { /* server down: the local copy stands */ });
+            } catch { /* non-fatal */ }
+        },
+    });
 }
