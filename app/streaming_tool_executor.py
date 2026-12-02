@@ -4236,6 +4236,10 @@ class StreamingToolExecutor:
                                         yield _ov_chunk or build_provider_error_chunk(stream_event.message)
                             break
                     elif isinstance(stream_event, StreamEnd):
+                        # A completed call ends this fault episode. Unrelated
+                        # failures later in the turn get a fresh retry budget;
+                        # consecutive failures still exhaust the same limit.
+                        throttle_state['retry_count'] = 0
                         chunk = {'type': 'message_stop',
                                  'stop_reason': stream_event.stop_reason,
                                  'stop_category': stream_event.stop_category,
