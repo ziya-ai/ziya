@@ -300,7 +300,15 @@ The median affected host loses {{claim:s1.per_unit.distribution.median|fmt=,.0f|
   number. Inside an inline code span the bare value is substituted. Each substituted claim is recorded in
   `.ziya/ledger/citations.jsonl`.
 - Policy: under `warn`, an unknown id renders as `⟦missing: id⟧` and a
-  drifted or refuted claim renders with a ⚠ and is listed in the appendix.
+  drifted, refuted or missing-evidence claim renders with a ⚠ and is listed in the appendix.
+  `ledger_verify` records `missing` when a recorded source is gone.
+  An inconclusive (`not_testable`) check preserves the last substantive
+  status; it does not erase an earlier warning. A successful subsequent
+  verification can clear `missing` after evidence is restored.
+  Verification is explicit; rendering does not automatically recheck sources.
+  Dataset `rehash` reads the retained data file and compares its bytes with
+  the observation's checksum, rather than trusting the dataset metadata.
+  It does not rerun the source query or establish semantic correctness.
   Under `strict`, either case fails the export with HTTP 400 whose body
   lists every offending id (`evidence_problems`). A claim never re-checked
   exports under both policies, marked "unverified". `off` substitutes

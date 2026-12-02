@@ -4951,7 +4951,7 @@ def cmd_ledger(args):
                 _fail("ziya ledger verify needs claim ids or --prefix")
             out = lc.verify(args.refs or None, prefix=args.prefix, method=args.method)
             print(json.dumps(out, indent=1))
-            if out.get('counts', {}).get('drifted') or out.get('counts', {}).get('refuted'):
+            if any(out.get('counts', {}).get(k) for k in ('drifted', 'refuted', 'missing')):
                 sys.exit(1)
         else:
             _fail("ziya ledger: one of observe, claim, query, verify")

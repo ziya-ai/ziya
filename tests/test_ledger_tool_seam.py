@@ -79,6 +79,13 @@ async def test_record_query_verify_through_the_tools(proj):
     text = await _model_text(proj, LedgerQueryTool, {"ref": "audit.s1.errors"})
     assert "verified" in text
 
+    (proj / "evidence" / "s1.csv").unlink()
+    text = await _model_text(proj, LedgerVerifyTool, {"prefix": "audit", "method": "rehash"})
+    assert "missing" in text and "no longer exists" in text
+    text = await _model_text(proj, LedgerQueryTool, {"ref": "audit.s1.errors"})
+    assert "missing" in text
+    assert led.view(led.claim("audit.s1.errors"))["status"] == "missing"
+
 
 @pytest.mark.asyncio
 async def test_path_outside_project_is_refused_through_the_tool(proj):

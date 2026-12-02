@@ -61,7 +61,7 @@ _FENCE_RE = re.compile(r"^(`{3,}|~{3,})", re.MULTILINE)
 _NUMBER_RE = re.compile(r"(?<![\w.\-/#@])-?\d[\d,]*(?:\.\d+)?%?(?![\w\-/@])")
 # List markers and (numbered) headings: "1. ", "## 2. Results", "### 3.1 ".
 _LIST_MARKER_RE = re.compile(r"^\s*(?:#+\s+)?(?:\d+(?:\.\d+)*[.)]?\s)?")
-_FLAGGED = ("drifted", "refuted")
+_FLAGGED = ("drifted", "refuted", "missing")
 MARKUPS = ("markdown", "html")
 # Inline code spans (markdown) and the parts of an HTML body where a marker
 # cannot go: tags (attribute values), and the content of code-like elements.
@@ -359,9 +359,12 @@ def resolve_claim_citations(
         status = claim["status"]
         if status == "superseded":
             # Only a pinned ref can resolve to a superseded version.  Its own
-            # latest verdict still counts: a refuted v1 is refuted when pinned.
+            # latest substantive verdict still counts, even if a subsequent
+            # attempt could not judge it.
             latest = led.claim(claim["id"])
-            own = (claim.get("latest_verdict") or {}).get("outcome")
+            own = next((v["outcome"] for v in reversed(
+                led.verdicts(f"{claim['id']}@v{claim['version']}"))
+                if v["outcome"] != "not_testable"), None)
             if policy == "strict":
                 note = f"pinned v{claim['version']}, latest v{latest['version']}"
                 if own in _FLAGGED:

@@ -167,7 +167,8 @@ def test_rehash_agrees_then_drifts_when_the_file_changes(led, proj):
     assert v["outcome"] == "drifted" and "changed" in v["detail"]
     assert led.view(led.claim("ns.a"))["status"] == "drifted"
     f.unlink()
-    assert verify_claim(led, "ns.a", "rehash")["outcome"] == "not_testable"
+    assert verify_claim(led, "ns.a", "rehash")["outcome"] == "missing"
+    assert led.view(led.claim("ns.a"))["status"] == "missing"
 
 
 def test_rehash_of_volatile_source_is_not_testable(led, proj):

@@ -40,8 +40,9 @@ from app.utils.file_locking import lock_exclusive, unlock
 
 MAX_INLINE_BYTES = 64 * 1024
 SOURCES = ("sql", "file", "command", "tool", "computed")
-OUTCOMES = ("agrees", "drifted", "refuted", "not_testable")
-_STATUS_FOR_OUTCOME = {"agrees": "verified", "drifted": "drifted", "refuted": "refuted"}
+OUTCOMES = ("agrees", "drifted", "refuted", "not_testable", "missing")
+_STATUS_FOR_OUTCOME = {"agrees": "verified", "drifted": "drifted",
+                       "refuted": "refuted", "missing": "missing"}
 
 # namespace.key, at least two dot-separated segments.
 CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][\w-]*(\.[\w-]+)+$")
@@ -479,8 +480,12 @@ class Ledger:
         last = verdicts[-1] if verdicts else None
         if latest and latest[-1]["version"] != claim["version"]:
             return "superseded", last
-        if last is not None and last["outcome"] in _STATUS_FOR_OUTCOME:
-            return _STATUS_FOR_OUTCOME[last["outcome"]], last
+        # An inconclusive check is not a new judgement. Keep the prior
+        # status, but still expose the latest attempt as latest_verdict.
+        judged = next((v for v in reversed(verdicts)
+                       if v["outcome"] in _STATUS_FOR_OUTCOME), None)
+        if judged is not None:
+            return _STATUS_FOR_OUTCOME[judged["outcome"]], last
         return "recorded", last
 
     def view(self, claim: Mapping[str, Any]) -> dict:

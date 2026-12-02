@@ -124,8 +124,9 @@ class LedgerVerifyInput(BaseModel):
 class LedgerVerifyTool(BaseMCPTool):
     name: str = "ledger_verify"
     description: str = (
-        "Re-check claims and record a verdict for each: agrees, drifted, refuted or "
-        "not_testable. A claim's status follows its latest verdict."
+        "Re-check claims and record a verdict for each: agrees, drifted, refuted, "
+        "missing (recorded evidence is gone), or not_testable. Inconclusive "
+        "checks preserve the last substantive status."
     )
     InputSchema = LedgerVerifyInput
 

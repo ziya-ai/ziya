@@ -92,21 +92,23 @@ def _rehash_observation(led: Ledger, obs_id: str) -> tuple:
     """(outcome, detail) for one observation."""
     obs = led.observation(obs_id)
     if obs is None:
-        return "not_testable", f"{obs_id}: observation missing"
+        return "missing", f"{obs_id}: observation missing"
     res = obs["result"]
     ref = res.get("ref", {})
     kind = ref.get("kind")
     if kind == "file":
         p = Path(ref["path"])
         if not p.is_file():
-            return "not_testable", f"{obs_id}: {p} no longer exists"
+            return "missing", f"{obs_id}: {p} no longer exists"
         now = sha256_file(p)
     elif kind == "dataset":
         from app.utils import dataset_store as ds
         try:
-            now = ds.load_meta(ref["id"]).get("sha256")
+            ds.load_meta(ref["id"])  # A dataset needs both metadata and data.
+            path = ds.data_file(ref["id"])
+            now = sha256_file(path)
         except ds.DatasetError:
-            return "not_testable", f"{obs_id}: dataset {ref['id']} no longer exists"
+            return "missing", f"{obs_id}: dataset {ref['id']} no longer exists"
     elif kind == "inline":
         now = sha256_bytes(canonical_json(res.get("inline")))
     else:
@@ -118,7 +120,7 @@ def _rehash_observation(led: Ledger, obs_id: str) -> tuple:
     return "drifted", f"{obs_id}: content changed since it was recorded"
 
 
-_RANK = {"agrees": 0, "not_testable": 1, "drifted": 2, "refuted": 3}
+_RANK = {"agrees": 0, "not_testable": 1, "missing": 2, "drifted": 3, "refuted": 4}
 
 
 def verify_claim(led: Ledger, ref: str, method: str,
@@ -141,8 +143,13 @@ def verify_claim(led: Ledger, ref: str, method: str,
         for pin in der.get("inputs", []):
             cid, _ = parse_pin(pin)
             latest = led.claim(cid)
+            if latest is None:
+                results.append(("missing", f"input {cid} is missing"))
+                continue
             status, _ = led.status(latest)
-            if status in ("drifted", "refuted"):
+            if status == "missing":
+                results.append(("missing", f"input {cid} has missing evidence"))
+            elif status in ("drifted", "refuted"):
                 results.append(("drifted", f"input {cid} is {status}"))
             elif latest["version"] != parse_pin(pin)[1]:
                 results.append(("drifted", f"input {cid} has a newer version (v{latest['version']})"))
