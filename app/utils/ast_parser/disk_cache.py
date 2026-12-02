@@ -54,24 +54,117 @@ def _cache_path(project_root: str) -> Path:
     return _cache_dir() / f"{h}.json.gz"
 
 
+_WS = " \t\n\r"
+_raw_decode = json.JSONDecoder().raw_decode
+
+
+def _skip_ws(s: str, i: int) -> int:
+    while s[i] in _WS:
+        i += 1
+    return i
+
+
+def _iter_entries(s: str):
+    """Yield ``(path, entry)`` from the cache document, one entry at a time.
+
+    ``json.load`` on the whole document is a single C call that holds the
+    GIL until it returns (2.5 s for a 343 MB cache), during which the event
+    loop cannot run even though this is a background thread.  Decoding each
+    entry with its own call lets other threads take the GIL between
+    entries, and a consumer that drops each entry after use never holds
+    the whole parsed cache.  Yields nothing for another cache version;
+    raises on malformed or truncated input.
+    """
+    i = _skip_ws(s, 0)
+    if s[i] != "{":
+        raise ValueError("AST cache is not a JSON object")
+    i = _skip_ws(s, i + 1)
+    version = None
+    held = None  # entries read before the version was known
+    while s[i] != "}":
+        key, i = _raw_decode(s, i)
+        i = _skip_ws(s, i)
+        if s[i] != ":":
+            raise ValueError("AST cache: expected ':'")
+        i = _skip_ws(s, i + 1)
+        if key == "files" and s[i] == "{":
+            if version is None:
+                held = []
+            elif version != CACHE_VERSION:
+                logger.debug("AST cache version mismatch, discarding")
+                return
+            i = _skip_ws(s, i + 1)
+            while s[i] != "}":
+                fpath, i = _raw_decode(s, i)
+                i = _skip_ws(s, i)
+                if s[i] != ":":
+                    raise ValueError("AST cache: expected ':'")
+                entry, i = _raw_decode(s, _skip_ws(s, i + 1))
+                if held is None:
+                    yield fpath, entry
+                else:
+                    held.append((fpath, entry))
+                i = _skip_ws(s, i)
+                if s[i] == ",":
+                    i = _skip_ws(s, i + 1)
+            i += 1
+        else:
+            value, i = _raw_decode(s, i)
+            if key == "version":
+                version = value
+        i = _skip_ws(s, i)
+        if s[i] == ",":
+            i = _skip_ws(s, i + 1)
+    if held is not None:
+        if version != CACHE_VERSION:
+            logger.debug("AST cache version mismatch, discarding")
+            return
+        yield from held
+
+
+def _read_text(project_root: str) -> Optional[str]:
+    path = _cache_path(project_root)
+    if not path.exists():
+        return None
+    with gzip.open(path, "rb") as f:
+        return f.read().decode("utf-8")
+
+
+def iter_cache(project_root: str):
+    """Yield ``(abs_path, entry)`` for each file in the cache of
+    *project_root*, decoding one entry at a time.
+
+    Use this to build an index: the parsed form of a large cache is
+    several times the size of the index built from it, and a caller that
+    keeps only what it builds from each entry never holds more than one.
+    A missing cache or one of another version yields nothing.  A cache
+    damaged part-way yields the entries before the damage and stops.
+    """
+    try:
+        text = _read_text(project_root)
+    except Exception as e:
+        logger.debug(f"AST cache load failed ({e}), will re-index")
+        return
+    if text is None:
+        return
+    try:
+        yield from _iter_entries(text)
+    except Exception as e:
+        logger.debug(f"AST cache unreadable past this point ({e}); the rest will be re-indexed")
+
+
 def load_cache(project_root: str) -> Dict[str, Any]:
     """
-    Load the AST cache for *project_root*.
+    Load the whole AST cache for *project_root* into one dict.
 
     Returns a dict mapping absolute file paths to
     ``{"mtime": float, "size": int, "ast": dict}``.
     Returns an empty dict on miss, corruption, or version mismatch.
+    Indexing uses ``iter_cache`` instead, which does not hold every entry.
     """
-    path = _cache_path(project_root)
-    if not path.exists():
-        return {}
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as f:
-            data = json.load(f)
-        if data.get("version") != CACHE_VERSION:
-            logger.debug("AST cache version mismatch, discarding")
-            return {}
-        return data.get("files", {})
+        text = _read_text(project_root)
+        return dict(_iter_entries(text)) if text is not None else {}
     except Exception as e:
         logger.debug(f"AST cache load failed ({e}), will re-index")
         return {}
@@ -82,14 +175,25 @@ def save_cache(project_root: str, file_entries: Dict[str, Any]) -> None:
     Persist the AST cache for *project_root*.
 
     *file_entries* maps absolute paths to
-    ``{"mtime": float, "size": int, "ast": dict}``.
+    ``{"mtime": float, "size": int, "ast": dict}``.  Only ``items()`` and
+    ``len()`` are used, and each entry is written before the next is asked
+    for, so a caller can build entries on demand.
     """
     path = _cache_path(project_root)
-    payload = {"version": CACHE_VERSION, "files": file_entries}
     try:
         start = time.monotonic()
+        # One json.dumps per entry: the C encoder (json.dump to a file uses
+        # the much slower pure-Python one), without holding the GIL for the
+        # whole document.
+        dumps = json.dumps
         with gzip.open(path, "wt", encoding="utf-8", compresslevel=3) as f:
-            json.dump(payload, f, separators=(",", ":"))
+            f.write('{"version":%d,"files":{' % CACHE_VERSION)
+            first = True
+            for file_path, entry in file_entries.items():
+                f.write(("" if first else ",") + dumps(file_path) + ":"
+                        + dumps(entry, separators=(",", ":")))
+                first = False
+            f.write("}}")
         try:
             os.chmod(path, 0o600)
         except OSError:
