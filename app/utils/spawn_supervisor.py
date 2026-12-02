@@ -22,6 +22,10 @@ acts on what it finds:
   service was unreachable (an expired          doubling to INFRA_PROBE_MAX_S,
   credential, a dropped network, throttling)   with no attempt counted, for
                                                as long as the outage lasts
+  nodes waiting out an expired credential      all restarted in the pass that
+  once the credential is valid again           finds it valid (checked every
+                                               AUTH_CHECK_S), or when asked
+                                               (``resume_outage``)
   a child created over the running cap         left queued; started when a
   (chat_spawn: "queued")                       running turn ends
   a parent whose children are all settled      resumed (the join's wake); a
@@ -85,6 +89,18 @@ INFRA_PROBE_MAX_S = 3600.0
 # an unattended tree twenty children, each given up after three restarts
 # made within the fault, in batches issued within one second.
 OUTAGE_WINDOW_S = 1800.0
+# A tree with nodes waiting out an expired credential has the credential
+# checked (one STS call) at most this often by the passes the server runs.
+# When it is valid, every waiting node is restarted in that pass rather than
+# each at its own probe time, and for RELEASE_S after that a node of the tree
+# seen dead of the same lapse is restarted at once.  Reported 2026-12-01: the
+# credential was renewed at 22:57:11; one node happened to be due 36 s later,
+# the other waited out the rest of a ten-minute probe delay although the
+# first probe had already shown the service was back.  After a long lapse
+# that delay is an hour per node.
+AUTH_CHECK_S = 60.0
+AUTH_CHECK_TIMEOUT_S = 30.0
+RELEASE_S = 600.0
 # Cancel reason for a child a person retires through chat_supervise; the
 # turn writer records it as "stopped", which is terminal, and the node is
 # failed here before that, so it is never restarted.
@@ -118,6 +134,9 @@ class _Root:
     outage_at: Optional[float] = None
     outage_kind: str = ""
     outage_told: bool = False
+    # A node of the tree died of an expired credential and none has been
+    # released since: the passes check the credential (AUTH_CHECK_S).
+    auth_wait: bool = False
 
 
 _roots: Dict[str, _Root] = {}
@@ -133,13 +152,22 @@ _loop: Optional[asyncio.AbstractEventLoop] = None
 _pass_task: Optional["asyncio.Task[None]"] = None
 _pass_again = False
 _pass_lock: Optional[asyncio.Lock] = None
+# root id -> the time until which its outage waits are lifted (RELEASE_S).
+_released: Dict[str, float] = {}
+# root id -> when its credential was last checked by a pass.
+_auth_checked: Dict[str, float] = {}
+# The credential check in flight, if any (``_default_verify``).
+_verify_fut: Optional["asyncio.Future[Tuple[bool, str]]"] = None
 
 
 def _reset_for_tests() -> None:
-    global _auto, _loop_task, _loop, _pass_task, _pass_again, _pass_lock
+    global _auto, _loop_task, _loop, _pass_task, _pass_again, _pass_lock, _verify_fut
+    _verify_fut = None
     _roots.clear()
     _not_followed.clear()
     _reports_checked.clear()
+    _released.clear()
+    _auth_checked.clear()
     _auto = False
     for task in (_loop_task, _pass_task):
         if task is not None and not task.done():
@@ -208,7 +236,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
             "busy": list(root.busy), "resumes": root.resumes,
             "checked": root.checked, "retried": root.retried, "failed": root.failed,
             "outageAt": root.outage_at, "outageKind": root.outage_kind,
-            "outageTold": root.outage_told,
+            "outageTold": root.outage_told, "authWait": root.auth_wait,
         },
         "joins": joins,
         # Who took over whose place (replace, automatic handoff), so a
@@ -257,7 +285,7 @@ def _restore(state: Dict[str, Any]) -> None:
         checked=bool(rs.get("checked")), retried=int(rs.get("retried") or 0),
         failed=[f for f in (rs.get("failed") or []) if isinstance(f, dict)],
         outage_at=rs.get("outageAt"), outage_kind=str(rs.get("outageKind") or ""),
-        outage_told=bool(rs.get("outageTold")))
+        outage_told=bool(rs.get("outageTold")), auth_wait=bool(rs.get("authWait")))
     for old, new in (state.get("aliases") or {}).items():
         sj._aliases.setdefault(str(old), str(new))
     for j in state.get("joins") or []:
@@ -446,6 +474,8 @@ def read_in_outage(root: Optional[_Root], now: float, cause: str, reason: str,
         return cause, reason
     if cause == "infra":
         root.outage_at, root.outage_kind = now, reason
+        if "authentication" in reason:
+            root.auth_wait = True
         return cause, reason
     # Only a turn that ran and was cut off.  One that never started
     # (``unanswered``: a continuation nobody typed into) is not a death of
@@ -468,8 +498,73 @@ def outage_text(kind: str) -> str:
              "is back."]
     if cred:
         lines.append("The credentials have expired. No probe can succeed until they are "
-                     "renewed (run mwinit); the run waits until then.")
+                     "renewed (run mwinit); the run waits until then. They are checked "
+                     "every minute, and once they are valid every waiting conversation is "
+                     "restarted at once.")
+    lines.append("To check now and restart the waiting conversations without waiting for "
+                 "the next probe: the button on this notice, or "
+                 'chat_supervise(action="resume").')
     return "\n".join(lines)
+
+
+def _infra_waiting(root_id: str) -> List[Tuple[str, Any]]:
+    """The nodes of a tree waiting for their next outage probe."""
+    from app.utils import spawn_join as sj
+    out = [(cid, c) for j in sj._joins.values() if j.root_id == root_id
+           for cid, c in j.children.items()
+           if c.last_cause == "infra" and c.since is not None
+           and not c.failed and not c.reported]
+    root = _roots.get(root_id)
+    if root is not None and root.last_cause == "infra" and root.since is not None:
+        out.append((root_id, root))
+    return out
+
+
+def _verify_sync() -> Tuple[bool, str]:
+    from app.plugins import get_active_auth_provider
+    provider = get_active_auth_provider()
+    if provider is None:
+        return True, "no authentication provider"
+    ok, message = provider.check_credentials(
+        os.environ.get("ZIYA_AWS_PROFILE") or os.environ.get("AWS_PROFILE"),
+        os.environ.get("AWS_REGION"))
+    return bool(ok), str(message)
+
+
+async def _default_verify() -> Tuple[bool, str]:
+    """``(valid, message)`` from the active auth provider.  Never raises.
+    One check at a time: a check that has not answered (a credential process
+    hanging on a dead network) is not joined by another every minute, which
+    would fill the thread pool every other caller shares."""
+    global _verify_fut
+    if _verify_fut is not None and not _verify_fut.done():
+        return False, "the previous credential check has not answered yet"
+    _verify_fut = fut = asyncio.ensure_future(asyncio.to_thread(_verify_sync))
+    fut.add_done_callback(lambda f: f.cancelled() or f.exception())
+    try:
+        return await asyncio.wait_for(asyncio.shield(fut), AUTH_CHECK_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return False, f"the credential check did not answer in {int(AUTH_CHECK_TIMEOUT_S)} s"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"the credential check failed: {exc}"[:300]
+
+
+def _release(root_id: str, now: float, how: str, caller: str = "") -> List[str]:
+    """Lift a tree's outage waits: its waiting nodes are due in the next
+    pass, all of them (the running cap still applies), and a deferred wake
+    is due too.  Returns the nodes that were waiting."""
+    from app.utils import spawn_join as sj
+    nodes = [cid for cid, _n in _infra_waiting(root_id)]
+    _released[root_id] = now + RELEASE_S
+    root = _roots.get(root_id)
+    if root is not None:
+        root.auth_wait = False
+    for join in sj._joins.values():
+        if join.root_id == root_id and join.next_wake_at > now:
+            join.next_wake_at = now
+    _log(root_id, "outage_resumed", how=how, nodes=nodes, caller=caller)
+    save(root_id)
+    return nodes
 
 
 _HOW = {
@@ -714,12 +809,14 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
                      work: Callable[[str], Awaitable[List[Dict[str, Any]]]],
                      slot: Callable[[str], bool] = lambda _cid: True,
                      root: Optional[_Root] = None,
-                     probe_gate: Callable[[], bool] = lambda: True) -> Tuple[str, str]:
+                     probe_gate: Callable[[], bool] = lambda: True,
+                     released: bool = False) -> Tuple[str, str]:
     """Act on a node whose turn has ended and that is not settled.
 
     ``root`` is the tree, for the outage reading (``read_in_outage``);
     ``probe_gate`` says whether a probe may go out now (one per tree per
-    pass while the tree is in outage).
+    pass while the tree is in outage).  ``released``: the tree's outage
+    waits are lifted (``_release``), so a probe is due at once.
 
     Returns ``(action, detail)``: "" (nothing to do), "wait" (not due yet),
     "poked" (a turn was started; detail is the cause), "poke_failed"
@@ -794,7 +891,7 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
             return verdict, detail
         node.since, node.last_cause = now, detail
     if node.last_cause == "infra":
-        delay = probe_wait_s(node.probes)
+        delay = 0.0 if released else probe_wait_s(node.probes)
     else:
         delays = NUDGE_DELAYS if node.last_cause == "unreported" else DIED_DELAYS
         delay = delays[min(node.pokes, len(delays) - 1)]
@@ -853,7 +950,8 @@ async def _tell_outage(root: _Root, now: float) -> bool:
     _log(root.root_id, "outage", kind=root.outage_kind)
     try:
         await asyncio.to_thread(sj._write_notice, root.root_id, outage_text(root.outage_kind),
-                                title=NOTICE_TITLE, flag=NOTICE_FLAG)
+                                title=NOTICE_TITLE, flag=NOTICE_FLAG,
+                                action={"kind": "resume_outage", "rootId": root.root_id})
     except Exception as exc:  # noqa: BLE001 -- the probing goes on regardless
         logger.debug(f"🧭 SUPERVISOR: could not note the outage on {root.root_id[:8]}: {exc!r}")
     return True
@@ -905,10 +1003,13 @@ async def run_pass(
     idle: Optional[Callable[[str], Optional[Tuple[float, bool]]]] = None,
     outcome: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
     work: Optional[Callable[[str], Awaitable[List[Dict[str, Any]]]]] = None,
+    verify: Optional[Callable[[], Awaitable[Tuple[bool, str]]]] = None,
 ) -> Dict[str, List[str]]:
     """One pass over every supervised tree.  Returns what was done:
     ``woken``, ``poked``, ``resumed``, ``failed``, ``cancelled`` and
-    ``closed`` ids."""
+    ``closed`` ids.  ``verify`` is the credential check for trees waiting
+    out an expired credential; without one the pass makes no check (the
+    passes the server runs give ``_default_verify``)."""
     global _pass_lock
     if _pass_lock is None:
         _pass_lock = asyncio.Lock()
@@ -919,12 +1020,12 @@ async def run_pass(
             active_ids or sj._default_active, wake or sj._default_wake,
             poke or _default_poke, judge or _default_judge,
             cancel or _default_cancel, idle or _default_idle,
-            outcome or _default_outcome, work or _default_work)
+            outcome or _default_outcome, work or _default_work, verify)
 
 
 async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 judge: Any, cancel: Any, idle: Any, outcome: Any,
-                work: Any) -> Dict[str, List[str]]:
+                work: Any, verify: Any = None) -> Dict[str, List[str]]:
     from app.utils import spawn_join as sj
     out: Dict[str, List[str]] = {k: [] for k in
                                  ("woken", "poked", "resumed", "failed", "cancelled",
@@ -943,8 +1044,13 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
     # not all within the same second.
     probed: Set[str] = set()
 
+    def lifted(root_id: str) -> bool:
+        return _released.get(root_id, 0.0) > now
+
     def probe_gate(root_id: str, node: Any) -> Callable[[], bool]:
         def ok() -> bool:
+            if lifted(root_id):
+                return True                # the service was checked: all go
             if root_id in probed:
                 return False
             # The node that has been probed least goes first, so the probes
@@ -972,6 +1078,23 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                     out["cancelled"].append(cid)
                     _log(sj.root_of(cid), "cancelled_hung", node=cid, idle_s=int(info[0]))
 
+    # Trees waiting out an expired credential: once it is valid, every
+    # waiting node is due in this pass.
+    if on and verify is not None:
+        verdict: Optional[bool] = None
+        for root_id, root in list(_roots.items()):
+            if not root.auth_wait or lifted(root_id) or not _infra_waiting(root_id) \
+                    or now - _auth_checked.get(root_id, float("-inf")) < AUTH_CHECK_S:
+                continue
+            _auth_checked[root_id] = now
+            if verdict is None:            # one check serves every tree
+                verdict = (await verify())[0]
+            if verdict:
+                out.setdefault("released", []).extend(
+                    _release(root_id, now, "credentials valid"))
+    for stale in [r for r, until in _released.items() if until <= now or r not in _roots]:
+        _released.pop(stale, None)
+
     # A handoff moves the responsibility: the continuation is what is waited
     # on, followed and reported to from here on.
     out["followed"] = await _follow_handoffs(set(active_ids()))
@@ -994,7 +1117,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             before = (child.since, child.pokes, child.probes)
             action, detail = await _follow_up(
                 cid, child, now, has_parent=True, on=on, outcome=outcome, poke=poke,
-                work=work, slot=slot, root=root, probe_gate=probe_gate(join.root_id, child))
+                work=work, slot=slot, root=root, probe_gate=probe_gate(join.root_id, child),
+                released=lifted(join.root_id))
             if action == "terminal":
                 _fail_child(join, cid, child, detail)
                 out["failed"].append(cid)
@@ -1084,7 +1208,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             continue
         action, detail = await _follow_up(
             root_id, root, now, has_parent=False, on=on, outcome=outcome, poke=poke,
-            work=work, slot=slot, root=root, probe_gate=probe_gate(root_id, root))
+            work=work, slot=slot, root=root, probe_gate=probe_gate(root_id, root),
+            released=lifted(root_id))
         await _tell_outage(root, now)
         if action == "poked":
             if detail != "infra":
@@ -1167,7 +1292,7 @@ async def _requested() -> None:
     while True:
         _pass_again = False
         try:
-            await run_pass()
+            await run_pass(verify=_default_verify)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1182,7 +1307,7 @@ async def _sweep() -> None:
         try:
             await claim_orphans()
             if _roots:
-                await run_pass()
+                await run_pass(verify=_default_verify)
             else:
                 from app.utils import chat_spawn
                 await chat_spawn.drain_queue()
@@ -1444,6 +1569,53 @@ async def retry(conversation_id: str, node_ids: Optional[List[str]] = None, *,
                         "with a fresh budget, and its parent is resumed again when it reports."
                         + (f" Not failed nodes of this tree: {', '.join(not_found)}."
                            if not_found else ""))}
+
+
+# ── resuming after an outage ──────────────────────────────────────────────
+
+class ResumeError(RuntimeError):
+    """No supervised tree was named; nothing was changed."""
+
+
+async def resume_outage(conversation_id: Optional[str] = None, *,
+                        verify: Optional[Callable[[], Awaitable[Tuple[bool, str]]]] = None,
+                        caller: Optional[str] = None,
+                        now: Optional[float] = None) -> Dict[str, Any]:
+    """A person says the outage is over (credentials renewed).  Check the
+    credentials; if they are valid, every node waiting on an outage probe in
+    the tree of ``conversation_id`` (every tree when None) is restarted by
+    the next pass.  If they are not, nothing is changed and the answer says
+    why.  The notice ``_tell_outage`` writes carries a button for this."""
+    from app.utils import spawn_join as sj
+    now = time.time() if now is None else now
+    want = ""
+    if conversation_id:
+        want = sj.root_of(sj._current(conversation_id.strip()))
+        if want not in _roots:
+            raise ResumeError("That conversation is not in a supervised tree.")
+    waiting = {rid: len(_infra_waiting(rid)) for rid in _roots if not want or rid == want}
+    waiting = {rid: n for rid, n in waiting.items() if n}
+    total = sum(waiting.values())
+    if not total:
+        return {"verified": None, "resumed": [], "waiting": 0,
+                "message": "No conversation is waiting on an outage; nothing to resume."}
+    ok, detail = await (verify or _default_verify)()
+    if not ok:
+        for rid in waiting:
+            _log(rid, "outage_resume_refused", reason=str(detail)[:200], caller=caller or "")
+        return {"verified": False, "resumed": [], "waiting": total,
+                "message": (f"The credentials are still not valid ({detail}). Nothing was "
+                            f"changed; {total} conversation(s) are still waiting. Renew them "
+                            "(mwinit) and ask again.")}
+    resumed: List[str] = []
+    for rid in waiting:
+        resumed += _release(rid, now, "asked", caller or "")
+    if _auto:
+        request_pass()
+    return {"verified": True, "resumed": resumed, "waiting": 0, "roots": list(waiting),
+            "message": (f"Credentials verified ({detail}). {len(resumed)} waiting "
+                        "conversation(s) are restarted by the next pass, within the running "
+                        "cap; each carries on from where its turn stopped.")}
 
 
 # ── stopping a child ──────────────────────────────────────────────────────

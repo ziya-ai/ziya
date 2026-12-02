@@ -1128,6 +1128,19 @@ async def post_to_chat_endpoint(chat_id: str, body: ChatPostBody):
         raise HTTPException(status_code=e.status, detail=str(e))
 
 
+@router.post("/api/v1/chats/{chat_id}/supervisor/resume-outage")
+async def resume_outage_endpoint(chat_id: str):
+    """The button on the supervisor's outage notice: check the credentials
+    and, if they are valid, restart every conversation of ``chat_id``'s
+    tree that is waiting on an outage probe (design/spawn-supervisor.md,
+    "Outages").  200 with ``verified: false`` when they are still invalid."""
+    from ..utils import spawn_supervisor
+    try:
+        return await spawn_supervisor.resume_outage(chat_id, caller="user")
+    except spawn_supervisor.ResumeError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 # ── Message-level operations ───────────────────────────────────────
 #
 # The explicit shrink/edit intents bulk-sync can no longer express (it merges

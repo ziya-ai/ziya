@@ -115,6 +115,9 @@ export type Message = {
         link: string;
         mode: 'context' | 'submit';
         text: string;
+        // Something the reader can do about a server-authored notice
+        // (`_write_notice` in app/utils/spawn_join.py); shown as a button.
+        action?: { kind: 'resume_outage'; rootId: string };
     };
     _timestamp?: number;
     _version?: number;

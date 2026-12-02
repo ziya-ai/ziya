@@ -43,7 +43,12 @@ class ChatSuperviseInput(BaseModel):
         "'retire': stop the turn of a child in the caller's tree and "
         "settle it as not delivering, so its parent is resumed without "
         "it and it is never restarted.  Use it for a duplicate or a "
-        "child whose work is no longer wanted."))
+        "child whose work is no longer wanted.  "
+        "'resume': the user says an outage is over (credentials renewed).  "
+        "The credentials are checked; if valid, every conversation of the "
+        "tree waiting on an outage probe is restarted by the next pass "
+        "instead of at its own probe time; if not, nothing changes and "
+        "the answer says so.  Without chat_id, every tree."))
     chat_id: Optional[str] = Field(None, description=(
         "Any conversation in the tree; 'current' or omitted for this one.  "
         "With action='status' and no chat_id, every tree is listed.  With "
@@ -76,7 +81,8 @@ class ChatSuperviseTool(BaseMCPTool):
         "reminded, reporting to its parent) to another conversation.  "
         "action='retry' re-arms nodes the supervisor gave up on; "
         "action='retire' stops a child and settles it so its parent "
-        "goes on without it."
+        "goes on without it; action='resume' restarts the nodes waiting "
+        "out an outage once the credentials check as valid."
     )
     InputSchema = ChatSuperviseInput
 
@@ -116,9 +122,16 @@ class ChatSuperviseTool(BaseMCPTool):
                 return await spawn_supervisor.retire(chat_id, caller=current or None)
             except spawn_supervisor.RetireError as e:
                 return {"error": True, "message": str(e)}
+        if action == "resume":
+            try:
+                return await spawn_supervisor.resume_outage(
+                    chat_id if given else None, caller=current or None)
+            except spawn_supervisor.ResumeError as e:
+                return {"error": True, "message": str(e)}
         if action != "adopt":
             return {"error": True, "message": (
-                "action must be 'status', 'adopt', 'replace', 'retry' or 'retire'.")}
+                "action must be 'status', 'adopt', 'replace', 'retry', 'retire' or "
+                "'resume'.")}
         if not chat_id:
             return {"error": True, "message": "No conversation to adopt."}
         try:

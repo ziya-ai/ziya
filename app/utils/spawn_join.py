@@ -305,9 +305,11 @@ def notice_text(join: _Join, st: Dict[str, str], final: bool = True) -> str:
 # ── waking the parent ─────────────────────────────────────────────────────
 
 def _write_notice(parent_id: str, text: str, *, title: str = "Child conversations",
-                  flag: str = "spawnJoin") -> str:
+                  flag: str = "spawnJoin", action: Optional[Dict[str, str]] = None) -> str:
     """Append a notice to ``parent_id``'s record as a peer message.  The
-    supervisor writes its own with another ``title`` and ``flag``."""
+    supervisor writes its own with another ``title`` and ``flag``.
+    ``action`` is something the reader can do about the notice; the
+    transcript shows it as a button (frontend PeerPostNotice)."""
     from app.utils import chat_post
     from app.utils.chat_message_ops import chat_record_lock
     from app.utils.ziya_links import chat_link
@@ -324,6 +326,8 @@ def _write_notice(parent_id: str, text: str, *, title: str = "Child conversation
                      "fromProjectId": project_id, "fromMessageIndex": None,
                      "link": chat_link(parent_id), "mode": "context", "text": body},
     }
+    if action:
+        message["peerPost"]["action"] = dict(action)
     storage = chat_post._storage(project_id)
     with chat_record_lock(storage):
         path = storage._chat_file(parent_id)

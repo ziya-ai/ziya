@@ -277,6 +277,28 @@ four-hour endpoint and credential fault, twenty children given up):
   per pass (a pass runs at each turn end and every 60 s). Ordinary
   restarts are not gated beyond the running cap.
 
+**Coming back after a credential lapse** (user report, 2026-12-01: the
+credential was renewed at 22:57:11; one dead node happened to be due 36 s
+later, the other waited out the rest of a ten-minute probe delay although
+the first probe had shown the service was back, and nothing on screen said
+either was happening). A tree in which a node died of an expired credential
+(`_Root.auth_wait`) has the credential checked by the passes the server
+runs, at most every `AUTH_CHECK_S` (60 s), with the auth provider's
+`check_credentials` (`_default_verify`; a pass given no `verify` makes no
+check). When it is valid the tree's outage waits are lifted (`_release`,
+logged `outage_resumed`): every waiting node is due in that pass, the
+one-probe-per-pass gate is open, a deferred wake is due, and for
+`RELEASE_S` (10 min) a node of the tree seen dead of the same lapse is
+restarted at once. The running cap still applies. `resume_outage`
+(`chat_supervise(action="resume")`, `POST
+/api/v1/chats/{id}/supervisor/resume-outage`) is the same on request, for
+any outage kind: it checks first, and when the credential is still invalid
+it changes nothing and says so (logged `outage_resume_refused`). The outage
+notice on the root carries `peerPost.action = {kind: "resume_outage"}`,
+which the transcript shows as a "Check and resume" button
+(`frontend/src/components/PeerPostNotice.tsx`). The probe schedule stays
+underneath as the fallback for a provider whose check cannot answer.
+
 `status(compact=True)` reports the outage per tree with the counts by
 state and the failed nodes; the full form lists every child as before.
 
