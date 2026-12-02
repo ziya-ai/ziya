@@ -369,11 +369,14 @@ def get_chat_history_tools() -> List[Type[BaseMCPTool]]:
 
 def get_conversation_organize_tools() -> List[Type[BaseMCPTool]]:
     """Sidebar organisation: folders, move/rename/fork (metadata writes only),
-    plus chat_post (appends one message to another conversation)."""
+    plus chat_post (appends one message to another conversation) and
+    chat_spawn (starts child conversations)."""
     try:
         from app.mcp.tools.conversation_organize_tools import ORGANIZE_TOOLS
         from app.mcp.tools.chat_post_tool import ChatPostTool
-        return list(ORGANIZE_TOOLS) + [ChatPostTool]
+        from app.mcp.tools.chat_spawn_tool import ChatSpawnTool
+        from app.mcp.tools.chat_supervise_tool import ChatSuperviseTool
+        return list(ORGANIZE_TOOLS) + [ChatPostTool, ChatSpawnTool, ChatSuperviseTool]
     except ImportError as e:
         logger.warning(f"Could not import conversation organize tools: {e}")
         return []
