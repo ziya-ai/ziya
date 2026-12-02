@@ -30,6 +30,13 @@
  *      answer to it — a reader who is still on the same trace 30s later
  *      gets it closed under them anyway, and re-opening re-arms the same
  *      timer, so the tile fights back every time it is opened.
+ *   4. An attempt the user launched from the tile is pinned like a
+ *      manual expand.  Retry / Continue create a new run AND a new
+ *      binding; lineage collapse then swaps the tile for a fresh mount
+ *      whose refs start empty, so rules 1 and 3 cannot see the click
+ *      that caused it, and a continue that finishes in a second was
+ *      folded away on the untouched 8s timer.  The handler registers the
+ *      new run id; the fresh tile claims it once on mount.
  */
 
 import type { TaskRun } from '../../types/task_run';
@@ -128,4 +135,27 @@ export function decideAutoCollapse(
     arm: true,
     delayMs: Math.max(0, ENGAGED_QUIET_MS - elapsed),
   };
+}
+
+/**
+ * Run ids launched by the user from a tile and not yet claimed by the
+ * tile that renders them.  Module-level: the launching tile and the
+ * rendering tile are different React instances (rule 4).
+ */
+const userLaunched = new Set<string>();
+
+/** Record that ``runId`` was launched by a user action on a tile. */
+export function markUserLaunched(runId: string): void {
+  userLaunched.add(runId);
+}
+
+/**
+ * Claim a user-launched run: true once per registered id, then false,
+ * so the pin applies to the mount that follows the click and not to a
+ * later visit to the chat.
+ */
+export function takeUserLaunched(runId: string | null | undefined): boolean {
+  if (!runId || !userLaunched.has(runId)) return false;
+  userLaunched.delete(runId);
+  return true;
 }
