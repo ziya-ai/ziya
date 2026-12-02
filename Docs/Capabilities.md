@@ -43,6 +43,7 @@ Ziya supports models from multiple providers. The default model is `sonnet4.6` o
 | `glm-4.7` | GLM 4.7 | 128K | |
 | `openai-gpt-120b` | OpenAI GPT OSS 120B | 128K | us-west-2 only. |
 | `openai-gpt-20b` | OpenAI GPT OSS 20B | 128K | us-west-2 only. |
+| `ergo-1.0` (`ergo`) | Amazon Ergo 1.0 | 1M | Text only. Reasoning always on. No temperature / top_p. Caches prompts automatically. US and Global profiles only. |
 
 ### Google Gemini
 

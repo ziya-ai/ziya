@@ -363,8 +363,13 @@ class NovaBedrockProvider(LLMProvider):
             elif "metadata" in ev:
                 u = ev["metadata"].get("usage", {})
                 if u:
+                    # inputTokens excludes cached tokens.  A model with
+                    # implicit caching (Amazon Ergo) reports nearly the
+                    # whole prompt under the two cache fields.
                     yield UsageEvent(input_tokens=u.get("inputTokens", 0),
-                                     output_tokens=u.get("outputTokens", 0))
+                                     output_tokens=u.get("outputTokens", 0),
+                                     cache_read_tokens=u.get("cacheReadInputTokens", 0) or 0,
+                                     cache_write_tokens=u.get("cacheWriteInputTokens", 0) or 0)
 
     # -- Helpers -----------------------------------------------------------
 

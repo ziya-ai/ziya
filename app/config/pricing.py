@@ -79,7 +79,7 @@ SERVICE_TIERS: Tuple[str, ...] = ("standard", "priority", "flex", "batch")
 # Revision of the BUILT-IN table below.  Bump when a price changes.  The
 # effective catalog version reported on every priced line combines this
 # with a content hash of the user overlay (see PricingCatalog.version).
-CATALOG_REVISION = "2026-11-10"
+CATALOG_REVISION = "2026-12-01"
 
 PRICING_FILENAME = "pricing.json"
 
@@ -315,6 +315,22 @@ BUILTIN_CATALOG: List[Dict[str, Any]] = (
         (["*meta.llama4-maverick*"], _simple(0.24, 0.97)),
         (["*meta.llama4-scout*"], _simple(0.17, 0.66)),
         (["*qwen.qwen3-coder-480b*"], _simple(0.22, 1.80)),
+        # Amazon Ergo 1.0, Bedrock model card read 2026-12-01 (launch day).
+        # The Global and US Geo profiles are the only invocable ids and bill
+        # at different rates, so each is priced by its exact id.  The card's
+        # one cache-write rate (30-minute TTL) is recorded under
+        # cache_write_5m, the dimension every cache write is metered as.
+        # Flex and Batch are "at the same rate"; no Priority rate is listed.
+        (["global.amazon.ergo-1.0"], {
+            "unit_prices": {"input": 1.00, "output": 3.00,
+                            "cache_read": 0.03, "cache_write_5m": 1.25},
+            "tier_factors": {"standard": 1.0, "flex": 1.0, "batch": 1.0},
+            "effective_from": "2026-12-01", "note": "Global cross-Region inference"}),
+        (["us.amazon.ergo-1.0"], {
+            "unit_prices": {"input": 1.10, "output": 3.30,
+                            "cache_read": 0.033, "cache_write_5m": 1.375},
+            "tier_factors": {"standard": 1.0, "flex": 1.0, "batch": 1.0},
+            "effective_from": "2026-12-01", "note": "US Geo cross-Region inference"}),
     ])
     + _expand("openai", [
         # Exact names (plus dated snapshots) so "gpt-5.5" does not price

@@ -37,6 +37,7 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
         "opus": "opus5.5",
         "haiku": "haiku-4.5",
         "nova": "nova-pro",
+        "ergo": "ergo-1.0",
         "deepseek-v3": "deepseek-v3.1",
         # End-of-life on Bedrock (entries removed 2026-07) — keep the old
         # names resolving for users with saved settings:
@@ -1117,6 +1118,33 @@ MODEL_CONFIGS = {
             "context_window": 1000000,
             "token_limit": 1000000,
             "supported_parameters": ["temperature", "top_p", "max_tokens"],
+        },
+        "ergo-1.0": {
+            # Amazon Ergo 1.0, launched 2026-12-01.  Model card
+            # (model-card-amazon-ergo-1-0) plus live probes the same day:
+            # inference-profile only (us./global.; the bare id is refused),
+            # invoked through Converse, so no wrapper_class.  Text in, text
+            # out: an image block is rejected.  temperature and topP are
+            # rejected (400).  maxTokens 131072 accepted, 131073 rejected.
+            # Window probed: a 1,045,073-token prompt was accepted and a
+            # 1,050,073-token one rejected, so 1,048,576 (the card says
+            # "1M").  Reasoning is always on and arrives redacted.  Prompt
+            # caching is implicit and reported in the Converse usage block.
+            # US profile source regions are from ListInferenceProfiles.
+            "model_id": {
+                "us": "us.amazon.ergo-1.0",
+                "global": "global.amazon.ergo-1.0"
+            },
+            "available_regions": ["us-east-1", "us-east-2", "us-west-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 131072,
+            "default_max_output_tokens": 32000,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "glm-5": {
             "model_id": {

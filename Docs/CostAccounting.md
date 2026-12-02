@@ -143,6 +143,12 @@ z.ai GLM‑4.7 through 5.3 (incl. Flash / FlashX) and Meta Muse Spark 1.1–1.3
 (Standard $1.25 / $4.25 / cached $0.15; Contributor $0.10 / $0.20 / $0.002)
 are priced from the vendors' pages read the same day.
 
+Amazon Ergo 1.0 on Bedrock (model card, read 2026-12-01) is priced from its
+launch day by profile: Global $1.00 / $3.00, cache read $0.03, cache write
+$1.25; US Geo 1.1x those. Ergo caches prompts on its own, so most of a
+request's prompt is billed as a cache write or a cache read, not as input.
+Flex and Batch bill at the standard rate; a Priority row is unknown.
+
 **Deliberately unpriced** (no confident public figure at the time the table
 was written — add them to `pricing.json`): GPT‑5.6 / GPT‑6 *on Bedrock*
 (AWS bills these itself and its pricing page is not machine-readable);
