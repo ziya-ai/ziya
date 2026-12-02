@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import { useFolderContext } from '../context/FolderContext';
+import { AutoAddedFilesButton, RemoveAllFilesButton } from './AutoAddedFilesButton';
 import { useTheme } from '../context/ThemeContext';
 import { fetchConfig } from '../apis/chatApi';
 import { useProject } from '../context/ProjectContext';
@@ -85,7 +86,7 @@ function formatNumber(num: number): string {
   return result;
 }
 
-export const MUIFileExplorer = () => {
+export const MUIFileExplorer = React.memo(() => {
   const {
     treeData,
     setTreeData,
@@ -103,7 +104,6 @@ export const MUIFileExplorer = () => {
     getFolderTokenCount,
     accurateTokenCounts,
     autoAddedFiles,
-    removeAutoAddedFiles,
     loadExternalDir
   } = useFolderContext();
 
@@ -197,8 +197,10 @@ export const MUIFileExplorer = () => {
     return null;
   }, []);
 
-  // Optimized TreeNode with minimal re-renders
-  const TreeNode = React.memo(({ node, level = 0, originalNode }: TreeNodeProps) => {
+  // Row body.  Defined per render so it closes over current state, and called
+  // through the stable TreeNode below so React updates rows instead of
+  // rebuilding them.
+  const TreeNodeBody = ({ node, level = 0, originalNode }: TreeNodeProps) => {
     // Use originalNode for checkbox calculations if provided (during search)
     // This ensures we check against ALL children, not just filtered ones
     const nodeForCheckCalculations = originalNode || node;
@@ -529,39 +531,24 @@ export const MUIFileExplorer = () => {
           <Collapse in={isExpanded}>
             <Box sx={{ pl: 1 }}>
               {node.children?.map(child => (
-                <TreeNode key={child.key} node={child} level={level + 1} originalNode={findOriginalNode(child.key)} />
+                <TreeNode key={child.key} node={child} level={level + 1} originalNode={searchValue ? findOriginalNode(child.key) : undefined} />
               ))}
             </Box>
           </Collapse>
         )}
       </Box>
     );
-  }, (prevProps, nextProps) => {
-    // Only re-render if these specific props changed
-    const prevNode = prevProps.node;
-    const nextNode = nextProps.node;
-    const prevLevel = prevProps.level;
-    const nextLevel = nextProps.level;
-
-    // Check if node key is the same
-    if (prevNode.key !== nextNode.key) return false;
-
-    // Check if level changed
-    if (prevLevel !== nextLevel) return false;
-
-    // Check if expanded state changed for this node
-    const prevExpanded = expandedKeys.includes(String(prevNode.key));
-    const nextExpanded = expandedKeys.includes(String(nextNode.key));
-    if (prevExpanded !== nextExpanded) return false;
-
-    // Check if checked state changed for this node
-    const prevChecked = checkedKeys.includes(String(prevNode.key));
-    const nextChecked = checkedKeys.includes(String(nextNode.key));
-    if (prevChecked !== nextChecked) return false;
-
-    // If nothing important changed, prevent re-render
-    return true;
-  });
+  };
+  const treeNodeBodyRef = useRef(TreeNodeBody);
+  treeNodeBodyRef.current = TreeNodeBody;
+  // One component type for the life of the explorer.  A type created during
+  // render is a different type on every render, and React unmounts and
+  // remounts every row under it.
+  const TreeNode = useMemo(() => {
+    const StableTreeNode = (props: TreeNodeProps) => treeNodeBodyRef.current(props);
+    StableTreeNode.displayName = 'TreeNode';
+    return StableTreeNode;
+  }, []);
 
   // Helper function to find original node from full tree by key
   const findOriginalNode = useCallback((nodeKey: string): TreeNodeData | undefined => {
@@ -1476,66 +1463,7 @@ export const MUIFileExplorer = () => {
 
       <Box sx={{ mb: 1, flexShrink: 0 }}>
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-          {/* Auto-added files removal button */}
-          {autoAddedFiles.size > 0 && (() => {
-            // Pre-calculate tokens for the button label
-            let totalAutoTokens = 0;
-            autoAddedFiles.forEach(filePath => {
-              const accurate = accurateTokenCounts[filePath];
-              if (accurate && accurate.count > 0) {
-                totalAutoTokens += accurate.count;
-              } else if (folders) {
-                const estimated = getFolderTokenCount(filePath, folders);
-                if (estimated > 0) totalAutoTokens += estimated;
-              }
-            });
-            return (
-              <Tooltip
-                title={
-                  <div>
-                    <div style={{ fontWeight: 600, marginBottom: 4 }}>Auto-added files:</div>
-                    {[...autoAddedFiles].map(f => {
-                      const parts = f.split('/');
-                      return <div key={f} style={{ fontSize: 11 }}>• {parts[parts.length - 1]}</div>;
-                    })}
-                  </div>
-                }
-                arrow
-              >
-                <Button
-                  variant="outlined"
-                  size="small"
-                  onClick={() => {
-                    const { removedCount, tokensRecovered } = removeAutoAddedFiles();
-                    if (removedCount > 0) {
-                      message.success(
-                        `Removed ${removedCount} auto-added file${removedCount !== 1 ? 's' : ''}, ` +
-                        `recovered ~${formatNumber(tokensRecovered)} tokens`
-                      );
-                    }
-                  }}
-                  sx={{
-                    fontSize: '0.75rem',
-                    textTransform: 'none',
-                    borderColor: isDarkMode ? '#177ddc' : '#1890ff',
-                    color: isDarkMode ? '#177ddc' : '#1890ff',
-                    '&:hover': {
-                      borderColor: isDarkMode ? '#3c9ae8' : '#40a9ff',
-                      backgroundColor: isDarkMode ? 'rgba(23,125,220,0.1)' : 'rgba(24,144,255,0.06)',
-                    },
-                  }}
-                >
-                  <span className="auto-added-badge" style={{
-                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                    width: 16, height: 16, borderRadius: '50%',
-                    backgroundColor: isDarkMode ? '#177ddc' : '#1890ff',
-                    color: '#fff', fontSize: 10, fontWeight: 700, marginRight: 6,
-                  }}>A</span>
-                  Remove {autoAddedFiles.size} auto-added (~{formatNumber(totalAutoTokens)} tok)
-                </Button>
-              </Tooltip>
-            );
-          })()}
+          <AutoAddedFilesButton />
           <Button
             variant="outlined"
             startIcon={<RefreshIcon />}
@@ -1602,6 +1530,7 @@ export const MUIFileExplorer = () => {
               ))}
           </Box>
         )}
+        <RemoveAllFilesButton />
       </Box>
 
       {/* Add Path Dialog */}
@@ -1763,4 +1692,4 @@ export const MUIFileExplorer = () => {
       </Dialog>
     </Box>
   );
-};
+});
