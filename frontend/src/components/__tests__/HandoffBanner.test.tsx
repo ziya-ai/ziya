@@ -30,6 +30,9 @@ const convs = [
     { id: 'src', title: 'ISL BFD flap', handedOffTo: 'cont' },
     {
         id: 'cont', title: 'ISL BFD flap (2)', lineageKind: 'handoff', branchedFrom: 'src',
+        // The owner project: a global conversation is edited from a tab that
+        // is in another project, so the save must name the owner.
+        projectId: 'proj-owner',
         handoff: { document: '## Objective\nroot-cause the flap', sourceMessageCount: 62 },
     },
     { id: 'plain', title: 'Unrelated' },
@@ -77,7 +80,8 @@ describe('HandoffBanner', () => {
         fireEvent.click(screen.getByText('Edit'));
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'v2' } });
         fireEvent.click(screen.getByText('Save'));
-        await waitFor(() => expect(handoffApi.editInheritedHandoff).toHaveBeenCalledWith('cont', 'v2'));
+        await waitFor(() => expect(handoffApi.editInheritedHandoff)
+            .toHaveBeenCalledWith('cont', 'v2', 'proj-owner'));
         await waitFor(() => expect(saved).toHaveBeenCalledWith('cont', { document: 'v2', editedAt: 1 }));
     });
 });
