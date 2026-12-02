@@ -92,6 +92,12 @@ sequenceDiagram
   (conversation, then folder, then project). `files` is empty: the file
   selection is browser state. Files the model pinned (`additionalFiles`)
   are merged by the prompt builder as on any turn.
+- **Thinking markers**: the saved text carries the browser's positional
+  thinking markers (`TurnAssembler`), under an id sent to attaching
+  browsers in `X-Ziya-Thinking-Turn-Id`, so a tab that watched the turn
+  keeps its reasoning blocks after the saved text replaces its own. The
+  reasoning is not saved; with no tab holding it the markers render as
+  nothing.
 - **No diff-apply hold**: the body sets `hold_for_diff_apply: false`. With
   nobody at the Apply buttons the hold would never end. Diffs in the answer
   can still be applied later from the saved message.
@@ -116,12 +122,14 @@ sequenceDiagram
 
 ## Open
 
-- **No live view.** A browser showing the target sees the answer grow only
-  as sync pulls each checkpoint, and shows no "running" mark or Stop button
-  for it. Sending a message there supersedes the server turn; the partial
-  answer is saved as `superseded`.
-- **A tool that asks for consent** in a server-started turn waits with no
-  prompt on screen until someone opens a surface that shows it.
+- ~~No live view.~~ Closed 2026-11-18 (pending the frontend diffs in
+  `design/model-spawned-subthreads.md`, build step 1): an open browser
+  attaches to a running server-started turn through the normal pipeline and
+  saves under the server's message id. Sending a message there still
+  supersedes the server turn; the partial answer is saved as `superseded`.
+- **A tool that asks for consent** in a server-started turn is shown by the
+  attached browser. With no browser open (or only hidden tabs) it still
+  waits unseen.
 - **Display-only formatting is not reproduced**: hierarchical search
   results, inline rendered images, parallel-group containers. Those tool
   results are saved as plain blocks.
