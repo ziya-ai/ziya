@@ -381,10 +381,19 @@ class FolderDeleteTool(BaseMCPTool):
 # chat_move / chat_rename
 # ---------------------------------------------------------------------------
 
-def _load_target(ziya_home: Path, chat_id: str) -> Tuple[Optional[Tuple[str, dict]], Optional[Dict[str, Any]]]:
+def _load_target(ziya_home: Path, chat_id: str,
+                 current: Optional[str] = None) -> Tuple[Optional[Tuple[str, dict]], Optional[Dict[str, Any]]]:
     chat_id = (chat_id or "").strip()
     if not chat_id:
         return None, {"error": True, "message": "chat_id is required."}
+    # The model is not shown its own conversation id; 'current' names the
+    # conversation the call is made from.
+    if chat_id.lower() == "current":
+        if not current:
+            return None, {"error": True,
+                          "message": ("'current' is only available inside a conversation; "
+                                      "pass a conversationId from chat_list / chat_search.")}
+        chat_id = current
     loaded = _load_chat(ziya_home, chat_id)
     if loaded is None:
         return None, {"error": True,
@@ -394,7 +403,8 @@ def _load_target(ziya_home: Path, chat_id: str) -> Tuple[Optional[Tuple[str, dic
 
 class ChatMoveInput(BaseModel):
     chat_id: str = Field(..., description=(
-        "conversationId (from chat_list / chat_search, or the current one)."))
+        "conversationId (from chat_list / chat_search), or 'current' for the "
+        "conversation this call is made from."))
     folder_id: str = Field(..., description=(
         "Destination folderId (from folder_list), or 'root' for the top level."))
 
@@ -414,7 +424,8 @@ class ChatMoveTool(BaseMCPTool):
         scope = _resolve_scope()
 
         def _do() -> Dict[str, Any]:
-            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"))
+            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"),
+                                       scope["conversation_id"])
             if err:
                 return err
             pid, raw = loaded
@@ -440,7 +451,9 @@ class ChatMoveTool(BaseMCPTool):
 
 
 class ChatRenameInput(BaseModel):
-    chat_id: str = Field(..., description="conversationId to rename.")
+    chat_id: str = Field(..., description=(
+        "conversationId to rename, or 'current' for the conversation this "
+        "call is made from."))
     title: str = Field(..., description=f"New title (1–{MAX_TITLE_CHARS} characters).")
 
 
@@ -463,7 +476,8 @@ class ChatRenameTool(BaseMCPTool):
         scope = _resolve_scope()
 
         def _do() -> Dict[str, Any]:
-            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"))
+            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"),
+                                       scope["conversation_id"])
             if err:
                 return err
             pid, raw = loaded
@@ -498,7 +512,9 @@ def _fork_lineage(source: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class ChatForkInput(BaseModel):
-    chat_id: str = Field(..., description="conversationId to fork.")
+    chat_id: str = Field(..., description=(
+        "conversationId to fork, or 'current' for the conversation this "
+        "call is made from."))
     title: Optional[str] = Field(None, description=(
         "Title for the fork.  Default: 'Fork: <source title>'."))
     folder_id: Optional[str] = Field(None, description=(
@@ -525,7 +541,8 @@ class ChatForkTool(BaseMCPTool):
         scope = _resolve_scope()
 
         def _do() -> Dict[str, Any]:
-            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"))
+            loaded, err = _load_target(scope["ziya_home"], kwargs.get("chat_id"),
+                                       scope["conversation_id"])
             if err:
                 return err
             pid, src = loaded

@@ -230,6 +230,50 @@ class TestChatMoveRename:
         assert _chat_on_disk(env, env["old"])["title"] == "Parser: empty input"
 
 
+class TestCurrentConversationKeyword:
+    """The model is never shown its own conversation id, so 'rename this
+    conversation' has to be addressable as chat_id='current'."""
+
+    def test_rename_current(self, env):
+        r = run(ChatRenameTool().execute(chat_id="current", title="Sidebar labels"))
+        assert r.get("success"), r
+        # The id the frontend's applyOrganizedMetadata keys on is the real one.
+        assert r["conversation"]["conversationId"] == env["cur"]
+        assert _chat_on_disk(env, env["cur"])["title"] == "Sidebar labels"
+        assert _chat_on_disk(env, env["old"])["title"] == "Old parser work"
+
+    def test_move_current_case_and_whitespace_insensitive(self, env):
+        r = run(ChatMoveTool().execute(chat_id="  Current ", folder_id="grp_infra"))
+        assert r.get("success"), r
+        assert _chat_on_disk(env, env["cur"])["groupId"] == "grp_infra"
+        assert _chat_on_disk(env, env["old"])["groupId"] is None
+
+    def test_current_without_a_request_conversation_is_an_error(self, env):
+        from app import context as _ctx
+        tok = _ctx._request_conversation_id.set(None)
+        try:
+            r = run(ChatRenameTool().execute(chat_id="current", title="x"))
+        finally:
+            _ctx._request_conversation_id.reset(tok)
+        assert r["error"]
+        assert "conversationId" in r["message"]
+        assert _chat_on_disk(env, env["cur"])["title"] == "Current chat"
+
+    def test_fork_current(self, env):
+        r = run(ChatForkTool().execute(chat_id="current"))
+        assert r.get("success"), r
+        assert r["sourceConversationId"] == env["cur"]
+        fork = _chat_on_disk(env, r["conversation"]["conversationId"])
+        assert fork["branchedFrom"] == env["cur"]
+        assert fork["title"] == "Fork: Current chat"
+
+    def test_schemas_tell_the_model_about_the_keyword(self):
+        from app.mcp.tools.conversation_organize_tools import (
+            ChatForkInput, ChatMoveInput, ChatRenameInput)
+        for model in (ChatRenameInput, ChatMoveInput, ChatForkInput):
+            assert "'current'" in model.model_fields["chat_id"].description
+
+
 class TestChatFork:
 
     def test_fork_copies_transcript_and_stamps_lineage(self, env):
@@ -286,7 +330,8 @@ class TestRegistration:
         names = {cls().name for cls in bt.get_builtin_tools_for_category("conversation_organize")}
         # chat_post (app/mcp/tools/chat_post_tool.py) shares the category but
         # is not an ORGANIZE tool: it appends a message to another record.
-        assert names == set(ORGANIZE_TOOL_NAMES) | {"chat_post"}
+        # chat_spawn (chat_spawn_tool.py) likewise: it creates child records.
+        assert names == set(ORGANIZE_TOOL_NAMES) | {"chat_post", "chat_spawn"}
         assert set(ORGANIZE_TOOL_NAMES) == {
             "folder_list", "folder_create", "folder_update", "folder_delete",
             "chat_move", "chat_rename", "chat_fork"}
@@ -319,7 +364,8 @@ class TestFrontendSeam:
                   {f"chat_{x}" for x in m.group(2).split("|")}
         # chat_post changes another conversation's record, so it raises the
         # same pull.
-        assert covered == set(ORGANIZE_TOOL_NAMES) | {"chat_post"}
+        # chat_spawn creates conversations the sidebar must show at once.
+        assert covered == set(ORGANIZE_TOOL_NAMES) | {"chat_post", "chat_spawn"}
         assert "conversationOrganizedFromBackend" in src
 
     def test_chat_context_listens_and_syncs(self):
