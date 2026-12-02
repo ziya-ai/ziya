@@ -1128,6 +1128,13 @@ async def post_to_chat_endpoint(chat_id: str, body: ChatPostBody):
         raise HTTPException(status_code=e.status, detail=str(e))
 
 
+@router.get("/api/v1/chats/{chat_id}/supervisor/wait")
+def child_wait_endpoint(chat_id: str):
+    """Read-only composer status; no record access or supervisor actions."""
+    from ..utils.spawn_join import wait_status
+    return wait_status(chat_id)
+
+
 @router.post("/api/v1/chats/{chat_id}/supervisor/resume-outage")
 async def resume_outage_endpoint(chat_id: str):
     """The button on the supervisor's outage notice: check the credentials

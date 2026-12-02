@@ -21,6 +21,7 @@ import ShadowSessionChip, { useAttachedShadowSessions } from './ShadowSessionChi
 import WriteGrantsChip from './WriteGrantsChip';
 import { useTheme } from '../context/ThemeContext';
 import StopStreamButton from './StopStreamButton';
+import ChildWaitIndicator from './ChildWaitIndicator';
 import BeadTree from './BeadTree';
 import { AddReferenceModal } from './AddReferenceModal';
 import { addReference } from '../hooks/useConversationReferences';
@@ -1745,6 +1746,8 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
           data-placeholder={isCurrentlyStreaming ? "Provide feedback for running tools... (Enter to send)" : "Message..."}
           suppressContentEditableWarning
         />
+
+        <ChildWaitIndicator conversationId={currentConversationId} />
 
         {/* Hidden file input */}
         <input

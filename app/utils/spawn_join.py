@@ -186,6 +186,18 @@ def pending(conversation_id: Optional[str]) -> bool:
     return bool(conversation_id) and conversation_id in _joins
 
 
+def wait_status(parent_id: str) -> Dict[str, Any]:
+    """Composer status, using the same settlement rule as the supervisor."""
+    join = _joins.get(parent_id)
+    children = list(join.children.items()) if join else []
+    active = set(_default_active())
+    remaining = sum(
+        not owes_nothing(child_state(cid, child, active), child)
+        for cid, child in children
+    )
+    return {"conversationId": parent_id, "remaining": remaining}
+
+
 def _current(conversation_id: str) -> str:
     """``conversation_id``, or the conversation that took over its role."""
     seen = set()

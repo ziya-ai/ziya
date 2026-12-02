@@ -504,6 +504,14 @@ hidden.
 
 ### Null-Safety in Sidebar Tree Rendering
 
+While a parent awaits child reports, a small spinner below its message box
+shows “Waiting for N children · You can keep chatting.” It counts outstanding
+reports, not running turns: children that already reported or were given up
+on no longer count. Sending messages remains available. The indicator polls
+the read-only `/api/v1/chats/{id}/supervisor/wait` endpoint while the tab is
+visible, and clears when no reports remain. Reduced-motion settings stop
+the animation.
+
 The chat sidebar (`MUIChatHistory`) computes a tree from conversations and folders inside a `useMemo`. A lightweight FNV-1a hash detects whether inputs have changed. Because `useMemo` runs during rendering, any unhandled exception here crashes the entire page — React error boundaries don't catch errors thrown during the render phase of hooks.
 
 **Key defensive measures:**
