@@ -10,7 +10,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { mergeTitle } from '../conversationTitle';
-import { mergeServerChat, ServerChatSummary, LocalShell, MergeDecisionCtx } from '../syncMerge';
+import { applyHydratedChat, mergeServerChat, ServerChatSummary, LocalShell, MergeDecisionCtx } from '../syncMerge';
 
 const NOW = 1_750_000_000_000;
 
@@ -69,8 +69,25 @@ describe('ChatContext wiring', () => {
     const src = fs.readFileSync(
         path.join(__dirname, '..', '..', 'context', 'ChatContext.tsx'), 'utf8');
 
-    it('bulk hydration guards the title with mergeTitle', () => {
-        expect(src).toMatch(/\.\.\.full,\s*\n\s*title: mergeTitle\(\(full as any\)\.title, c\.title\)/);
+    // Bulk hydration's merge moved out of ChatContext into
+    // syncMerge.applyHydratedChat; the guard is asserted where it now lives,
+    // and that ChatContext still routes hydrated records through it.
+    it('bulk hydration goes through applyHydratedChat', () => {
+        expect(src).toMatch(/syncMerge\.applyHydratedChat\(c, full, projectId\)/);
+        // The inline spread it replaced must not come back beside it.
+        expect(src).not.toMatch(/\.\.\.full,\s*\n\s*title:/);
+    });
+
+    it('applyHydratedChat keeps a derived title over a newer server placeholder', () => {
+        const local = { id: 'c', title: 'why are titles stuck', messages: [{ id: 'm1', role: 'human', content: 'q' }], _version: NOW - 5_000 };
+        const placeholder = applyHydratedChat(local,
+            { id: 'c', title: 'New Conversation', messages: local.messages, _version: NOW }, 'proj-1');
+        // Positive: the server record was adopted.
+        expect(placeholder._version).toBe(NOW);
+        expect(placeholder.title).toBe('why are titles stuck');
+        const renamed = applyHydratedChat(local,
+            { id: 'c', title: 'Renamed elsewhere', messages: local.messages, _version: NOW }, 'proj-1');
+        expect(renamed.title).toBe('Renamed elsewhere');
     });
 
     it('shell recovery derives the title for a first human message', () => {
@@ -78,6 +95,8 @@ describe('ChatContext wiring', () => {
         expect(start).toBeGreaterThan(0);
         const block = src.slice(start, src.indexOf('}));', start));
         expect(block).toMatch(/shouldDeriveTitleFromMessage\(/);
-        expect(block).toMatch(/deriveTitleFromContent\(firstHuman\.content, dynamicTitleLength\)/);
+        // No length argument: a stored title is no longer cut to the
+        // sidebar's width at creation time (design/visual-refresh.md).
+        expect(block).toMatch(/deriveTitleFromContent\(firstHuman\.content\)/);
     });
 });
