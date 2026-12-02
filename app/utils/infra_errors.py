@@ -153,6 +153,27 @@ def is_infra_error(exc: Optional[BaseException]) -> bool:
     return bool(infra_kind(exc))
 
 
+def infra_kind_text(text: Optional[str]) -> str:
+    """``infra_kind`` for an error already reduced to text, such as the
+    ``turnError`` saved on a conversation record: the kind, or "" when the
+    text does not describe an outage.  The same two signals ``infra_kind``
+    reads off an exception (a type name from INFRA_TYPES, a message matching
+    INFRA_MESSAGE), with the network check first so a credential fetch that
+    died on the network is a connection outage, as there."""
+    s = str(text or "")
+    if not s:
+        return ""
+    lowered = s.lower()
+    if not (INFRA_MESSAGE.search(s) or any(t.lower() in lowered for t in INFRA_TYPES)):
+        return ""
+    if is_network_failure_text(s):
+        return "connection_error"
+    for pat, kind in _KIND_BY_PATTERN:
+        if pat.search(s):
+            return kind
+    return "connection_error"
+
+
 class ServiceInfraError(BaseException):
     """A service-model or embedding call failed for an infrastructure reason.
 

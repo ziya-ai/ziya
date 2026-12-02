@@ -235,10 +235,12 @@ class TestContextTools:
         assert "notes.md" not in chat["additionalFiles"]
         assert "notes.md" not in _auto(chat)
 
-    def test_remove_file_still_refuses_user_pinned(self, chat_env):
+    def test_remove_file_removes_user_pinned_too(self, chat_env):
+        # Any owner is removable (tests/test_context_selection_tools.py).
         from app.mcp.tools.context_management import ContextRemoveFileTool
         r = run(ContextRemoveFileTool().execute(path="existing/user-pinned.txt"))
-        assert r.get("error") is True
+        assert r.get("success") is True and r["owner"] == "user"
+        assert "existing/user-pinned.txt" not in _read_chat(chat_env)["additionalFiles"]
 
     def test_list_files_reports_auto_owner_and_tracked(self, chat_env, writable, monkeypatch):
         from app.mcp.tools.context_management import ContextListFilesTool
@@ -251,3 +253,171 @@ class TestContextTools:
         assert owners["notes.md"] == "auto"
         assert owners["existing/user-pinned.txt"] == "user"
         assert [t["path"] for t in r.get("tracked", [])] == ["big.md"]
+
+
+# -- clearing the automatic files, and the aggregate budget -----------------
+#
+# 2026-11-20: files added because the conversation wrote them were not
+# cleared by the Files panel's "Remove N auto-added" button (it knew only the
+# browser tab's own list), and nothing bounded how many accumulated.  With
+# children spawned from such a conversation, each starting from a copy, the
+# prompts grew until no turn fit.
+
+class TestClearAutoAdded:
+    def test_clear_removes_auto_files_and_keeps_the_rest(self, chat_env, writable):
+        from app.mcp.tools.context_management import ContextAddFileTool
+        from app.utils.auto_context import clear_auto_added, list_auto_added
+        _file_write(path="notes.md", content="# notes\n")
+        _file_write(path="more.md", content="# more\n")
+        assert run(ContextAddFileTool().execute(path="README.md")).get("success")
+        before = _read_chat(chat_env)
+        # Control: all three kinds are in context before the clear.
+        assert {"notes.md", "more.md", "README.md", "existing/user-pinned.txt"} \
+            <= set(before["additionalFiles"])
+        listed = list_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        assert [f["path"] for f in listed["files"]] == ["notes.md", "more.md"]
+
+        out = clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        assert out["removed"] == ["notes.md", "more.md"]
+        after = _read_chat(chat_env)
+        assert after["additionalFiles"] == ["existing/user-pinned.txt", "README.md"]
+        assert _auto(after) == []
+        assert after["_modelAddedFiles"] == ["README.md"]
+        assert after["_version"] >= before["_version"]
+
+    def test_cleared_files_leave_the_prompt_merge(self, chat_env, writable):
+        from app.utils.auto_context import clear_auto_added
+        from app.utils.chat_context_files import get_model_pinned_files
+        _file_write(path="notes.md", content="# notes\n")
+        assert "notes.md" in get_model_pinned_files(chat_env["chat_id"])
+        clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        assert "notes.md" not in get_model_pinned_files(chat_env["chat_id"])
+
+    def test_clear_leaves_tracked_files_tracked(self, chat_env, writable, small_limit):
+        from app.utils.auto_context import clear_auto_added
+        _file_write(path="big.md", content="word " * 400)
+        assert "big.md" in _tracked(_read_chat(chat_env))
+        clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        assert "big.md" in _tracked(_read_chat(chat_env))
+
+    def test_clear_with_nothing_to_clear_does_not_write(self, chat_env):
+        from app.utils.auto_context import clear_auto_added
+        before = chat_env["chat_file"].read_text()
+        out = clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        assert out == {"removed": [], "tokens": 0}
+        assert chat_env["chat_file"].read_text() == before
+
+    def test_unknown_conversation_is_none(self, chat_env):
+        from app.utils.auto_context import clear_auto_added, list_auto_added
+        assert clear_auto_added("no-such-chat", chat_env["project_root"]) is None
+        assert list_auto_added("no-such-chat", chat_env["project_root"]) is None
+
+    def test_a_file_written_after_a_clear_is_added_again(self, chat_env, writable):
+        from app.utils.auto_context import clear_auto_added
+        _file_write(path="notes.md", content="# notes\n")
+        clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        _file_write(path="notes.md", content="# notes v2\n")
+        chat = _read_chat(chat_env)
+        assert chat["additionalFiles"].count("notes.md") == 1
+        assert _auto(chat) == ["notes.md"]
+
+
+class TestClearRoute:
+    """Routes in app/api/chats.py over the two functions above."""
+
+    @pytest.fixture(autouse=True)
+    def _route_home(self, chat_env, monkeypatch):
+        # app.api.chats binds get_ziya_home at import; chat_env patches only
+        # app.utils.paths, which reaches the routes only if the module is
+        # first imported after the patch.
+        monkeypatch.setattr("app.api.chats.get_ziya_home",
+                            lambda: chat_env["ziya_home"])
+
+    def test_get_then_delete(self, chat_env, writable):
+        from app.api import chats as api
+        _file_write(path="notes.md", content="# notes\n")
+        got = api.get_chat_auto_context(chat_env["project_id"], chat_env["chat_id"])
+        assert [f["path"] for f in got["files"]] == ["notes.md"]
+        out = api.clear_chat_auto_context(chat_env["project_id"], chat_env["chat_id"])
+        assert out["removed"] == ["notes.md"]
+        assert "notes.md" not in _read_chat(chat_env)["additionalFiles"]
+        assert api.get_chat_auto_context(
+            chat_env["project_id"], chat_env["chat_id"])["files"] == []
+
+    def test_unknown_chat_is_404(self, chat_env):
+        from fastapi import HTTPException
+        from app.api import chats as api
+        for fn in (api.get_chat_auto_context, api.clear_chat_auto_context):
+            with pytest.raises(HTTPException) as exc:
+                fn(chat_env["project_id"], "no-such-chat")
+            assert exc.value.status_code == 404
+            # The chat, not the project: the project lookup succeeded.
+            assert exc.value.detail == "Chat not found"
+
+    def test_unknown_project_is_404(self, chat_env):
+        from fastapi import HTTPException
+        from app.api import chats as api
+        with pytest.raises(HTTPException) as exc:
+            api.clear_chat_auto_context("no-such-project", chat_env["chat_id"])
+        assert (exc.value.status_code, exc.value.detail) == (404, "Project not found")
+
+
+class TestAggregateBudget:
+    BODY = "word " * 400
+
+    def _budget(self, monkeypatch, value):
+        monkeypatch.setattr(
+            "app.utils.chat_context_files.resolve_auto_add_aggregate_budget",
+            lambda *a, **kw: value)
+
+    def test_a_file_past_the_budget_is_tracked_not_added(self, chat_env, writable, monkeypatch):
+        first = _file_write(path="a.md", content=self.BODY)
+        size = first["auto_context"]["tokens"]
+        assert first["auto_context"]["tier"] == "included" and size > 0
+        self._budget(monkeypatch, size + size // 2)       # room for one, not two
+        second = _file_write(path="b.md", content=self.BODY)
+        assert second["auto_context"]["tier"] == "tracked"
+        chat = _read_chat(chat_env)
+        assert "b.md" not in chat["additionalFiles"]
+        assert _auto(chat) == ["a.md"]
+        assert _tracked(chat)["b.md"]["reason"] == "budget"
+
+    def test_the_same_writes_are_both_added_with_the_budget_off(self, chat_env, writable, monkeypatch):
+        """Control for the test above: the budget is what tracked b.md."""
+        self._budget(monkeypatch, 0)
+        _file_write(path="a.md", content=self.BODY)
+        second = _file_write(path="b.md", content=self.BODY)
+        assert second["auto_context"]["tier"] == "included"
+        assert _auto(_read_chat(chat_env)) == ["a.md", "b.md"]
+
+    def test_clearing_frees_the_budget(self, chat_env, writable, monkeypatch):
+        from app.utils.auto_context import clear_auto_added
+        size = _file_write(path="a.md", content=self.BODY)["auto_context"]["tokens"]
+        self._budget(monkeypatch, size + size // 2)
+        assert _file_write(path="b.md", content=self.BODY)["auto_context"]["tier"] == "tracked"
+        clear_auto_added(chat_env["chat_id"], chat_env["project_root"])
+        again = _file_write(path="b.md", content=self.BODY + "x")
+        assert again["auto_context"]["tier"] == "included"
+        chat = _read_chat(chat_env)
+        assert _auto(chat) == ["b.md"] and "b.md" not in _tracked(chat)
+
+    def test_user_and_model_files_do_not_count_against_it(self, chat_env, writable, monkeypatch):
+        from app.mcp.tools.context_management import ContextAddFileTool
+        (Path(chat_env["project_root"]) / "pinned.md").write_text(self.BODY * 3)
+        assert run(ContextAddFileTool().execute(path="pinned.md")).get("success")
+        size = _file_write(path="a.md", content=self.BODY)["auto_context"]["tokens"]
+        self._budget(monkeypatch, size * 2 + size // 2)
+        assert _file_write(path="b.md", content=self.BODY)["auto_context"]["tier"] == "included"
+
+    def test_size_reason_is_recorded_for_an_oversized_file(self, chat_env, writable, small_limit):
+        _file_write(path="big.md", content=self.BODY)
+        assert _tracked(_read_chat(chat_env))["big.md"]["reason"] == "size"
+
+    def test_budget_setting_is_read_from_the_project(self, chat_env):
+        from app.utils.chat_context_files import resolve_auto_add_aggregate_budget
+        assert resolve_auto_add_aggregate_budget(chat_env["project_root"]) == 100000
+        pj = chat_env["ziya_home"] / "projects" / chat_env["project_id"] / "project.json"
+        rec = json.loads(pj.read_text())
+        rec["settings"]["contextManagement"] = {"auto_add_aggregate_budget": 777}
+        pj.write_text(json.dumps(rec))
+        assert resolve_auto_add_aggregate_budget(chat_env["project_root"]) == 777

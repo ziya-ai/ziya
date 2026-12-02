@@ -1,0 +1,514 @@
+# Research Modes: Rigor and the other turn selectors
+
+Status: **accepted 2026-11-22; server side of items 1-3 built, UI not built**
+(see "Built so far") · Owner: maintainers
+
+Builds on `design/model-spawned-subthreads.md` (`chat_spawn`),
+`design/conversation-post.md` (server-started turns),
+`design/bead-branching.md`, `design/evidence-ledger.md` and the model-pin
+path (`app/utils/model_override.py`, `frontend/src/utils/modelPins.ts`).
+
+## Problem
+
+Answers come back saying what was inferred and which avenues were not
+pursued that would have settled the question. The base prompt already
+forbids this (`INVESTIGATIONS RUN TO COMPLETION` in `app/agents/prompts.py`)
+and it still happens, so prompt text alone does not hold. The existing
+turn-end backstop (`app/utils/research_offer.py`) catches only an ending
+*offer* ("want me to…"); a statement of an unpursued avenue passes it, and
+it runs only in the non-prefill branch of the turn-end decider.
+
+Most queries do not need the full treatment, so the amount of rigor is a
+selector, not a constant.
+
+## Selectors
+
+Four selectors, each with a default equal to today's behaviour. They are
+set in the model dialog, under the model, with the dialog's existing scope
+control (server / project / folder / conversation). A **preset** sets all
+four plus the model; the individual selectors stay visible and editable
+below it, and editing one shows the preset as "custom".
+
+| Selector | Values (default in bold) | Controls |
+|---|---|---|
+| Rigor | quick · **standard** · deep (+ exhaustive, one question at a time) | how far an investigation goes before it may answer |
+| Evidence | **off** · cited · strict | what a reported fact or number must be backed by |
+| Action posture | educational · investigate · propose · **act** | what the turn may change |
+| Output form | brief · **conversational** · report | shape of the answer |
+
+### Evidence
+
+- **off**: today.
+- **cited**: every load-bearing claim names its source (file and line,
+  command, query, URL).
+- **strict**: every reported number is an evidence-ledger claim; literal
+  numbers are refused (`validate_output(require_claims=true)`).
+
+### Action posture
+
+- **educational**: changes nothing. Explains how and why, shows the
+  commands or diffs as worked examples for the user to carry out, and
+  names the concept behind each step.
+- **investigate**: changes nothing. Finds out and reports.
+- **propose**: diffs for every change, including to writable paths.
+- **act**: today. Direct writes inside the write policy, diffs outside it.
+
+### Output form
+
+- **brief**: the answer first, in a few sentences; a diagram only when it
+  is the answer.
+- **conversational**: today. Prose with inline diagrams, length scaled to
+  the question.
+- **report**: a document through document authoring, with citations; the
+  chat reply is a summary and the document.
+
+### Presets
+
+Shipped presets are data (`app/config/research_presets.py`), so adding one
+is a table entry. A user can save the current selection as a preset.
+
+| Preset | Rigor | Evidence | Posture | Output |
+|---|---|---|---|---|
+| Default | standard | off | act | conversational |
+| Quick take | quick | off | investigate | brief |
+| Explain it to me | standard | cited | educational | conversational |
+| Deep dive | deep | cited | investigate | conversational |
+| RCA | deep | strict | investigate | report |
+
+No preset selects Exhaustive (see below).
+
+### Exhaustive is one question at a time
+
+Exhaustive is never a saved setting and has no scope. It is armed for the
+next question and the rigor returns to the saved level when that turn ends.
+Two ways in:
+
+- **Dialog:** one line, "Exhaustive, next question only", with a switch,
+  committed by Apply like every other field. Off, the line carries no
+  description. On, the line expands to state what the run does (child
+  conversations several levels deep, every noted thread followed, skeptic
+  rounds until nothing new, no time or compute limit) and Apply reads
+  "Apply and arm Exhaustive".
+- **Escalation:** a finished Deep answer ends with a harness-written
+  summary line (children, skeptic rounds, blocked items) and an "Escalate
+  to Exhaustive" action. It opens a confirmation carrying the same
+  description as the dialog switch. The Exhaustive run starts from the
+  Deep run's findings.
+
+While armed, Send reads "Send exhaustive". It is disarmed by sending the
+question, by picking another depth in the footer, or by the dialog switch.
+
+## Where the controls are
+
+| Place | Holds | Writes |
+|---|---|---|
+| Composer | Deep: coloured border and a corner tag. Exhaustive armed: a strip above the input that states what the run does. Quick, or a non-default Evidence / Action / Output: a grey corner tag. Nothing at the defaults. Each tag has an ×, and so does the strip (added 2026-12-01). | the × sets that one selector to its default on the conversation; the strip's × disarms Exhaustive |
+| Settings dialog (the gear) | model, preset, the four selectors, the Verification row (Deep, or Exhaustive armed), scope, the Exhaustive switch | all of them, at the chosen scope |
+
+The left-panel footer has a line under the model row with two labelled
+pulldowns (`FooterModePulldowns.tsx`, decided 2026-11-23):
+
+- **Effort:** the model's effort level, for models that have one. Each
+  menu item carries a short hint; the full text of Anthropic's effort-level
+  table is the item's tooltip. Server-wide, like the dialog's setting.
+- **Depth:** Quick, Standard, Deep, Exhaustive. The first three are saved
+  on the conversation. Exhaustive opens a confirmation that states what
+  the run does, then is armed for the next question.
+
+Each menu opens with a one-line heading naming the setting and its scope.
+The first version was one bare word after the model name, which read as
+the model's effort setting.
+
+The dialog has one "Apply to" control covering the model and the research
+selectors together. Saving a rigor for one conversation through the dialog
+therefore also saves the model there. A separate research scope is not
+built.
+
+Mocks: conversation of 2026-11-22.
+
+## Rigor levels
+
+Rigor acts at four points. The first two are prompt text; the last two are
+harness code, and are what makes the level hold.
+
+1. **Constitution block**: the first text of the system prompt.
+2. **Post-instruction**: a per-turn reminder (`PostInstructionManager`).
+3. **Turn-end gate**: see below.
+4. **Verification pass**: skeptic children before the answer is final.
+
+| | Quick | Standard | Deep | Exhaustive |
+|---|---|---|---|---|
+| Constitution block | quick block | none (today's prompt) | full | full + spawn mandate |
+| Per-turn reminder | none | none | yes | yes |
+| Gate closes | nothing | nothing (see below) | every closable item, 4 rounds | every closable item, until empty |
+| Parked beads | ignored | ignored | all, once each | all, once each |
+| Children | none | none | 1 level, ≤ 6 per round, 2 rounds | to the depth cap, inherit Exhaustive |
+| Verification | none | none | 1 skeptic round | repeat until a round finds nothing new |
+| Skeptic model | n/a | n/a | lighter model, else the parent's | peer from another family, else the parent's |
+| Reasoning effort default | low | model default | high | max |
+| Appended to the answer | "not deep-vetted" line | nothing | verification summary | verification + coverage summary |
+
+The numbers for Deep are settings. The Quick line is appended by the
+harness, not written by the model.
+
+**Standard is today's behaviour, unchanged** (decided 2026-11-22): no
+prompt text, no gate, no reasoning default. The base prompt's
+`INVESTIGATIONS RUN TO COMPLETION` block and the research-offer backstop
+stay as they are at every level. The "material items, 1 round" gate first
+proposed for Standard exists as a policy shape (`GatePolicy('material', 1,
+False)`) and is not enabled; turning it on, or changing the base prompt per
+level, needs its own approval.
+
+### Turn-end gate
+
+Runs when a turn would end cleanly, in both the prefill and non-prefill
+branches.
+
+1. A judge model reads the draft answer and returns a list of **open
+   items**: each claim marked as inferred, assumed, likely or unverified,
+   and each avenue named but not pursued.
+2. Each item is classed **closable** (the tools held can settle it) or
+   **blocked** (needs access, a fact recorded nowhere readable, a user
+   choice, or an action that changes something), with the reason.
+3. Deep and Exhaustive keep all closable items. (A level using the
+   `material` policy keeps only items the judge rates as likely to change
+   the conclusion; no level does today.)
+4. If any kept item remains, the turn continues with the list injected.
+   Parked beads count as open items at the levels that follow them.
+5. The answer may end with blocked items only. They are listed with their
+   reasons.
+
+On a judge error the judge is retried once; the turn then ends with a
+visible notice that the completeness check did not run.
+
+Bounds: Deep's round cap; at any level two consecutive returns with no
+tool call in between end the turn (the draft was re-asserted, not
+re-worked); the executor's iteration limit. Each ends with a visible list
+of what is still open. A parked bead holds a turn open once, the first time
+it is listed.
+
+### Children under Deep
+
+A Deep parent's child runs **Standard with a Deep context**:
+
+- Inside the avenue it was assigned it uses the Deep gate: nothing closable
+  is left inferred. A child report that carries inference would pass it to
+  the parent unmarked.
+- Outside that avenue it does not pursue; it lists what it saw as
+  **recommended further avenues**, each with an expected-value note.
+- It cannot spawn. The parent reads the recommendations and decides whether
+  to spend its second round on them.
+
+So recursion under Deep is recommended by children and decided by the
+parent, never mandated.
+
+### Children under Exhaustive
+
+Children inherit Exhaustive and may spawn, to the depth cap. Each parent in
+the tree decides, from its children's reports, whether a further level has
+real value, and records the decision and reason for each avenue it does not
+descend into. Depth and running-turn caps (`MAX_DEPTH`, `MAX_RUNNING` in
+`app/utils/chat_spawn.py`) become settings that Exhaustive raises.
+
+```mermaid
+flowchart LR
+  A[Investigate] --> B[Gate: open items]
+  B -->|closable, small| A
+  B -->|closable, separable| C[Spawn children]
+  C --> D[Reports return]
+  D --> E{More value deeper?}
+  E -->|yes| C
+  E -->|no| F[Follow all beads]
+  F --> G[Skeptic children]
+  G -->|gaps or refuted claims| A
+  G -->|nothing new| H[Answer]
+```
+
+### Skeptics
+
+Two roles, both started handoff-style with the claims and evidence only, so
+they do not inherit the parent's reasoning:
+
+- **Claim verifier**: re-derives each load-bearing claim from the evidence.
+- **Completeness auditor**: looks for avenues nobody named.
+
+#### Skeptic model
+
+Tier ladder: `xsmall < small < medium < large < frontier`
+(`models_config.py`). The dialog's Verification row offers at most three
+rules and a manual pick. A rule that cannot be resolved is not listed;
+nothing is greyed and there is no "Auto" label. Each listed rule shows the
+model it resolves to now, and is saved as a rule, so it follows a later
+change of the parent model.
+
+| Choice | Resolves to | Listed when |
+|---|---|---|
+| Lighter model | the next tier down in the parent's family, not below `small` | Rigor is Deep and such a model exists |
+| Same model | the parent's model | always |
+| Peer from another family | a model of another family at the parent's tier; when no other family has that tier, at the nearest tier (the higher one on a tie) | one exists that passes the model-pin checks (credentials, endpoint policy, personal allowlist) |
+| Choose a model… | the model picked | always |
+
+- Default: Deep preselects Lighter, Exhaustive preselects Peer; each falls
+  back to Same model when its rule is not listed.
+- The Peer row's label does not change when it resolved to a nearest tier;
+  the resolved model is shown with its tier.
+- A parent model with no `tier` tag gets Same model and Choose a model…
+  only.
+- **Choose a model…** adds a Backend row and a Model row under it. They are
+  the dialog's existing Endpoint and Model selects (`/api/endpoints`): the
+  Backend row is absent when the install permits one backend, starts on the
+  parent's backend, and lists a backend without credentials greyed with the
+  reason. The server default is not changed; the skeptic's backend is
+  routed per request, as a cross-backend model pin is.
+- Every model in `MODEL_CONFIGS` carries a `tier` tag. Today 4 of 64
+  Bedrock models do, all Claude, so a Bedrock-only install would never be
+  offered a Peer.
+
+#### Other verification parameters (proposed, not confirmed)
+
+Shown under the same Verification row, which is absent at Quick and
+Standard and collapsed by default.
+
+| Parameter | Deep default | Exhaustive |
+|---|---|---|
+| Skeptic reasoning | high | max |
+| Skeptic rounds | 1 | fixed: until a round finds nothing new |
+| Gate judge model | same as the skeptic | same as the skeptic |
+| Children per round | 6 | fixed: system caps only |
+
+The gate judge uses the same picker with one more rule, "Same as skeptic".
+Standard's gate uses the service-tier judge and has no control.
+
+### What Exhaustive guarantees
+
+Every named avenue is closed, or marked blocked with a reason; an
+independent auditor searched for unnamed ones. It does not prove that no
+further avenue exists.
+
+## Plumbing
+
+- Request: `researchMode: {rigor, evidence, posture, output, skepticModel?}`
+  beside `modelSelection`.
+- Records: `researchPreference` on conversation, folder and project, beside
+  `modelPreference`; resolved conversation → folder → project → server, per
+  selector.
+- Server-started turns read the record, as they do for the model pin. A
+  tab-only selection is not seen by a spawned child (same gap as the
+  tab-only model pin); `chat_spawn` therefore writes the child's level onto
+  the child record.
+- Exhaustive is not stored in `researchPreference`. Arming it is a
+  one-turn flag on the conversation, cleared when that turn ends, however
+  it ends.
+
+## Built so far (2026-11-22)
+
+Server side of items 1 to 3. Nothing in the UI sets a mode yet, so no
+turn runs at a non-default level until item 1's frontend half lands.
+
+- `app/utils/research_mode.py`: selectors, defaults, presets, per-selector
+  resolution, the prompt text, record lookup for server-started turns.
+- `app/utils/research_gate.py`: judge, open-item parsing, the decision,
+  the injected note.
+- `precision_prompt_system.build_messages(research_mode=)`: prefix first
+  in the system message, reminder on the current user message.
+- `server_turn.body_from_record` carries the mode resolved from the
+  records; a handoff-style spawned child copies `researchPreference`.
+- Wiring in `app/server.py`, `app/streaming_tool_executor.py`, the record
+  models and `SERVICE_MODEL_TIERS` (`research_gate`: `medium`).
+
+Added to the Deep and Exhaustive text on 2026-11-22:
+
+- **Ownership is not a boundary** (clause 5, the reminder and the gate
+  judge): an avenue is never left because it belongs to another team, a
+  vendor or an upstream project, or is outside the user's role. The judge
+  classes such an item as closable unless the draft shows an attempt to
+  reach it failed. What may be changed is not widened.
+- **How to do the work**: a block naming child conversations, Task Cards,
+  background jobs and batched calls, and when each fits. Children are the
+  general-purpose researchers (they keep the parent's context) and report
+  through the join below; Task Cards
+  are for fixed structure (repetition, stages, structured parallelism) in
+  isolated contexts. The gate judge does not list "waiting for a child's
+  report" as an open item.
+
+### Join (built 2026-11-22)
+
+`chat_spawn(report=true)` (`app/utils/spawn_join.py`). Decided: children
+post in `context` mode, not `submit`; the parent is resumed by the server
+when every child is settled. What decides that, and what happens to a child
+that dies or goes quiet, is the supervisor (`design/spawn-supervisor.md`,
+built 2026-11-27).
+
+- Each child's instruction gets a fixed footer: post findings to
+  `chat_post(chat_id="parent", mode="context")` at the end; keep a status
+  file for long work. `"parent"` resolves to the child's `spawnedBy`.
+- The server counts posts from a child to its waiting parent. A child is
+  `running`, `waiting` (its turn ended and it has a pending join of its
+  own), `reported`, `silent` (its turn ended without a post; the supervisor
+  restarts or reminds it) or `failed` (the supervisor gave up, with a
+  reason).
+- When every child is `reported` or `failed`, a notice is appended to the
+  parent's record (N of M reported, each failure's reason) and a turn is
+  started there. The reports are already in the record as peer posts.
+- There is no heartbeat turn in a waiting parent (removed 2026-11-27): the
+  supervisor acts on the stuck child itself.
+- A parent whose turn is running is not interrupted; the wake waits for
+  that turn to end.
+- Several levels: a child that spawned reporting children is `waiting`, is
+  resumed by its own join, then reports. No `submit` post is involved, so
+  the `chat_post` depth guard does not apply.
+- The resumed turn runs at the research mode of the turn that spawned
+  (kept in memory per conversation), so a tab-only Deep or an armed
+  Exhaustive carries over.
+- `report` defaults to false: without it `chat_spawn` behaves as before.
+
+Not covered:
+
+- **A parent held for diff apply** counts as running, so its wake waits
+  until the hold ends.
+- **The notice row** is shown with the peer-post component, labelled
+  "From “Child conversations” (context)", linking to the conversation
+  itself. No component of its own.
+- **Children do not inherit the spawning turn's mode** unless it is saved
+  on the parent record (a fork copies it).
+
+The `chat_spawn` tool description said "Nothing comes back to you" and sent
+such work to a Task Card; corrected 2026-11-22. That description is read at
+every rigor, so it is the one research-mode change that reaches Standard.
+
+### Children of a deep or exhaustive turn (built 2026-11-22)
+
+`chat_spawn(report=true)` from a turn at deep or exhaustive rigor writes
+`researchContext: {parentRigor}` on each child. A server-started turn reads
+it (`research_mode.mode_for_record`):
+
+| Parent turn | Child's mode | Prompt | Gate | May spawn |
+|---|---|---|---|---|
+| deep | standard, `child_of=deep` | "one avenue of a deep investigation" block in place of a rigor block | deep rules inside its avenue, 4 rounds, no bead items; recommended further avenues are not open items | no (refused) |
+| exhaustive | exhaustive, `child_of=exhaustive` | the exhaustive block plus a report-shape note | exhaustive | yes |
+
+- Exhaustive's prompt now sends every avenue not closed in the turn to a
+  reporting child, and has the parent decide per avenue whether to descend.
+- Depth and running-turn caps for a reporting spawn from an exhaustive
+  turn: 5 levels and 64 turns (ordinary: 3 and 32).
+- Deep's "6 children per round, 2 rounds" is prompt text; nothing counts it.
+- No context is written without `report=true`, or below deep.
+- A turn the user types into such a child is browser-started and runs at
+  the child's saved preference, not the child mode.
+
+Neither is in the Standard or Quick prompt.
+
+### Controls (diffs written 2026-11-22; see the conversation of that date)
+
+- `frontend/src/utils/researchMode.ts`: vocabulary, resolution, what is
+  written to a layer, the armed-Exhaustive store.
+- `frontend/src/hooks/useResearchMode.ts`: resolves from the records;
+  `setRigor` (conversation), `saveAt(scope)`, `arm`.
+- `FooterModePulldowns` in the left-panel footer; `ResearchComposerReminder`
+  in the composer; `ResearchSettingsSection` in the settings dialog.
+- `useSendPayload` sends the resolved mode; `chatApi` puts it on the
+  request as `researchMode`.
+
+In the dialog the section is headed "Depth & style", is the last thing in
+the form (below the model details), and is folded by default; the folded
+header shows the preset or the non-default values. It opens by itself only
+when Exhaustive is armed (changed 2026-11-23 from an open "Research"
+section above the model fields).
+
+How it differs from "Where the controls are":
+
+- **The selectors are always saved on the record.** There is no tab-only
+  layer for them (the model pin has one). A spawned child and a
+  server-started turn therefore always see them.
+- **Scope "Server default" saves the selectors on the project**, the
+  outermost research layer. The dialog says where they will be saved.
+- **Exhaustive is disarmed when the question is sent**, not when its turn
+  ends. A retry of that turn after an error runs at the saved level.
+- **Not in the dialog:** the Verification row (skeptics are not built),
+  saving a custom preset, and the "Escalate to Exhaustive" action on a
+  Deep answer.
+- **A selector saved at an outer scope does not change a conversation**
+  that sets the same selector itself.
+
+Differences from the text above, until the later items are built:
+
+- **No skeptic pass** at Deep or Exhaustive (item 7); Deep's clause 6 asks
+  the model to re-derive its own claims.
+- **Gate judge** is the `research_gate` service category at the `medium`
+  tier, not the skeptic-model rule.
+- **Reminder** is appended to the current user message with the other
+  per-turn text, not registered with `PostInstructionManager` (which is
+  keyed by model, family and endpoint).
+- **Presets** are in `app/utils/research_mode.py`.
+- **Posture and strict evidence are prompt text only.** Nothing refuses a
+  write under Investigate or a literal number under Strict.
+- **Reasoning effort** is not changed by rigor.
+- **No server-default layer:** conversation, folder, project, then the
+  built-in defaults.
+- **Appended summary:** a line is shown only when the gate acted (items
+  found, or the check could not run), not on every Deep answer.
+
+## To build
+
+| # | Piece | Needs |
+|---|---|---|
+| 1 | Selector plumbing, composer, dialog, presets (built) | nothing |
+| 2 | Constitution blocks and reminders per level (built) | 1 |
+| 3 | Turn-end gate (built) | 1 |
+| 4 | Evidence, posture and output prompt blocks; strict check | 1 |
+| 5 | Spawn with join: `report=true` on `chat_spawn` (built; see "Join") | nothing |
+| 6 | Rigor inheritance and the Deep-context child (built) | 1, 5 |
+| 7 | Skeptic pass and model selection | 5 |
+| 8 | Exhaustive loop and raised limits (built, without the skeptic step) | 3, 6, 7 |
+| 9 | `tier` tag on every model in `MODEL_CONFIGS`; a test that none is missing | nothing |
+
+Item 3 addresses the reported failure on its own and is built first after
+the plumbing.
+
+Item 5 is built as the join above. The spawning turn still does not wait;
+the parent is resumed in a new turn.
+
+## Tests
+
+- Each selector value reaches the prompt: request → resolved value →
+  assembled system prompt, asserted on the assembled text.
+- Precedence: conversation over folder over project over server, per
+  selector; a preset edit reads back as "custom".
+- Gate: a draft with a closable inferred claim continues the turn at
+  Deep and Exhaustive; the same draft ends at Quick and Standard. A
+  draft whose only open items are blocked ends at every level. Fails
+  without the gate.
+- Gate runs in the prefill branch as well as the non-prefill one.
+- Quick answers carry the appended line; other levels do not.
+- A Deep child's record carries Standard with the Deep-context flag and
+  `chat_spawn` from it is refused; an Exhaustive child's record carries
+  Exhaustive.
+- Skeptic model rules, each asserted on the resolved model: Lighter under
+  Deep; Peer under Exhaustive; Peer at the nearest tier for a frontier
+  parent; fallback to Same model when the preselected rule is not listed;
+  a picked model wins; an untagged parent gets Same model.
+- The Peer rule is not offered when the only candidates lack credentials,
+  are on a backend policy forbids, or are outside the personal allowlist,
+  and is offered once one of them passes.
+- A skeptic child whose model is on another backend runs on that backend
+  (server-started turn, not only a browser-started one).
+- Every model in `MODEL_CONFIGS` has a `tier` on the ladder.
+- A spawned child with a tab-only parent selection still gets its level.
+- Exhaustive: armed, one turn runs at Exhaustive and the next runs at the
+  saved level, including when the armed turn is stopped or errors. No
+  record carries `exhaustive` in `researchPreference`. No preset selects it.
+- The footer shows Effort and Depth on their own line; Exhaustive is armed
+  only after its confirmation; a depth pick changes the conversation record
+  and no folder or project record.
+
+## Open
+
+- The verification parameters other than the skeptic model (reasoning,
+  rounds, gate judge = skeptic, children per round) are proposed and not
+  confirmed.
+- Whether a server-started child honours a model on another backend has
+  not been traced; the model-pin path does for browser-started turns.
+- Parent context under Exhaustive: report size limit and what the parent
+  keeps once a child's findings are merged.
+- Cost display: Exhaustive has no compute limit by design; whether the run
+  shows a running count of children and tokens.

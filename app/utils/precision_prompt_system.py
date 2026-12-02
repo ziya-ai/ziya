@@ -26,7 +26,8 @@ class PrecisionPromptSystem:
                       system_prompt_addition: str = "",
                       conv_start_ts: float = None,
                       conversation_id: str = None,
-                      skill_catalog_names: "set[str] | None" = None) -> List:
+                      skill_catalog_names: "set[str] | None" = None,
+                      research_mode: Any = None) -> List:
         """
         Drop-in replacement for the original build_messages function.
         
@@ -429,6 +430,20 @@ class PrecisionPromptSystem:
             # the relocated timestamp tags) keeps the question text and
             # its tags exactly where the timestamp-relocation code and its
             # tests expect them.
+            # Research mode (design/research-modes.md).  Both pieces are ""
+            # at the default selectors, so a default turn's prompt is the
+            # prompt that existed before them.  The prefix goes on last so
+            # it is the first text of the system message, ahead of the
+            # endpoint-specific text prepended above.
+            if research_mode is not None:
+                from app.utils.research_mode import system_prefix, turn_reminder
+                _prefix = system_prefix(research_mode)
+                if _prefix and messages and messages[0]["role"] == "system":
+                    messages[0]["content"] = _prefix + messages[0]["content"]
+                _reminder = turn_reminder(research_mode)
+                if _reminder:
+                    volatile_tail.append(_reminder)
+
             if volatile_tail:
                 tail_text = "".join(volatile_tail)
                 for current_message in reversed(messages):

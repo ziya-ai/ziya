@@ -69,6 +69,10 @@ class Chat(BaseModel):
     # than relying on extra="allow") to match the folderId/lineageRootId
     # round-trip convention.  None = inherit folder → project → default.
     modelPreference: Optional[str] = None
+    # Saved research selectors for this conversation: any of rigor,
+    # evidence, posture, output (design/research-modes.md).  A selector
+    # left out inherits folder → project → default.
+    researchPreference: Optional[Dict[str, str]] = None
     # Delegate fields — None for regular conversations.
     # See design/newux-context.md for DelegateMeta schema.
     delegateMeta: Optional[DelegateMeta] = None

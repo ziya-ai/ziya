@@ -1,0 +1,350 @@
+# Spawn-tree supervisor
+
+Status: built 2026-11-27 (`app/utils/spawn_supervisor.py`,
+`tests/test_spawn_supervisor.py`). Extends the join in
+`design/research-modes.md` ("Join") and relies on the automatic handoff in
+`design/conversation-handoff.md`.
+
+## Problem
+
+`chat_spawn(report=true)` builds a tree of conversations that is meant to
+finish with nobody watching. The join (`app/utils/spawn_join.py`) resumed a
+parent when its children's turns had ended. It did not look at how they
+ended, did nothing to a child that was stuck, lost a join whose wake
+failed, and was in memory only, so a server restart stranded every waiting
+node.
+
+## What a supervised tree is
+
+A tree is supervised from the first `chat_spawn(report=true)` under a root
+until its root is closed. The root is the top conversation: the parent of
+the first join, found for any later join by following who waits on whom.
+
+A tree lives in the server process that spawned it. Its turns, its joins
+(`spawn_join._joins`) and the supervisor's root table are in that
+process's memory, and every change is written to:
+
+- `~/.ziya/supervisor/<root>.json`: the joins (children, who reported,
+  restarts and reminders so far, failures and reasons), the root's state,
+  and the owning process's pid. Encrypted like the turn records.
+- `~/.ziya/supervisor/<root>.jsonl`: one line per action (ids and counts
+  only). Kept 30 days after the tree closes.
+
+The state file is removed when the tree closes.
+
+## What fires a pass
+
+One function, `run_pass()`, looks at every tree this process owns, deepest
+waiting parent first. Four things call it. Nothing else does.
+
+| Trigger | Fires when | Delay |
+|---|---|---|
+| **Turn end** | Any turn of a node in a supervised tree ends, however it ends (`chat_turn_relay._finish` → `note_turn_end`). | immediate |
+| **Sweep** | Every 60 s in each server process: first it claims trees whose owner is gone, then runs a pass if it owns any. | up to 60 s |
+| **Startup** | Server start (`start()`): claim, begin the sweep, run a pass. | once |
+| **Adopt** | `adopt(conversation_id)`, or the `chat_supervise` tool: an existing tree with no state is put under supervision. | immediate |
+
+Turn end is the normal path: a healthy tree is driven entirely by it and
+the sweep finds nothing to do. The sweep exists for what produces no event:
+a turn that is hung, a restart or wake that is waiting out a delay, and a
+tree whose server died.
+
+With no tree open, the sweep costs one directory listing a minute. A
+conversation with no `report=true` children is never touched. Passes do
+not overlap in a process; a request made during one makes it run once more.
+
+### Several servers on one home
+
+A tree is acted on only by the process that owns it. Another server claims
+it when the owner's pid is no longer alive (a file lock makes the claim
+atomic), restores the joins from the state file and carries on. A node's
+turn that is running in another live server (a person typing into it
+there) is seen through that turn's disk record and left alone.
+
+## What a pass does
+
+A node's outcome is read from its chat record: the last assistant
+message's `turnStatus` and `turnError`, or "unanswered" when the last
+human message has no answer after it.
+
+| Node is | Action | Budget |
+|---|---|---|
+| Running, frames arriving, or held (tool call, consent, diff apply) | none | - |
+| Waiting on its own children | none | - |
+| Running a server-started turn in this process, no frame for 10 min, not held | cancel; it is then "died" | - |
+| Ended in error, interrupted, cut off by a restart, or never started | restart: a notice saying how the last turn ended, then a turn | 3, after 1, 5, 15 min |
+| Ended because the model service was unreachable (credential, network, throttling) | probe: a notice, then a turn; no restart counted ("Outages" below) | unbounded, after 5, 10, 20, 40, 60 min |
+| Ended complete, no report posted to its parent | remind: a notice saying how to report, then a turn | 3, at once, then 5, 15 min |
+| Ended complete with a managed job or Task Card run of its own still going | none, and no budget spent; the work is noted on the node | - |
+| Ended complete, and the work it was left alone for has ended | resume: a notice with each job's exit code or run's final status, then a turn | 10 per node |
+| Stopped by a person | failed: "stopped by the user" | - |
+| Out of context with no automatic continuation | failed | - |
+| Over its budget | failed, with what happened | - |
+| Parent, every child reported or failed, not running | resume: the join notice, then a turn | 5 attempts, 1, 5, 15, 15 min apart |
+| Parent that could not be resumed in 5 attempts | failed in its own parent's join; a root is closed | - |
+| Root, no open join, resumed turn died | restart, as a child | 3 |
+| Root, no open join, resumed turn complete | completion check, then close | once |
+
+### Background work
+
+A node that calls `job_start` or launches a Task Card run and ends its turn
+has not forgotten to report. Before a completed node is reminded (or a
+root is checked and closed), the supervisor looks up the work that
+conversation started: managed jobs in its project whose record names it
+(`app/jobs/manager.py`), and the runs bound to it
+(`chats/<id>.bindings.json`). A job counts while it is `running`; a run
+while it is `queued` or `running`. A run that is `paused` or
+`awaiting_input` waits on a person and does not count, so its node is
+reminded and can report what is blocked.
+
+There is no event when a job exits; the 60 s sweep sees it. A job is
+bounded by its own `max_runtime_s` (6 h by default, 24 h at most), which
+bounds how long a node is left alone. A wait inside a turn (`job_wait`,
+`shadow_wait`, a long shell command) is a tool call, which holds the turn,
+so it is never called hung; the report footer tells children to prefer it.
+
+A restart and a reminder share one budget of three per node. A failed
+child's reason is in its parent's join notice, which tells the parent to do
+that part itself, start a replacement, or record the avenue as blocked.
+
+A turn cancelled as hung is recorded `interrupted` (not `stopped`, which
+means a person and is never restarted). A node that was handed off
+automatically is not acted on: the handoff moved its place in the joins to
+the continuation, and a root that is handed off takes its tree with it.
+
+The per-parent heartbeat turns of the first join are gone.
+
+## Root completion check
+
+When the root has no open join and its resumed turn ended complete, one
+judge call (the `research_gate` service tier) compares the root's last
+answer with the last message the user typed there and the list of failed
+branches. If something asked for is neither delivered nor accounted for,
+the root is resumed once with that list. A judge that cannot be asked finds
+nothing missing. The tree is then closed; if anything was restarted,
+reminded or failed, a summary note is appended to the root.
+
+## Adopt
+
+`adopt()` climbs `spawnedBy` to the top, collects every conversation
+spawned beneath it, and builds a join per parent. Every child is treated as
+owing a report; one whose parent's record already holds a post from it
+counts as reported. A conversation that was handed off, automatically or
+by a person, is represented by its continuation (`_live_sync`: automatic
+handoffs, replacements and `handedOffTo`, in any order); for a
+person-committed handoff the continuation is given the source's parentage
+and the source id is aliased, so a child's report to its recorded parent
+counts for the tree. A tree that is already supervised is not refused:
+children it does not hold are added to it (`merged: true`), and nothing it
+holds is changed; `retry` is the action for a given-up node.
+
+Before 2026-12-01 `adopt` followed automatic handoffs only, so on a tree
+whose root a person had handed off it answered "no spawned children" from
+the live root and, from the predecessor, built a second tree rooted at a
+conversation that could no longer run, whose handoff the first pass then
+failed to follow ("replacement_id must name a different conversation",
+because the alias to the live root already existed).
+
+## Retry and retire
+
+`chat_supervise(action="retry", chat_id=<any node>, node_ids=[...])`
+re-arms the failed nodes of a tree (all, or the named ones) in place:
+`failed`, `reason`, `pokes` and `probes` are cleared, the node's
+transcript is kept, and the next pass restarts it on the ordinary
+schedule. A node whose parent's join has already closed (the parent was
+resumed without it) gets a new join under that parent, so the parent is
+woken once more when the node reports; the parent is recorded on each
+`failed` entry for this. Given-up was terminal before: `replace` refuses a
+node that is not waited on, and `adopt` leaves a held node alone.
+
+`action="retire"` stops a child's turn (`cancel_turn` with
+`supervisor_retired`, which the turn writer records as `stopped`) and
+fails it with "retired by …", so its parent is resumed without it and it
+is never restarted. For a duplicate, or work no longer wanted. A pending
+join of its own is dropped; its children are no longer followed. The
+caller must be in the tree.
+
+The wake notice a parent reads when a child failed now says its own
+report is incomplete, names the retry, and says that a closed connection
+or expired credentials is an outage to retry rather than a fault of the
+work.
+
+## The running cap and the start queue
+
+At most 32 spawned turns run at once under one lineage root (64 for a
+reporting spawn from an exhaustive turn; `ZIYA_SPAWN_MAX_RUNNING` replaces
+both). The cap limits what runs, not what exists. A `chat_spawn` call that
+would pass it is not refused: every child is created, as many as fit are
+started, and the rest are returned with `queued: true` and wait in
+`chat_spawn._queue`.
+
+- A queued child's state in its parent's join is `queued`. It is not
+  settled, so the parent is not resumed, and it is not silent, so it is not
+  restarted or reminded and no attempt is spent.
+- `drain_queue` starts queued children oldest first per lineage. It runs
+  when any turn ends (`note_turn_end`), at the end of every pass, and from
+  the sweep. A lineage with children waiting starts none directly from a
+  new call, so a later call does not overtake an earlier one.
+- A turn counts against the cap whenever it runs in a spawned conversation:
+  a first turn, a restart, a reminder, a resume after background work, a
+  join's wake. Those wait for a slot too (`chat_spawn.has_slot`) without
+  spending an attempt, and a pass makes them before it drains the queue, so
+  work already begun finishes before more is started. A lineage root is
+  never gated.
+- A queued child holds no slot and a waiting parent's turn has ended, so
+  every slot is held by a running turn and one always frees.
+- The queue is in memory. After a restart a queued child comes back as
+  never started and is restarted by the pass, under the cap
+  (`chat_spawn.restore_tree`).
+- A queued child whose start raises becomes `silent` with the error and is
+  restarted like any child that never started.
+
+## Replace
+
+A handoff moves the responsibility. At the start of each pass, a node
+that is not running and whose record carries `handedOffTo` is replaced by
+that continuation (`_follow_handoffs` → `replace(old, new)`), whether the
+harness made the handoff or a person committed it. The continuation gets a
+notice saying what it has taken over. The handoff is the signal; nothing has to be
+called. `chat_supervise(action="replace", chat_id=old, replacement_id=new)`
+is the manual form, for a takeover that is not a handoff (a fork, a
+conversation the node started); children are not told about it.
+
+- `new` is what `old`'s parent waits on, what is restarted or reminded, and
+  whose report counts; its restart budget starts again, and a "failed" mark
+  on `old` is cleared if the parent's join is still open.
+- `old`'s own children report to `new` (`chat_post(chat_id="parent")`
+  follows the replacement), and `new` is resumed when they settle.
+- `new` gets `old`'s `spawnedBy` and `researchContext` on its record, so
+  `"parent"` from it reaches the waiting conversation. Replacing the root
+  moves the tree to `new`.
+- `new` may be one of `old`'s own children; it leaves that join and
+  inherits the rest of it.
+- `old` is no longer followed. Its turn is not stopped.
+
+Refused, with nothing changed: `old` is not waited on in a tree this
+process owns (it reported, was given up on with its join already resumed,
+or the tree closed); `old` already reported; `new` already has a place in
+a tree; `new` is in another project; the caller is neither `old`, `new`
+nor a conversation in that tree.
+
+Who replaced whom is kept in the tree's state file, so it survives a
+restart. A handoff that cannot be followed is logged once and left. A
+continuation nobody types into is restarted like any node whose turn did
+not start, after a minute. A handoff committed from the drawer asks for a
+pass at once (`on_handoff_committed`, called by the commit endpoint), so
+the continuation takes the place without waiting for the sweep.
+
+`adopt` climbs through a handoff continuation to its source as well as
+through `spawnedBy`, so `chat_supervise(action="adopt")` from the
+continuation of a parent whose tree has closed finds the tree; the joins
+are rebuilt under the source and the first pass hands them to the
+continuation. It also resolves the root through earlier replacements, so
+adopting a tree that is already supervised under a replacement's id says
+so instead of building a second set of joins.
+
+## Outages
+
+A turn that died because the model service was unreachable (an expired
+credential, a dropped network, throttling: `infra_errors.infra_kind_text`
+on the saved `turnError`) is classified `infra`, not `died`. The node is
+probed, not restarted: a turn is started after `INFRA_PROBE_S` (5 min),
+then 10, 20, 40, 60 min for as long as the outage lasts, with no attempt
+counted against `MAX_POKES` and nothing added to the run's retried count.
+A wake that raises an outage is deferred the same way with no wake
+counted. Once a probe's turn runs, the service is back and the node
+carries on; its restart budget is untouched if it later fails for a
+reason of its own.
+
+Two things the saved text alone cannot carry (user report, 2026-12-01: a
+four-hour endpoint and credential fault, twenty children given up):
+
+- **A tree in outage.** A connection the provider closes in mid-stream
+  leaves `interrupted` and no error text, so nothing marks it as an
+  outage. A tree in which any node died of an outage is "in outage" for
+  `OUTAGE_WINDOW_S` (30 min) after the last such death (`_Root.outage_at`,
+  saved with the tree); within it a turn that ran and was cut off with no
+  error text (`interrupted`, `streaming`, or `error` with empty text) is
+  read as the same outage and probed (`read_in_outage`). A turn that
+  never started, or died with its own error text, is not. The root's
+  record is told once per episode (`_tell_outage`, logged `outage`), with
+  `mwinit` named when the kind is a credential failure, since no probe
+  can succeed until a person renews them.
+- **One probe per tree per pass.** The dead nodes were all probed at the
+  same instant, and after a fault came back in batches issued within one
+  second. Now one node per tree is probed in a pass, the least-probed
+  first, so the service is tested by one turn and the nodes return one
+  per pass (a pass runs at each turn end and every 60 s). Ordinary
+  restarts are not gated beyond the running cap.
+
+`status(compact=True)` reports the outage per tree with the counts by
+state and the failed nodes; the full form lists every child as before.
+
+Before 2026-11-30 a lapse was three restarts per node and five wakes for
+the root, about twenty minutes in all, after which every node was failed
+and the tree closed. A parent waiting on children through an overnight
+credential lapse was therefore gone by morning, and the handoff the person
+then committed had no tree to be followed in
+(`tests/test_spawn_supervisor_credential_lapse.py`).
+
+## Switch
+
+`ZIYA_SPAWN_SUPERVISOR=0`: no restarts, reminders, hung cancels or
+completion check. A child that ends without a report is failed at once
+("finished without reporting"), which is the first join's behaviour. State
+is still written and a failed wake is still retried.
+
+## Not covered
+
+- Work the harness does not manage: a process a node started outside
+  `job_start`, a build on another host, a `ziya shadow` session it is
+  driving. Only a wait inside the turn covers those.
+- A Task Card run left `running` on disk by a server that died is counted
+  as work until a server start reconciles it to `held`.
+- A hung turn in another live server: only the process running a turn can
+  cancel it, and it does so from its own sweep only for trees it owns.
+- A turn held on a consent prompt in a conversation nobody has open. It is
+  held, so it is not called hung.
+- A task that cannot be done. The node fails with a reason and the tree
+  finishes without it.
+- A sidebar mark for the tree as a whole. Each server-started turn still
+  marks its own conversation.
+
+## Tests
+
+`tests/test_spawn_supervisor.py`; the join's own behaviour is in
+`tests/test_spawn_join.py`.
+
+- A child whose turn errored is restarted after its delay, not settled; its
+  notice and the restarted turn are on its record.
+- A child whose turn never started is restarted.
+- An unreported child is reminded three times, then failed, and the
+  parent's notice gives the reason.
+- A child a person stopped, and one out of context, are failed without a
+  restart.
+- A quiet turn is cancelled; one held in a tool call, or below the
+  threshold, is not. The real cancel leaves the record `interrupted`.
+- A wake that raises is retried after its delay and the join stays open; a
+  parent that can never be resumed fails upward and its parent is resumed.
+- Restart: memory cleared, the tree is claimed from disk and finishes. A
+  tree owned by a live server is left alone.
+- Six levels: the dead leaf is the only node acted on; its report then
+  climbs one level per pass to the root.
+- Two passes at once start one turn.
+- The completion check resumes a root once and then closes; a complete
+  root closes with no note; a root whose resumed turn died is restarted.
+- A turn ending in a tree requests a pass; one outside does not.
+- A root that is handed off keeps its tree.
+- Adopt rebuilds the joins from the records and refuses a conversation
+  with no children.
+- A handed-off child, and a handed-off parent, are followed to the
+  continuation on the next pass; one that cannot be followed is logged once.
+- Replace: the replacement is the one reminded and its report completes
+  the join; the replaced conversation's children report to it, also after
+  a restart; a child can replace its parent; the root can be replaced;
+  each refusal changes nothing.
+- A child with a running job is not reminded over six hours, is resumed
+  with the exit code when it ends, and its reminder budget is untouched;
+  this survives a restart; a root with a running job is not checked or
+  closed; resumes are bounded; a real job and a real Task Card run are
+  read as work, and a run waiting on a person is not.

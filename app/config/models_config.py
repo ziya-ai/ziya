@@ -251,6 +251,10 @@ SERVICE_MODEL_OVERRIDES: dict[str, dict[str, str]] = {
 # most verdicts are "accept".  Override via ZIYA_IMPROVE_JUDGE_MODEL.
 SERVICE_MODEL_TIERS: dict[str, str] = {
     "improve_judge": "medium",
+    # Turn-end completeness judge (app/utils/research_gate.py).  It decides
+    # whether an investigation is finished, which a lite-tier model does
+    # poorly.  Runs only at deep and exhaustive rigor.
+    "research_gate": "medium",
 }
 
 # Default regions for specific models

@@ -149,6 +149,35 @@ def resolve_auto_add_token_limit(project_root: Optional[str] = None) -> int:
         return default
 
 
+def resolve_auto_add_aggregate_budget(project_root: Optional[str] = None) -> int:
+    """
+    Read the project's ``contextManagement.auto_add_aggregate_budget``: the
+    running total allowed across all automatically added files of one
+    conversation.  Falls back to the model default; <= 0 disables it.
+    """
+    from app.models.project import ContextManagementSettings
+    default = ContextManagementSettings().auto_add_aggregate_budget
+    try:
+        from app.context import get_project_root_or_none
+        from app.storage.projects import ProjectStorage
+        from app.utils.paths import get_ziya_home
+
+        root = (project_root or get_project_root_or_none()
+                or os.environ.get("ZIYA_USER_CODEBASE_DIR"))
+        if not root:
+            return default
+        project = ProjectStorage(get_ziya_home()).get_by_path(root)
+        if not project or not project.settings:
+            return default
+        cm = project.settings.contextManagement
+        if cm is None or cm.auto_add_aggregate_budget is None:
+            return default
+        return int(cm.auto_add_aggregate_budget)
+    except Exception as e:
+        logger.debug(f"resolve_auto_add_aggregate_budget: {e}")
+        return default
+
+
 def estimate_file_tokens(abs_path: str) -> int:
     """
     Best-effort token estimate for a single file.

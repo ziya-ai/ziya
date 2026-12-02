@@ -1,0 +1,1813 @@
+"""Supervisor for trees of ``chat_spawn(report=true)`` conversations
+(design/spawn-supervisor.md).
+
+The join (app/utils/spawn_join.py) records which children a parent is
+waiting on.  This module is what keeps such a tree moving with nobody
+watching.  One function, ``run_pass``, looks at every supervised tree and
+acts on what it finds:
+
+  a turn that produced no frame for HUNG_S     cancelled; then as "died"
+  and is not held in a tool call
+  a child whose turn ended in error, was       restarted with a notice
+  interrupted, or never started
+  a child whose turn completed without a       reminded to report
+  report
+  a node whose turn ended while a job or       left alone while that work
+  Task Card run it started is still going      runs; resumed with the result
+                                               when it ends
+  a child stopped by a person, out of          failed, with the reason; its
+  context with no continuation, or over        parent's join notice says why
+  its budget of MAX_POKES
+  a node whose turn died because the model     probed at INFRA_PROBE_S,
+  service was unreachable (an expired          doubling to INFRA_PROBE_MAX_S,
+  credential, a dropped network, throttling)   with no attempt counted, for
+                                               as long as the outage lasts
+  a child created over the running cap         left queued; started when a
+  (chat_spawn: "queued")                       running turn ends
+  a parent whose children are all settled      resumed (the join's wake); a
+                                               wake that raises is retried
+  a node that was handed off, by a person      its continuation takes its
+  or by the harness                            place (``replace``)
+  a root whose run has ended                   one completion check against
+                                               the request, then closed
+
+Four things call it: a turn of a node ending (``note_turn_end``, from the
+relay), the sweep loop every SWEEP_S, server start (``start``), and
+``adopt`` for a tree that was spawned before supervision existed.
+
+A tree lives in the server process that spawned it: its turns, its joins
+and this module's state are in that process's memory.  The state is also
+written to ``<ZIYA_HOME>/supervisor/<root>.json`` with the owning pid, so
+after a restart, or when the owning process is gone, another server claims
+the tree and carries on.  ``<root>.jsonl`` beside it is the action log.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
+
+from app.utils.logging_utils import logger
+
+SWEEP_S = 60.0
+HUNG_S = 600.0
+MAX_POKES = 3
+# Seconds a node must have been seen ended before poke 1, 2, 3.
+DIED_DELAYS = (60.0, 300.0, 900.0)
+NUDGE_DELAYS = (0.0, 300.0, 900.0)
+MAX_WAKES = 5
+# Times one node is resumed because background work it started has ended.
+MAX_WORK_RESUMES = 10
+# Task Card run statuses that end without anyone acting.  ``paused`` and
+# ``awaiting_input`` wait on a person, so they do not count as work in
+# progress in a run nobody is watching.
+_LIVE_RUN = ("queued", "running")
+WAKE_DELAYS = (60.0, 300.0, 900.0, 900.0)
+# A node whose turn died of an outage is probed, not restarted: a turn is
+# started after this long, doubling per failed probe up to the cap, and no
+# restart is counted.  The same shape as app/utils/memory_pause.py.  Before
+# this a twenty-minute credential lapse spent every node's three restarts
+# and the root's five wakes, and closed the tree (reported 2026-11-30).
+INFRA_PROBE_S = 300.0
+INFRA_PROBE_MAX_S = 3600.0
+# A tree in which a turn died of an outage is "in outage" for this long after
+# the last such death.  Within it, a turn that died with no error text (cut
+# off in mid-stream, which is how a closed connection most often leaves a
+# record: the client-side error is never saved) is read as the same outage
+# and probed with no restart counted; and one node per tree is probed per
+# pass, so the service is tested by one turn, not by every dead node at
+# once.  Reported 2026-12-01: a four-hour endpoint and credential fault cost
+# an unattended tree twenty children, each given up after three restarts
+# made within the fault, in batches issued within one second.
+OUTAGE_WINDOW_S = 1800.0
+# Cancel reason for a child a person retires through chat_supervise; the
+# turn writer records it as "stopped", which is terminal, and the node is
+# failed here before that, so it is never restarted.
+RETIRE_REASON = "supervisor_retired"
+HUNG_REASON = "supervisor_hung"
+NOTICE_PREFIX = "[Ziya supervisor"
+NOTICE_TITLE = "Ziya supervisor"
+NOTICE_FLAG = "supervisor"
+LOG_RETENTION_S = 30 * 86400.0
+_TERMINAL = ("gone", "stopped", "overflow")
+_HUMAN = ("human", "user")
+_ASSISTANT = ("assistant", "ai")
+
+
+@dataclass
+class _Root:
+    root_id: str
+    opened_at: float = field(default_factory=time.time)
+    pokes: int = 0
+    probes: int = 0                # outage probes (see INFRA_PROBE_S)
+    since: Optional[float] = None
+    last_cause: str = ""
+    busy: List[str] = field(default_factory=list)
+    resumes: int = 0
+    resumed: bool = False          # its join has been woken at least once
+    checked: bool = False          # the completion check has run
+    retried: int = 0               # pokes made anywhere in the tree
+    failed: List[Dict[str, str]] = field(default_factory=list)
+    # The outage the tree last saw (see OUTAGE_WINDOW_S): when, what kind,
+    # and whether the root's record has been told about this episode.
+    outage_at: Optional[float] = None
+    outage_kind: str = ""
+    outage_told: bool = False
+
+
+_roots: Dict[str, _Root] = {}
+# Nodes whose handoff could not be followed; not tried again.
+_not_followed: Set[str] = set()
+# Nodes already checked for reports left in the segments they continue.
+_reports_checked: Set[str] = set()
+_auto = False                      # turn ends and the sweep run passes
+_loop_task: Optional["asyncio.Task[None]"] = None
+# The loop the sweep runs on, for callers on other threads
+# (on_handoff_committed, from a sync route).
+_loop: Optional[asyncio.AbstractEventLoop] = None
+_pass_task: Optional["asyncio.Task[None]"] = None
+_pass_again = False
+_pass_lock: Optional[asyncio.Lock] = None
+
+
+def _reset_for_tests() -> None:
+    global _auto, _loop_task, _loop, _pass_task, _pass_again, _pass_lock
+    _roots.clear()
+    _not_followed.clear()
+    _reports_checked.clear()
+    _auto = False
+    for task in (_loop_task, _pass_task):
+        if task is not None and not task.done():
+            task.cancel()
+    _loop_task = _pass_task = None
+    _loop = None
+    _pass_again = False
+    _pass_lock = None
+
+
+def enabled() -> bool:
+    """ZIYA_SPAWN_SUPERVISOR=0 turns the follow-up off: nothing is
+    restarted, reminded or cancelled, and a child that ended without a
+    report is settled at once, as before this module existed."""
+    return os.environ.get("ZIYA_SPAWN_SUPERVISOR", "").strip().lower() not in (
+        "0", "false", "off", "no")
+
+
+# ── state on disk ─────────────────────────────────────────────────────────
+
+def _dir() -> Path:
+    from app.utils.paths import get_ziya_home
+    d = get_ziya_home() / "supervisor"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _state_path(root_id: str) -> Path:
+    from app.storage.base import contained_path
+    return contained_path(_dir(), f"{root_id}.json")
+
+
+def _log_path(root_id: str) -> Path:
+    from app.storage.base import contained_path
+    return contained_path(_dir(), f"{root_id}.jsonl")
+
+
+def _owner() -> Dict[str, Any]:
+    from app.agents import chat_turn_relay
+    return {"pid": os.getpid(), "boot": chat_turn_relay._BOOT_ID}
+
+
+def _serialize(root_id: str) -> Dict[str, Any]:
+    from app.utils import spawn_join as sj
+    root = _roots.get(root_id) or _Root(root_id)
+    joins = []
+    for join in sj._joins.values():
+        if join.root_id != root_id:
+            continue
+        joins.append({
+            "parent": join.parent_id, "wakes": join.wakes,
+            "nextWakeAt": join.next_wake_at, "mode": join.mode,
+            "children": [{
+                "id": cid, "title": c.title, "started": c.started,
+                "queued": c.queued, "reported": c.reported, "error": c.error, "pokes": c.pokes,
+                "probes": c.probes, "since": c.since, "lastCause": c.last_cause,
+                "failed": c.failed, "reason": c.reason,
+                "busy": list(c.busy), "resumes": c.resumes,
+            } for cid, c in join.children.items()],
+        })
+    return {
+        "root": root_id, "owner": _owner(), "savedAt": time.time(),
+        "rootState": {
+            "openedAt": root.opened_at, "pokes": root.pokes, "probes": root.probes,
+            "since": root.since, "lastCause": root.last_cause, "resumed": root.resumed,
+            "busy": list(root.busy), "resumes": root.resumes,
+            "checked": root.checked, "retried": root.retried, "failed": root.failed,
+            "outageAt": root.outage_at, "outageKind": root.outage_kind,
+            "outageTold": root.outage_told,
+        },
+        "joins": joins,
+        # Who took over whose place (replace, automatic handoff), so a
+        # report addressed to the old conversation still finds the tree.
+        "aliases": {old: new for old, new in sj._aliases.items()
+                    if sj.root_of(sj._current(old)) == root_id},
+    }
+
+
+def save(root_id: Optional[str]) -> None:
+    """Write one tree's state.  Never raises."""
+    if not root_id or root_id not in _roots:
+        return
+    try:
+        from app.agents import chat_turn_store
+        chat_turn_store._write(_state_path(root_id), _serialize(root_id))
+    except Exception as exc:  # noqa: BLE001 -- the tree carries on in memory
+        logger.warning(f"🧭 SUPERVISOR: could not save {root_id[:8]}: {exc!r}")
+
+
+def _log(root_id: Optional[str], action: str, **fields: Any) -> None:
+    """One line per action.  Ids and counts only, so it is not encrypted."""
+    if not root_id:
+        return
+    try:
+        line = json.dumps({"at": int(time.time() * 1000), "action": action, **fields},
+                          ensure_ascii=False, default=str)
+        with open(_log_path(root_id), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"🧭 SUPERVISOR: log write failed: {exc!r}")
+    logger.info(f"🧭 SUPERVISOR: {root_id[:8]} {action} "
+                + " ".join(f"{k}={str(v)[:60]}" for k, v in fields.items()))
+
+
+def _restore(state: Dict[str, Any]) -> None:
+    from collections import OrderedDict
+    from app.utils import spawn_join as sj
+    root_id = state["root"]
+    rs = state.get("rootState") or {}
+    _roots[root_id] = _Root(
+        root_id, opened_at=float(rs.get("openedAt") or time.time()),
+        pokes=int(rs.get("pokes") or 0), probes=int(rs.get("probes") or 0), since=rs.get("since"),
+        last_cause=str(rs.get("lastCause") or ""), resumed=bool(rs.get("resumed")),
+        busy=[str(b) for b in (rs.get("busy") or [])], resumes=int(rs.get("resumes") or 0),
+        checked=bool(rs.get("checked")), retried=int(rs.get("retried") or 0),
+        failed=[f for f in (rs.get("failed") or []) if isinstance(f, dict)],
+        outage_at=rs.get("outageAt"), outage_kind=str(rs.get("outageKind") or ""),
+        outage_told=bool(rs.get("outageTold")))
+    for old, new in (state.get("aliases") or {}).items():
+        sj._aliases.setdefault(str(old), str(new))
+    for j in state.get("joins") or []:
+        parent = j.get("parent")
+        if not parent or parent in sj._joins:
+            continue
+        children: "OrderedDict[str, Any]" = OrderedDict()
+        for c in j.get("children") or []:
+            if not c.get("id"):
+                continue
+            children[c["id"]] = sj._Child(
+                title=c.get("title") or "untitled", started=bool(c.get("started", True)),
+                reported=bool(c.get("reported")), error=str(c.get("error") or ""),
+                pokes=int(c.get("pokes") or 0), probes=int(c.get("probes") or 0),
+                since=c.get("since"), last_cause=str(c.get("lastCause") or ""),
+                failed=bool(c.get("failed")), reason=str(c.get("reason") or ""),
+                busy=[str(b) for b in (c.get("busy") or [])],
+                resumes=int(c.get("resumes") or 0))
+        sj._joins[parent] = sj._Join(
+            parent, children, root_id=root_id, wakes=int(j.get("wakes") or 0),
+            next_wake_at=float(j.get("nextWakeAt") or 0.0),
+            mode=j.get("mode") if isinstance(j.get("mode"), dict) else None)
+        # The start queue is in memory and went with the old process: a
+        # child that was queued comes back as never started and is
+        # restarted, under the same running cap.
+        from app.utils import chat_spawn
+        chat_spawn.restore_tree(
+            root_id, list(children),
+            exhaustive=(sj._joins[parent].mode or {}).get("rigor") == "exhaustive")
+
+
+def _claim_disk(known: Set[str]) -> List[Dict[str, Any]]:
+    """The trees on disk whose owning process is gone, now owned by this
+    one.  Sync; run off the loop."""
+    from filelock import FileLock, Timeout
+    from app.agents import chat_turn_store
+    from app.utils.server_turn import _pid_alive
+    claimed: List[Dict[str, Any]] = []
+    try:
+        entries = list(_dir().iterdir())
+    except OSError:
+        return claimed
+    now = time.time()
+    for p in entries:
+        if p.suffix == ".jsonl":
+            try:
+                if now - p.stat().st_mtime > LOG_RETENTION_S and not p.with_suffix(".json").exists():
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        if p.suffix != ".json" or p.stem in known:
+            continue
+        try:
+            with FileLock(str(p) + ".lock", timeout=2):
+                rec = chat_turn_store._read(p)
+                if not isinstance(rec, dict) or rec.get("root") != p.stem:
+                    continue
+                if _pid_alive((rec.get("owner") or {}).get("pid")):
+                    continue               # another live server has it
+                rec["owner"] = _owner()
+                chat_turn_store._write(p, rec)
+                claimed.append(rec)
+        except Timeout:
+            continue
+        except Exception as exc:  # noqa: BLE001 -- one bad file must not stop the rest
+            logger.warning(f"🧭 SUPERVISOR: could not claim {p.name}: {exc!r}")
+    return claimed
+
+
+async def claim_orphans() -> List[str]:
+    """Take over the trees whose owning server is gone.  Returns their roots."""
+    claimed = await asyncio.to_thread(_claim_disk, set(_roots))
+    out = []
+    for rec in claimed:
+        if rec["root"] in _roots:
+            continue
+        _restore(rec)
+        out.append(rec["root"])
+        _log(rec["root"], "claimed", joins=len(rec.get("joins") or []))
+    return out
+
+
+# ── hooks from the join ───────────────────────────────────────────────────
+
+def on_register(join: Any, watch: bool = True) -> None:
+    _roots.setdefault(join.root_id, _Root(join.root_id))
+    save(join.root_id)
+    if watch:
+        ensure_loop()
+
+
+def on_change(root_id: Optional[str]) -> None:
+    save(root_id)
+
+
+def on_transfer(old_id: str, new_id: str) -> None:
+    """An automatic handoff: ``new_id`` took over ``old_id``'s role.  The
+    join has already renamed it; a root is renamed here."""
+    from app.utils import spawn_join as sj
+    root = _roots.pop(old_id, None)
+    if root is not None:
+        root.root_id = new_id
+        _roots[new_id] = root
+        try:
+            _state_path(old_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+        _log(new_id, "root_transferred", source=old_id)
+    save(sj.root_of(new_id))
+
+
+# ── what a node's record says ─────────────────────────────────────────────
+
+def _outcome_sync(conversation_id: str) -> Dict[str, Any]:
+    from app.agents import chat_turn_store
+    from app.utils import chat_spawn
+    from app.utils.server_turn import _pid_alive
+    rec = chat_turn_store.load_status(conversation_id)
+    if rec and rec.get("active") and _pid_alive(rec.get("pid")):
+        return {"status": "running", "error": "", "elsewhere": True}
+    loaded = chat_spawn._load(conversation_id)
+    if loaded is None:
+        return {"status": "missing", "error": ""}
+    messages = [m for m in (loaded[1].get("messages") or []) if isinstance(m, dict)]
+    last_human = max((i for i, m in enumerate(messages) if m.get("role") in _HUMAN), default=-1)
+    last_ai = max((i for i, m in enumerate(messages) if m.get("role") in _ASSISTANT), default=-1)
+    if last_ai < 0 or last_ai < last_human:
+        return {"status": "unanswered", "error": ""}
+    msg = messages[last_ai]
+    return {"status": str(msg.get("turnStatus") or "complete"),
+            "error": str(msg.get("turnError") or "")[:300]}
+
+
+async def _default_outcome(conversation_id: str) -> Dict[str, Any]:
+    return await asyncio.to_thread(_outcome_sync, conversation_id)
+
+
+def classify(outcome: Dict[str, Any]) -> Tuple[str, str]:
+    """``(cause, reason)``.  Causes: gone, stopped, overflow (terminal),
+    complete, infra (the model service was unreachable: probed, no attempt
+    counted), died."""
+    status = outcome.get("status")
+    if status == "missing":
+        return "gone", "its record was not found"
+    if status == "stopped":
+        return "stopped", "stopped by the user"
+    if status == "complete":
+        return "complete", ""
+    error = outcome.get("error") or ""
+    if error:
+        from app.utils.context_debug import is_context_overflow_error
+        from app.utils.infra_errors import infra_kind_text
+        if is_context_overflow_error(error):
+            return "overflow", "ran out of context and could not be continued automatically"
+        kind = infra_kind_text(error)
+        if kind:
+            return "infra", kind.replace("_", " ")
+    return "died", ""
+
+
+def probe_wait_s(probes: int) -> float:
+    """Seconds between a node's turn dying of an outage and the next probe."""
+    return min(INFRA_PROBE_S * (2 ** max(0, probes)), INFRA_PROBE_MAX_S)
+
+
+def outage_active(root: Optional[_Root], now: float) -> bool:
+    """Whether the tree saw an outage within OUTAGE_WINDOW_S; an episode
+    that has aged out is forgotten so the next one is reported afresh."""
+    if root is None or root.outage_at is None:
+        return False
+    if now - root.outage_at > OUTAGE_WINDOW_S:
+        root.outage_at, root.outage_kind, root.outage_told = None, "", False
+        return False
+    return True
+
+
+def read_in_outage(root: Optional[_Root], now: float, cause: str, reason: str,
+                   outcome: Dict[str, Any]) -> Tuple[str, str]:
+    """``classify``'s verdict, read against what the tree has seen.  An
+    outage death is noted on the tree.  A death with no error text while the
+    tree is in outage is the same outage: a connection the provider closed
+    in mid-stream leaves ``interrupted`` and nothing else on the record, and
+    before this it was restarted three times inside the fault and given up."""
+    if root is None:
+        return cause, reason
+    if cause == "infra":
+        root.outage_at, root.outage_kind = now, reason
+        return cause, reason
+    # Only a turn that ran and was cut off.  One that never started
+    # (``unanswered``: a continuation nobody typed into) is not a death of
+    # the outage, and is restarted on the ordinary schedule.
+    if (cause == "died" and not outcome.get("error")
+            and outcome.get("status") in ("interrupted", "streaming", "error")
+            and outage_active(root, now)):
+        return "infra", f"{root.outage_kind or 'outage'}, seen in this run"
+    return cause, reason
+
+
+def outage_text(kind: str) -> str:
+    """The note the root's record gets once per outage episode."""
+    cred = "authentication" in kind
+    lines = [f"{NOTICE_PREFIX}: the model service was unreachable ({kind}) for a turn of "
+             "this unattended run. The user did not type this.]",
+             "Turns of this run that die of it are probed, not restarted, and no restart is "
+             "counted against them: one node per pass, at 5, 10, 20, 40 and then every 60 "
+             "minutes, until a probe's turn runs. The run goes on by itself when the service "
+             "is back."]
+    if cred:
+        lines.append("The credentials have expired. No probe can succeed until they are "
+                     "renewed (run mwinit); the run waits until then.")
+    return "\n".join(lines)
+
+
+_HOW = {
+    "error": "ended with an error",
+    "interrupted": "was interrupted before it finished",
+    "streaming": "was cut off when the server stopped",
+    "superseded": "was replaced before it finished",
+    "unanswered": "did not start",
+}
+
+
+def _how(outcome: Dict[str, Any]) -> str:
+    text = _HOW.get(str(outcome.get("status")), "ended before it finished")
+    return f"{text} ({outcome['error']})" if outcome.get("error") else text
+
+
+def _exhausted(cause: str, outcome: Dict[str, Any], pokes: int) -> str:
+    if cause == "unreported":
+        return (f"did not report after {pokes} reminder(s)" if pokes
+                else "finished without reporting")
+    return f"its turn {_how(outcome)}" + (f"; restarted {pokes} time(s)" if pokes else "")
+
+
+def poke_text(cause: str, outcome: Dict[str, Any], attempt: int, has_parent: bool) -> str:
+    """The notice a restarted or reminded node reads."""
+    report = ('post your report to the conversation that started you with '
+              'chat_post(chat_id="parent", mode="context"): what you established, the '
+              'evidence for each point, anything blocked and why'
+              if has_parent else
+              "give your answer; the children's reports are the posts above")
+    if cause == "incomplete":
+        return (f"{NOTICE_PREFIX}: completion check. The user did not type this.]\n"
+                "Every child conversation has finished, and your answer was compared with "
+                "the request that started this run. It appears not to deliver or account "
+                f"for:\n{outcome.get('missing') or ''}\n"
+                "Deliver each item now from the reports above, doing further work if it is "
+                "needed, or state for each one exactly why it cannot be delivered.")
+    if cause == "work_ended":
+        lines = "\n".join(
+            f"- {w.get('kind')} {w.get('id')} ({w.get('label')}): {w.get('result')}"
+            for w in (outcome.get("work") or [])) or "- (its record is no longer available)"
+        return (f"{NOTICE_PREFIX}: background work you started has ended. The user did not "
+                "type this.]\n"
+                "Your last turn ended while this was still running, so this conversation was "
+                f"left alone until it finished:\n{lines}\n"
+                "Read the result (job_read for a job, task_run_read for a Task Card run), "
+                f"carry on with your assignment, then {report}. If you start more long work, "
+                "wait on it inside the turn where you can (job_wait); if you end the turn "
+                "with it still running you are resumed again when it ends.")
+    if cause == "infra":
+        return (f"{NOTICE_PREFIX}: your last turn {_how(outcome)}. The model service was "
+                f"unreachable: an outage, not a fault of the work, so no restart was counted "
+                f"against this conversation (probe {attempt}). The user did not type this.]\n"
+                "If this turn is running, the service is back. Carry on from where that turn "
+                "stopped: re-read your last messages and any status file you kept under "
+                f".ziya/, do not redo what is finished, then {report}.")
+    if cause == "unreported":
+        return (f"{NOTICE_PREFIX}: your turn ended and the conversation that started you has "
+                f"no report from you. Reminder {attempt} of {MAX_POKES}. The user did not "
+                "type this.]\n"
+                "It is waiting for your result and is not resumed until you report or these "
+                f"reminders run out. If your assignment is finished, {report}. If it is not "
+                "finished, carry on and post when it is. If it cannot be finished, post what "
+                "you have, what is blocked and why.")
+    return (f"{NOTICE_PREFIX}: your last turn {_how(outcome)}. Restart {attempt} of "
+            f"{MAX_POKES}. The user did not type this.]\n"
+            "This conversation is part of an unattended run and nobody is watching it. Carry "
+            "on from where that turn stopped: re-read your last messages and any status file "
+            f"you kept under .ziya/, do not redo what is finished, then {report}. If the same "
+            "failure would happen again, take a different route or a smaller step, and say "
+            "what failed.")
+
+
+# ── the default actions ───────────────────────────────────────────────────
+
+async def _default_poke(conversation_id: str, cause: str, text: str,
+                        mode: Optional[Dict[str, str]]) -> None:
+    from app.utils import spawn_join as sj
+    from app.utils.server_turn import start_server_turn
+    message_id = await asyncio.to_thread(
+        sj._write_notice, conversation_id, text, title=NOTICE_TITLE, flag=NOTICE_FLAG)
+    await start_server_turn(
+        conversation_id, {"kind": "supervisor", "cause": cause, "messageId": message_id},
+        research_mode=mode)
+
+
+async def _default_cancel(conversation_id: str) -> bool:
+    from app.agents import chat_turn_relay
+    return await chat_turn_relay.cancel_turn(conversation_id, HUNG_REASON)
+
+
+def _work_sync(conversation_id: str) -> List[Dict[str, Any]]:
+    """The managed jobs and Task Card runs ``conversation_id`` started:
+    ``{kind, id, label, live, result}``.  Sync; run off the loop."""
+    from app.utils import chat_spawn
+    from app.utils.paths import get_project_dir, get_ziya_home
+    out: List[Dict[str, Any]] = []
+    loaded = chat_spawn._load(conversation_id)
+    if loaded is None:
+        return out
+    project_id = loaded[0]
+    try:
+        from app.jobs.manager import get_job_manager
+        from app.storage.projects import ProjectStorage
+        project = ProjectStorage(get_ziya_home()).get(project_id)
+        root = getattr(project, "path", None)
+        if root:
+            manager = get_job_manager()
+            manager.scan(root)             # a job another server started is on disk
+            for st in manager.list(project_root=root):
+                if st.get("conversation_id") != conversation_id:
+                    continue
+                live = st.get("state") == "running"
+                if live:
+                    result = "running"
+                elif st.get("state") == "exited":
+                    result = f"exited with code {st.get('exit_code')}"
+                    if st.get("reason") not in (None, "exit"):
+                        result += f" ({st.get('reason')})"
+                else:
+                    result = f"lost ({st.get('reason') or 'no status was written'})"
+                out.append({"kind": "job", "id": str(st.get("job_id")), "live": live,
+                            "label": str(st.get("label") or st.get("command") or "")[:80],
+                            "result": result})
+    except Exception as exc:  # noqa: BLE001 -- unreadable jobs are not work in progress
+        logger.debug(f"🧭 SUPERVISOR: could not list jobs for {conversation_id[:8]}: {exc!r}")
+    try:
+        from app.storage.task_bindings import TaskBindingStorage
+        from app.storage.task_runs import TaskRunStorage
+        pdir = get_project_dir(project_id)
+        runs = TaskRunStorage(pdir)
+        for b in TaskBindingStorage(pdir).list_for_chat(conversation_id):
+            run = runs.get(b.run_id) if b.run_id else None
+            if run is None:
+                continue
+            out.append({"kind": "task run", "id": str(run.id), "label": f"card {run.card_id}",
+                        "live": run.status in _LIVE_RUN, "result": f"ended {run.status}"
+                        if run.status not in _LIVE_RUN else str(run.status)})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"🧭 SUPERVISOR: could not list runs for {conversation_id[:8]}: {exc!r}")
+    return out
+
+
+async def _default_work(conversation_id: str) -> List[Dict[str, Any]]:
+    return await asyncio.to_thread(_work_sync, conversation_id)
+
+
+def _default_idle(conversation_id: str) -> Optional[Tuple[float, bool]]:
+    from app.agents import chat_turn_relay
+    return chat_turn_relay.idle_info(conversation_id)
+
+
+_JUDGE_SYSTEM = (
+    "You check whether an unattended research run delivered what was asked. You are "
+    "given the USER REQUEST, the FINAL ANSWER, and a list of BRANCHES THAT FAILED. Do not "
+    "judge quality or correctness. Decide only whether each thing the request asked for "
+    "is delivered in the answer, or is plainly accounted for there (the answer says it "
+    "could not be done and why). Reply with exactly COMPLETE if so. Otherwise reply "
+    "MISSING: followed by a short list, one item per line, of what the request asked for "
+    "that the answer neither delivers nor accounts for."
+)
+_REQUEST_MAX, _ANSWER_MAX = 20_000, 30_000
+
+
+def _request_and_answer(root_id: str) -> Tuple[str, str]:
+    from app.utils import chat_spawn
+    loaded = chat_spawn._load(root_id)
+    if loaded is None:
+        return "", ""
+    messages = [m for m in (loaded[1].get("messages") or []) if isinstance(m, dict)]
+
+    def last(roles: Tuple[str, ...]) -> str:
+        for m in reversed(messages):
+            if m.get("role") in roles and isinstance(m.get("content"), str) \
+                    and m["content"].strip():
+                return m["content"]
+        return ""
+    return last(_HUMAN)[:_REQUEST_MAX], last(_ASSISTANT)[-_ANSWER_MAX:]
+
+
+def parse_judge(reply: Optional[str]) -> str:
+    """What is missing, or "" when the reply says complete or is unreadable."""
+    text = (reply or "").strip()
+    if not text.upper().startswith("MISSING"):
+        return ""
+    return text.split(":", 1)[1].strip()[:4000] if ":" in text else ""
+
+
+async def _default_judge(root_id: str, failed: List[Dict[str, str]]) -> str:
+    """What the root's answer is missing, or "".  A judge that cannot be
+    asked finds nothing: the check never holds a finished run open."""
+    request, answer = await asyncio.to_thread(_request_and_answer, root_id)
+    if not request or not answer:
+        return ""
+    lines = "\n".join(f"- {f.get('title')}: {f.get('reason')}" for f in failed) or "(none)"
+    user = (f"USER REQUEST:\n{request}\n\nFINAL ANSWER:\n{answer}\n\n"
+            f"BRANCHES THAT FAILED:\n{lines}")
+    try:
+        from app.services.model_resolver import call_service_model
+        from app.utils.research_gate import JUDGE_CATEGORY
+        reply = await call_service_model(
+            category=JUDGE_CATEGORY, system_prompt=_JUDGE_SYSTEM,
+            user_message=user, max_tokens=1000, temperature=0.0)
+    except BaseException as exc:  # noqa: BLE001 -- ServiceInfraError is a BaseException
+        if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError)):
+            raise
+        logger.warning(f"🧭 SUPERVISOR: completion check could not run for {root_id[:8]}: {exc}")
+        return ""
+    return parse_judge(reply)
+
+
+# ── one pass ──────────────────────────────────────────────────────────────
+
+def _nodes() -> Set[str]:
+    from app.utils import spawn_join as sj
+    out = set(_roots)
+    for join in sj._joins.values():
+        out.add(join.parent_id)
+        out.update(join.children)
+    return out
+
+
+def _bottom_up() -> List[str]:
+    """The waiting parents, deepest first: what a pass does to a child
+    (settle it, fail it) is seen by its own parent in the same pass."""
+    from app.utils import spawn_join as sj
+    above = {cid: j.parent_id for j in sj._joins.values() for cid in j.children}
+
+    def depth(cid: str) -> int:
+        n, seen = 0, set()
+        while cid in above and cid not in seen:
+            seen.add(cid)
+            cid = above[cid]
+            n += 1
+        return n
+    return sorted(sj._joins, key=depth, reverse=True)
+
+
+async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent: bool,
+                     on: bool, outcome: Callable[[str], Awaitable[Dict[str, Any]]],
+                     poke: Callable[..., Awaitable[None]],
+                     work: Callable[[str], Awaitable[List[Dict[str, Any]]]],
+                     slot: Callable[[str], bool] = lambda _cid: True,
+                     root: Optional[_Root] = None,
+                     probe_gate: Callable[[], bool] = lambda: True) -> Tuple[str, str]:
+    """Act on a node whose turn has ended and that is not settled.
+
+    ``root`` is the tree, for the outage reading (``read_in_outage``);
+    ``probe_gate`` says whether a probe may go out now (one per tree per
+    pass while the tree is in outage).
+
+    Returns ``(action, detail)``: "" (nothing to do), "wait" (not due yet),
+    "poked" (a turn was started; detail is the cause), "poke_failed"
+    (detail is the error), "terminal" (settle it as failed; detail is the
+    reason), "complete" (a root whose turn completed), "busy" (it left a job
+    or Task Card run going; detail names it) or "resumed" (that work ended
+    and a turn was started).
+    """
+    from app.utils import spawn_join as sj
+
+    async def assess() -> Tuple[str, str, Dict[str, Any]]:
+        oc = await outcome(conversation_id)
+        if oc.get("elsewhere"):
+            return "", "", oc
+        cause, reason = classify(oc)
+        if on:
+            cause, reason = read_in_outage(root, now, cause, reason, oc)
+        if cause in _TERMINAL:
+            return "terminal", reason, oc
+        if cause == "infra" and on:
+            # The service, not the node, failed: probe it (probe_wait_s)
+            # without spending a restart.  Switched off, it settles as any
+            # other error does.
+            return "due", "infra", oc
+        if cause == "complete" and on:
+            # Its turn ended on purpose with work still going: not a node
+            # that forgot to report.
+            items = await work(conversation_id)
+            live = [w for w in items if w.get("live")]
+            if live:
+                return "busy", "", {**oc, "work": live}
+            if node.busy and node.resumes < MAX_WORK_RESUMES:
+                return "work_ended", "", {
+                    **oc, "work": [w for w in items if str(w.get("id")) in node.busy]}
+        if cause == "complete":
+            if not has_parent:
+                return "complete", "", oc
+            cause = "unreported"
+        if not on or node.pokes >= MAX_POKES:
+            return "terminal", _exhausted(cause, oc, node.pokes if on else 0), oc
+        return "due", cause, oc
+
+    async def on_work(verdict: str, oc: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        if verdict == "busy":
+            ids = [str(w.get("id")) for w in oc["work"]]
+            changed = ids != node.busy
+            node.busy, node.since = ids, None
+            names = ", ".join(f"{w.get('kind')} {w.get('id')}" for w in oc["work"])
+            return ("busy", names) if changed else ("wait", "")
+        if verdict != "work_ended":
+            return None
+        if not slot(conversation_id):      # running cap reached: next pass
+            return "wait", ""
+        waited = list(node.busy)
+        node.resumes += 1
+        node.busy, node.since = [], None
+        text = poke_text("work_ended", oc, node.resumes, has_parent)
+        try:
+            await poke(conversation_id, "work_ended", text, sj.turn_mode(conversation_id))
+        except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
+            node.busy = waited
+            return "poke_failed", str(exc)[:300]
+        return "resumed", "work_ended"
+
+    oc: Optional[Dict[str, Any]] = None
+    if node.since is None:
+        verdict, detail, oc = await assess()
+        handled = await on_work(verdict, oc)
+        if handled is not None:
+            return handled
+        if verdict != "due":
+            return verdict, detail
+        node.since, node.last_cause = now, detail
+    if node.last_cause == "infra":
+        delay = probe_wait_s(node.probes)
+    else:
+        delays = NUDGE_DELAYS if node.last_cause == "unreported" else DIED_DELAYS
+        delay = delays[min(node.pokes, len(delays) - 1)]
+    if now - node.since < delay:
+        return "wait", ""
+    if oc is None:                         # seen on an earlier pass: look again
+        verdict, detail, oc = await assess()
+        handled = await on_work(verdict, oc)
+        if handled is not None:
+            return handled
+        if verdict != "due":
+            node.since = None
+            return verdict, detail
+        node.last_cause = detail
+    if not slot(conversation_id):
+        # The lineage's running cap is reached (chat_spawn.has_slot).  No
+        # attempt is spent; a turn ending requests the next pass.
+        return "wait", ""
+    if node.last_cause == "infra" and not probe_gate():
+        # Another node of this tree is probing the service this pass.
+        return "wait", ""
+    if node.last_cause == "infra":
+        node.probes += 1
+        attempt = node.probes
+    else:
+        node.pokes += 1
+        node.probes = 0
+        attempt = node.pokes
+    node.since = None
+    text = poke_text(node.last_cause, oc, attempt, has_parent)
+    try:
+        await poke(conversation_id, node.last_cause, text, sj.turn_mode(conversation_id))
+    except Exception as exc:  # noqa: BLE001 -- the attempt is spent; the next waits its delay
+        node.since = now
+        return "poke_failed", str(exc)[:300]
+    return "poked", node.last_cause
+
+
+def _fail_child(join: Any, child_id: str, child: Any, reason: str) -> None:
+    child.failed, child.reason, child.since = True, reason, None
+    root = _roots.get(join.root_id)
+    if root is not None:
+        # The parent is kept so ``retry`` can wait the parent on the node
+        # again after its join has closed.
+        root.failed.append({"id": child_id, "title": child.title, "reason": reason,
+                            "parent": join.parent_id})
+    _log(join.root_id, "failed", node=child_id, parent=join.parent_id, reason=reason)
+
+
+async def _tell_outage(root: _Root, now: float) -> bool:
+    """Write the outage note on the root's record, once per episode."""
+    if root.outage_told or not outage_active(root, now):
+        return False
+    from app.utils import spawn_join as sj
+    root.outage_told = True
+    _log(root.root_id, "outage", kind=root.outage_kind)
+    try:
+        await asyncio.to_thread(sj._write_notice, root.root_id, outage_text(root.outage_kind),
+                                title=NOTICE_TITLE, flag=NOTICE_FLAG)
+    except Exception as exc:  # noqa: BLE001 -- the probing goes on regardless
+        logger.debug(f"🧭 SUPERVISOR: could not note the outage on {root.root_id[:8]}: {exc!r}")
+    return True
+
+
+async def _close(root_id: str, how: str) -> None:
+    """End supervision of a tree.  A run in which something was retried or
+    failed leaves a note on the root saying so."""
+    from app.utils import spawn_join as sj
+    from app.utils.ziya_links import chat_link
+    root = _roots.pop(root_id, None)
+    for parent_id in [p for p, j in sj._joins.items() if j.root_id == root_id]:
+        sj._joins.pop(parent_id, None)
+    try:
+        _state_path(root_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+    retried = root.retried if root else 0
+    failed = root.failed if root else []
+    _log(root_id, "closed", how=how, retried=retried, failed=len(failed))
+    if not (retried or failed):
+        return
+    lines = [f"{NOTICE_PREFIX}: this unattended run has ended ({how}). The user did not "
+             "type this.]",
+             f"{retried} turn(s) were restarted or reminded along the way."]
+    if failed:
+        lines.append("Branches that did not deliver:")
+        lines += [f"- \u201c{f.get('title')}\u201d ({chat_link(f.get('id'))}): {f.get('reason')}"
+                  for f in failed]
+    try:
+        await asyncio.to_thread(sj._write_notice, root_id, "\n".join(lines),
+                                title=NOTICE_TITLE, flag=NOTICE_FLAG)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"🧭 SUPERVISOR: could not write the summary for {root_id[:8]}: {exc!r}")
+
+
+async def no_judge(_root_id: str, _failed: List[Dict[str, str]]) -> str:
+    """A completion check that finds nothing missing (no model call)."""
+    return ""
+
+
+async def run_pass(
+    *, now: Optional[float] = None,
+    active_ids: Optional[Callable[[], Any]] = None,
+    wake: Optional[Callable[[Any, str, bool], Awaitable[None]]] = None,
+    poke: Optional[Callable[..., Awaitable[None]]] = None,
+    judge: Optional[Callable[[str, List[Dict[str, str]]], Awaitable[str]]] = None,
+    cancel: Optional[Callable[[str], Awaitable[bool]]] = None,
+    idle: Optional[Callable[[str], Optional[Tuple[float, bool]]]] = None,
+    outcome: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
+    work: Optional[Callable[[str], Awaitable[List[Dict[str, Any]]]]] = None,
+) -> Dict[str, List[str]]:
+    """One pass over every supervised tree.  Returns what was done:
+    ``woken``, ``poked``, ``resumed``, ``failed``, ``cancelled`` and
+    ``closed`` ids."""
+    global _pass_lock
+    if _pass_lock is None:
+        _pass_lock = asyncio.Lock()
+    async with _pass_lock:
+        from app.utils import spawn_join as sj
+        return await _pass(
+            time.time() if now is None else now,
+            active_ids or sj._default_active, wake or sj._default_wake,
+            poke or _default_poke, judge or _default_judge,
+            cancel or _default_cancel, idle or _default_idle,
+            outcome or _default_outcome, work or _default_work)
+
+
+async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
+                judge: Any, cancel: Any, idle: Any, outcome: Any,
+                work: Any) -> Dict[str, List[str]]:
+    from app.utils import spawn_join as sj
+    out: Dict[str, List[str]] = {k: [] for k in
+                                 ("woken", "poked", "resumed", "failed", "cancelled",
+                                  "closed")}
+    on = enabled()
+    from app.utils import chat_spawn
+
+    def slot(cid: str) -> bool:
+        # Restarts, reminders and wakes run under the same cap as first
+        # turns.  They come before the queue drain at the end of the pass,
+        # so work already begun is finished before more is started.
+        return chat_spawn.has_slot(cid, list(active_ids()))
+
+    # One outage probe per tree per pass: the service is tested by one
+    # turn, and the dead nodes are restarted one per pass once it answers,
+    # not all within the same second.
+    probed: Set[str] = set()
+
+    def probe_gate(root_id: str, node: Any) -> Callable[[], bool]:
+        def ok() -> bool:
+            if root_id in probed:
+                return False
+            # The node that has been probed least goes first, so the probes
+            # rotate over the dead nodes instead of the first in order
+            # taking every pass.
+            waiting = [c for j in sj._joins.values() if j.root_id == root_id
+                       for c in j.children.values()
+                       if c.last_cause == "infra" and not c.failed and not c.reported]
+            tree_root = _roots.get(root_id)
+            if tree_root is not None and tree_root.last_cause == "infra":
+                waiting.append(tree_root)
+            if waiting and node.probes > min(c.probes for c in waiting):
+                return False
+            probed.add(root_id)
+            return True
+        return ok
+
+    # A turn that has gone quiet outside a tool call.  Its end is seen as
+    # "interrupted" on the next pass, which its own ending requests.
+    if on:
+        for cid in _nodes():
+            info = idle(cid)
+            if info and not info[1] and info[0] >= HUNG_S:
+                if await cancel(cid):
+                    out["cancelled"].append(cid)
+                    _log(sj.root_of(cid), "cancelled_hung", node=cid, idle_s=int(info[0]))
+
+    # A handoff moves the responsibility: the continuation is what is waited
+    # on, followed and reported to from here on.
+    out["followed"] = await _follow_handoffs(set(active_ids()))
+    # Before any parent is resumed: a wake's notice says the reports are in
+    # the conversation, which is false for one that continues another.
+    out["recovered"] = await _recover_reports()
+
+    for parent_id in _bottom_up():
+        join = sj._joins.get(parent_id)
+        if join is None:
+            continue
+        active = set(active_ids())       # fresh: an earlier action starts a turn
+        root = _roots.get(join.root_id)
+        dirty = False
+        for cid, child in list(join.children.items()):
+            if sj.child_state(cid, child, active) != "silent":
+                if child.since is not None or child.busy:
+                    child.since, child.busy, dirty = None, [], True
+                continue
+            before = (child.since, child.pokes, child.probes)
+            action, detail = await _follow_up(
+                cid, child, now, has_parent=True, on=on, outcome=outcome, poke=poke,
+                work=work, slot=slot, root=root, probe_gate=probe_gate(join.root_id, child))
+            if action == "terminal":
+                _fail_child(join, cid, child, detail)
+                out["failed"].append(cid)
+            elif action == "poked":
+                child.started = True
+                active.add(cid)
+                out["poked"].append(cid)
+                # An outage probe is not a retry of the node's work.
+                if root is not None and detail != "infra":
+                    root.retried += 1
+                _log(join.root_id, "poked", node=cid, cause=detail,
+                     attempt=child.probes if detail == "infra" else child.pokes)
+            elif action == "poke_failed":
+                child.error = detail
+                _log(join.root_id, "poke_failed", node=cid, attempt=child.pokes, error=detail)
+            elif action == "busy":
+                _log(join.root_id, "waiting_on_work", node=cid, work=detail)
+            elif action == "resumed":
+                child.started = True
+                active.add(cid)
+                out["resumed"].append(cid)
+                _log(join.root_id, "resumed_after_work", node=cid, resume=child.resumes)
+            dirty = dirty or action in ("terminal", "poked", "poke_failed", "busy", "resumed") \
+                or before != (child.since, child.pokes, child.probes)
+        if root is not None and await _tell_outage(root, now):
+            dirty = True
+
+        st = sj.states(join, active)
+        if (all(s in sj._SETTLED for s in st.values()) and parent_id not in active
+                and now >= join.next_wake_at and slot(parent_id)
+                and not (await outcome(parent_id)).get("elsewhere")):
+            # Removed first: the resumed turn may spawn and register again.
+            sj._joins.pop(parent_id, None)
+            try:
+                await wake(join, sj.notice_text(join, st, True), True)
+            except Exception as exc:  # noqa: BLE001 -- one parent must not stop the others
+                from app.utils.infra_errors import is_infra_error
+                if is_infra_error(exc):
+                    # The service, not the parent: wait and try again, with
+                    # no wake counted.
+                    join.next_wake_at = now + INFRA_PROBE_S
+                    sj._joins.setdefault(parent_id, join)
+                    _log(join.root_id, "wake_deferred", node=parent_id, error=str(exc)[:300])
+                    save(join.root_id)
+                    continue
+                join.wakes += 1
+                _log(join.root_id, "wake_failed", node=parent_id, attempt=join.wakes,
+                     error=str(exc)[:300])
+                if join.wakes < MAX_WAKES:
+                    join.next_wake_at = now + WAKE_DELAYS[
+                        min(join.wakes - 1, len(WAKE_DELAYS) - 1)]
+                    sj._joins.setdefault(parent_id, join)
+                else:
+                    reason = f"could not be resumed after its children finished ({exc})"[:300]
+                    above = next((j for j in sj._joins.values() if parent_id in j.children), None)
+                    if above is not None:
+                        _fail_child(above, parent_id, above.children[parent_id], reason)
+                        out["failed"].append(parent_id)
+                    elif root is not None:
+                        root.failed.append({"id": parent_id, "title": "this conversation",
+                                            "reason": reason})
+                        await _close(join.root_id, "its root could not be resumed")
+                        out["closed"].append(join.root_id)
+            else:
+                out["woken"].append(parent_id)
+                if root is not None and join.root_id == parent_id:
+                    root.resumed, root.since = True, None
+                _log(join.root_id, "woken", node=parent_id,
+                     reported=sum(1 for c in join.children.values() if c.reported),
+                     children=len(join.children))
+            dirty = True
+        if dirty:
+            save(join.root_id)
+
+    # Roots: a tree with no open join has only its root left to finish.
+    for root_id in list(_roots):
+        root = _roots.get(root_id)
+        if root is None:
+            continue
+        if any(j.root_id == root_id for j in sj._joins.values()) \
+                or root_id in set(active_ids()):
+            root.since = None
+            continue
+        if not root.resumed:
+            await _close(root_id, "no child is waited on any more")
+            out["closed"].append(root_id)
+            continue
+        action, detail = await _follow_up(
+            root_id, root, now, has_parent=False, on=on, outcome=outcome, poke=poke,
+            work=work, slot=slot, root=root, probe_gate=probe_gate(root_id, root))
+        await _tell_outage(root, now)
+        if action == "poked":
+            if detail != "infra":
+                root.retried += 1
+            out["poked"].append(root_id)
+            _log(root_id, "poked", node=root_id, cause=detail,
+                 attempt=root.probes if detail == "infra" else root.pokes)
+        elif action == "poke_failed":
+            _log(root_id, "poke_failed", node=root_id, attempt=root.pokes, error=detail)
+        elif action == "busy":
+            _log(root_id, "waiting_on_work", node=root_id, work=detail)
+        elif action == "resumed":
+            out["resumed"].append(root_id)
+            _log(root_id, "resumed_after_work", node=root_id, resume=root.resumes)
+        elif action == "terminal":
+            root.failed.append({"id": root_id, "title": "this conversation", "reason": detail})
+            await _close(root_id, detail)
+            out["closed"].append(root_id)
+            continue
+        elif action == "complete":
+            missing = ""
+            if on and not root.checked:
+                root.checked = True
+                save(root_id)
+                missing = await judge(root_id, list(root.failed))
+            if missing:
+                text = poke_text("incomplete", {"missing": missing}, 1, False)
+                try:
+                    await poke(root_id, "incomplete", text, sj.turn_mode(root_id))
+                    root.retried += 1
+                    out["poked"].append(root_id)
+                    _log(root_id, "poked", node=root_id, cause="incomplete")
+                except Exception as exc:  # noqa: BLE001
+                    _log(root_id, "poke_failed", node=root_id, error=str(exc)[:300])
+                    await _close(root_id, "complete; the completion check could not resume it")
+                    out["closed"].append(root_id)
+                    continue
+            else:
+                await _close(root_id, "complete")
+                out["closed"].append(root_id)
+                continue
+        save(root_id)
+    # Children waiting for a slot under the running cap, last: what this
+    # pass restarted or woke has taken its slot already.
+    await chat_spawn.drain_queue(active_ids)
+    return out
+
+
+# ── what fires a pass ─────────────────────────────────────────────────────
+
+def note_turn_end(conversation_id: Optional[str]) -> None:
+    """Called by the relay when any turn ends.  Never raises."""
+    try:
+        from app.utils import chat_spawn
+        if _auto and _roots and conversation_id and conversation_id in _nodes():
+            request_pass()                 # the pass drains the start queue
+        elif chat_spawn.queued_count():
+            chat_spawn.request_drain()     # a slot may have been freed
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"🧭 SUPERVISOR: turn-end hook failed: {exc!r}")
+
+
+def request_pass() -> None:
+    """Run a pass soon.  A request made while one is running makes it run
+    once more when it has finished."""
+    global _pass_task, _pass_again
+    if _pass_task is not None and not _pass_task.done():
+        _pass_again = True
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    # An empty context: the caller's is some conversation's turn.
+    _pass_task = loop.create_task(_requested(), context=contextvars.Context())
+
+
+async def _requested() -> None:
+    global _pass_again
+    while True:
+        _pass_again = False
+        try:
+            await run_pass()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"🧭 SUPERVISOR: pass failed: {exc!r}")
+        if not _pass_again:
+            return
+
+
+async def _sweep() -> None:
+    while True:
+        await asyncio.sleep(SWEEP_S)
+        try:
+            await claim_orphans()
+            if _roots:
+                await run_pass()
+            else:
+                from app.utils import chat_spawn
+                await chat_spawn.drain_queue()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"🧭 SUPERVISOR: sweep failed: {exc!r}")
+
+
+def ensure_loop() -> None:
+    """Start the sweep in this process and let turn ends request passes."""
+    global _auto, _loop_task, _loop
+    _auto = True
+    if _loop_task is not None and not _loop_task.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _loop = loop
+    _loop_task = loop.create_task(_sweep(), context=contextvars.Context())
+
+
+def on_handoff_committed(source_id: Optional[str]) -> bool:
+    """A person committed a handoff of ``source_id`` (app/api/handoff.py).
+    If it holds a place in a supervised tree, run a pass soon so its
+    continuation takes that place now (``_follow_handoffs``) rather than at
+    the next sweep or turn end.  Callable from any thread; never raises.
+    Returns whether a pass was requested."""
+    try:
+        if not source_id or source_id not in _nodes():
+            return False
+        loop = _loop
+        if loop is None or loop.is_closed():
+            return False
+        loop.call_soon_threadsafe(request_pass)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"🧭 SUPERVISOR: handoff hook failed: {exc!r}")
+        return False
+
+
+async def start() -> List[str]:
+    """Server start: take over the trees a previous process left, and begin
+    the sweep.  Returns the roots taken over.  Never raises."""
+    try:
+        claimed = await claim_orphans()
+        ensure_loop()
+        if _roots:
+            request_pass()
+        return claimed
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"🧭 SUPERVISOR: start failed: {exc!r}")
+        return []
+
+
+# ── one conversation taking another's place ───────────────────────────────
+
+class ReplaceError(RuntimeError):
+    """The replacement was refused; nothing was changed."""
+
+
+def _replace_records(old_id: str, new_id: str) -> str:
+    """Give ``new_id`` the parentage ``old_id`` has, so
+    ``chat_post(chat_id="parent")`` from it reaches whoever waits on
+    ``old_id``.  Returns the replacement's title.  Sync; run off the loop."""
+    from app.utils import chat_post, chat_spawn
+    from app.utils.chat_message_ops import chat_record_lock
+    from app.utils.research_mode import CHILD_FIELD
+    old, new = chat_spawn._load(old_id), chat_spawn._load(new_id)
+    if old is None:
+        raise ReplaceError(f"No conversation found with id {old_id!r}.")
+    if new is None:
+        raise ReplaceError(f"No conversation found with id {new_id!r}.")
+    if old[0] != new[0]:
+        raise ReplaceError("The replacement must be in the same project.")
+    storage = chat_post._storage(new[0])
+    with chat_record_lock(storage):
+        path = storage._chat_file(new_id)
+        raw = storage._read_json(path)
+        if not raw:
+            raise ReplaceError(f"No conversation found with id {new_id!r}.")
+        for key in (chat_spawn.SPAWNED_BY_FIELD, CHILD_FIELD):
+            if old[1].get(key):
+                raw[key] = old[1][key]
+            else:
+                raw.pop(key, None)
+        now = int(time.time() * 1000)
+        raw["_version"] = max(now, int(raw.get("_version") or 0) + 1)
+        storage._write_json(path, raw)
+    return str(raw.get("title") or "untitled")
+
+
+async def replace(old_id: str, new_id: str, *, caller: Optional[str] = None) -> Dict[str, Any]:
+    """``new_id`` takes ``old_id``'s place in its supervised tree: it is the
+    conversation its parent waits on, the one that is restarted or reminded,
+    the one whose report counts, and the one ``old_id``'s own children
+    report to.  ``old_id`` is no longer followed (its turn is not stopped).
+    Its restart budget starts again.  Raises ``ReplaceError``."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    old_id = sj._current((old_id or "").strip())
+    new_id = (new_id or "").strip()
+
+    def check() -> str:
+        nodes = _nodes()
+        if not new_id or new_id == old_id:
+            raise ReplaceError("replacement_id must name a different conversation.")
+        if old_id not in nodes:
+            raise ReplaceError(
+                "That conversation is not waited on in a supervised tree (it may have "
+                "reported or been given up on already, or its tree has closed). Post "
+                "directly to the conversation that needs the result instead.")
+        root_id = sj.root_of(old_id)
+        if caller and caller not in (old_id, new_id) and not (
+                caller in nodes and sj.root_of(caller) == root_id):
+            raise ReplaceError("Only a conversation in that tree, or the replacement "
+                               "itself, may do this.")
+        own = sj._joins.get(old_id)
+        if new_id in nodes and not (own is not None and new_id in own.children):
+            raise ReplaceError("The replacement already has a place in a supervised tree.")
+        above = next((j for j in sj._joins.values() if old_id in j.children), None)
+        if above is not None and above.children[old_id].reported:
+            raise ReplaceError("That conversation has already reported; there is nothing "
+                               "left to take over.")
+        return root_id
+
+    check()
+    title = await asyncio.to_thread(_replace_records, old_id, new_id)
+    root_id = check()                      # a pass may have run meanwhile
+
+    # The replacement was one of old's own children: it leaves that join,
+    # and what is left of the join becomes its own.
+    own = sj._joins.get(old_id)
+    if own is not None and new_id in own.children:
+        del own.children[new_id]
+        mine = sj._joins.get(new_id)
+        if mine is not None:
+            mine.children.update(own.children)
+            own.children.clear()
+        if not own.children:
+            sj._joins.pop(old_id, None)
+    for join in sj._joins.values():
+        child = join.children.get(old_id)
+        if child is not None:              # a fresh start for the replacement
+            child.failed, child.reason, child.error = False, "", ""
+            child.pokes, child.since, child.last_cause = 0, None, ""
+            child.busy, child.resumes, child.started = [], 0, True
+    sj.transfer(old_id, new_id, title)
+    chat_spawn.transfer_root(old_id, new_id)
+    root_id = new_id if root_id == old_id else root_id
+    root = _roots.get(root_id)
+    if root is not None:
+        root.failed = [f for f in root.failed if f.get("id") != old_id]
+        if root_id == new_id:
+            root.pokes, root.since, root.busy = 0, None, []
+    save(root_id)
+    _log(root_id, "replaced", node=old_id, by=new_id, caller=caller or "")
+    if _auto:
+        request_pass()
+    above = next((j.parent_id for j in sj._joins.values() if new_id in j.children), None)
+    waits = sj._joins.get(new_id)
+    return {
+        "replaced": old_id, "by": new_id, "root": root_id, "reportsTo": above,
+        "waitingOn": list(waits.children) if waits is not None else [],
+        "message": (
+            f"\u201c{title}\u201d now holds that place in the tree. "
+            + ("Its report goes to the conversation that was waiting: "
+               'chat_post(chat_id="parent", mode="context") from it. ' if above else
+               "It is the top of the tree: its answer is the run's result. ")
+            + (f"{len(waits.children)} child conversation(s) now report to it. "
+               if waits is not None else "")
+            + "It is restarted or reminded if its turn ends without that; the "
+              "conversation it replaced is no longer followed."),
+    }
+
+
+# ── re-arming nodes that were given up on ─────────────────────────────────
+
+class RetryError(RuntimeError):
+    """Nothing could be retried; nothing was changed."""
+
+
+def _rearm(child: Any) -> None:
+    child.failed, child.reason, child.error = False, "", ""
+    child.pokes, child.probes, child.since, child.last_cause = 0, 0, None, ""
+    child.busy, child.resumes, child.started = [], 0, True
+
+
+def _spawner_sync(conversation_id: str) -> str:
+    from app.utils import chat_spawn
+    loaded = chat_spawn._load(conversation_id)
+    up = loaded[1].get(chat_spawn.SPAWNED_BY_FIELD) if loaded else None
+    return str(up) if isinstance(up, str) and up else ""
+
+
+async def retry(conversation_id: str, node_ids: Optional[List[str]] = None, *,
+                caller: Optional[str] = None) -> Dict[str, Any]:
+    """Re-arm the failed nodes of a tree, in place.  ``conversation_id`` is
+    any conversation of the tree or one failed node; ``node_ids`` narrows
+    it.  Each node's budget starts again and the next pass restarts it.  A
+    node whose parent has already been resumed without it is waited on by
+    that parent again, so the parent is woken once more when it reports.
+    Raises ``RetryError`` when no tree is found.
+
+    Given-up was terminal before this: ``replace`` refuses a failed node and
+    ``adopt`` re-arms one only when its parent's join has closed, so a
+    branch lost to an outage under a still-waiting parent had no supervised
+    way back (reported 2026-12-01)."""
+    from collections import OrderedDict
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    cid = sj._current((conversation_id or "").strip())
+    root_id = sj.root_of(cid)
+    if root_id not in _roots:
+        root_id = next((r for r, rt in _roots.items()
+                        if any(f.get("id") == cid for f in rt.failed)), "")
+    if not root_id:
+        raise RetryError("That conversation is not in a supervised tree (its tree may have "
+                         "closed; adopt it first).")
+    root = _roots[root_id]
+    wanted = {sj._current(n) for n in (node_ids or []) if n}
+    rearmed: List[str] = []
+    for join in sj._joins.values():
+        if join.root_id != root_id:
+            continue
+        for nid, child in join.children.items():
+            if child.failed and (not wanted or nid in wanted):
+                _rearm(child)
+                rearmed.append(nid)
+    in_joins = {nid for j in sj._joins.values() if j.root_id == root_id for nid in j.children}
+    for f in list(root.failed):
+        nid = str(f.get("id") or "")
+        if (not nid or nid == root_id or nid in in_joins or nid in rearmed
+                or (wanted and nid not in wanted)):
+            continue
+        parent = str(f.get("parent") or "") or await asyncio.to_thread(_spawner_sync, nid)
+        if not parent:
+            continue
+        parent = sj._current(parent)
+        join = sj._joins.get(parent)
+        if join is None:
+            join = sj._joins[parent] = sj._Join(parent, OrderedDict(), root_id=root_id,
+                                                mode=sj.turn_mode(parent))
+        join.children[nid] = sj._Child(title=str(f.get("title") or "untitled"))
+        chat_spawn.restore_tree(root_id, [nid])
+        rearmed.append(nid)
+    not_found = sorted(wanted - set(rearmed))
+    if not rearmed:
+        raise RetryError("No failed node to retry" + (f": {', '.join(not_found)} are not failed "
+                                                     "nodes of that tree." if not_found else "."))
+    root.failed = [f for f in root.failed if f.get("id") not in rearmed]
+    save(root_id)
+    _log(root_id, "retried", nodes=rearmed, caller=caller or "")
+    if _auto:
+        request_pass()
+    return {"root": root_id, "retried": rearmed, "notFound": not_found,
+            "message": (f"{len(rearmed)} node(s) re-armed; each is restarted by the next pass "
+                        "with a fresh budget, and its parent is resumed again when it reports."
+                        + (f" Not failed nodes of this tree: {', '.join(not_found)}."
+                           if not_found else ""))}
+
+
+# ── stopping a child ──────────────────────────────────────────────────────
+
+class RetireError(RuntimeError):
+    """The child was not retired; nothing was changed."""
+
+
+async def _default_retire_cancel(conversation_id: str) -> bool:
+    from app.agents import chat_turn_relay
+    return await chat_turn_relay.cancel_turn(conversation_id, RETIRE_REASON)
+
+
+async def retire(conversation_id: str, *, caller: Optional[str] = None,
+                 cancel: Optional[Callable[[str], Awaitable[bool]]] = None) -> Dict[str, Any]:
+    """Stop a child's turn and settle it as not delivering: its parent is
+    resumed without it and it is never restarted.  For a duplicate (a
+    child replaced by another) or work no longer wanted.  The caller must
+    be in the same tree.  A pending join of its own is dropped: its
+    children are no longer followed.  Raises ``RetireError``."""
+    from app.utils import spawn_join as sj
+    cid = sj._current((conversation_id or "").strip())
+    above = next((j for j in sj._joins.values() if cid in j.children), None)
+    if above is None:
+        raise RetireError("That conversation is not a child waited on in a supervised tree.")
+    root_id = above.root_id
+    if caller and caller != cid and not (caller in _nodes() and sj.root_of(caller) == root_id):
+        raise RetireError("Only a conversation in that tree may retire one of its children.")
+    child = above.children[cid]
+    if child.reported:
+        raise RetireError("That conversation has already reported; there is nothing to stop.")
+    stopped = await (cancel or _default_retire_cancel)(cid)
+    own = sj._joins.pop(cid, None)
+    who = f"the conversation {caller[:8]}" if caller else "chat_supervise"
+    _fail_child(above, cid, child, f"retired by {who}")
+    save(root_id)
+    _log(root_id, "retired", node=cid, caller=caller or "", stopped=stopped,
+         dropped_children=len(own.children) if own else 0)
+    if _auto:
+        request_pass()
+    return {"retired": cid, "root": root_id, "stopped": stopped,
+            "droppedChildren": list(own.children) if own else [],
+            "message": (f"{'Its turn was stopped and it' if stopped else 'It'} is settled as not "
+                        "delivering; its parent is resumed without it and it is not restarted."
+                        + (f" {len(own.children)} child conversation(s) of its own are no "
+                           "longer followed." if own else ""))}
+
+
+def _handed_off_to(conversation_id: str) -> str:
+    """The conversation ``conversation_id`` was handed off to, or "".
+    Sync; run off the loop."""
+    from app.utils import chat_spawn
+    loaded = chat_spawn._load(conversation_id)
+    nxt = loaded[1].get("handedOffTo") if loaded else None
+    if not isinstance(nxt, str) or not nxt or nxt == conversation_id:
+        return ""
+    return nxt if chat_spawn._load(nxt) is not None else ""
+
+
+def _took_over_text(old_id: str, res: Dict[str, Any]) -> str:
+    from app.utils.ziya_links import chat_link
+    lines = [f"{NOTICE_PREFIX}: this conversation has taken over a place in an unattended "
+             "run. The user did not type this.]",
+             f"It continues {chat_link(old_id)} by handoff, and that conversation's "
+             "responsibilities are now this one's."]
+    if res.get("reportsTo"):
+        lines.append("The conversation that started it is waiting for the result: when the "
+                     'assignment is finished, post it with chat_post(chat_id="parent", '
+                     'mode="context").')
+    else:
+        lines.append("It was the top of the run: the answer given here is the run's result.")
+    if res.get("waitingOn"):
+        lines.append(f"{len(res['waitingOn'])} child conversation(s) now report here, and "
+                     "this conversation is resumed when they have finished. A report that "
+                     "arrived before the handoff is a post in the previous conversation.")
+    return "\n".join(lines)
+
+
+async def _follow_handoffs(active: Set[str]) -> List[str]:
+    """A node that was handed off (by a person or by the harness) is
+    replaced by its continuation.  Returns the continuations."""
+    from app.utils import spawn_join as sj
+    followed: List[str] = []
+    for cid in list(_nodes()):
+        if cid in active or cid in _not_followed:
+            continue
+        nxt = await asyncio.to_thread(_handed_off_to, cid)
+        if not nxt:
+            continue
+        if sj._current(cid) == nxt:
+            # Already followed (an adopt resolved the root through this
+            # handoff): nothing to move, and not an error to log every pass.
+            _not_followed.add(cid)
+            continue
+        try:
+            res = await replace(cid, nxt)
+        except ReplaceError as exc:
+            _not_followed.add(cid)
+            _log(sj.root_of(cid), "handoff_not_followed", node=cid, to=nxt, why=str(exc)[:200])
+            continue
+        followed.append(nxt)
+        _log(res["root"], "followed_handoff", node=cid, to=nxt)
+        try:
+            await asyncio.to_thread(sj._write_notice, nxt, _took_over_text(cid, res),
+                                    title=NOTICE_TITLE, flag=NOTICE_FLAG)
+        except Exception as exc:  # noqa: BLE001 -- the place has moved regardless
+            logger.debug(f"🧭 SUPERVISOR: could not tell {nxt[:8]} it took over: {exc!r}")
+    return followed
+
+
+async def _recover_reports() -> List[str]:
+    """Each node that continues another conversation is given, once, the
+    reports left behind in the segments before it
+    (auto_handoff.recover_stranded).  Returns the nodes that received any."""
+    from app.utils import auto_handoff
+    from app.utils import spawn_join as sj
+    got: List[str] = []
+    for cid in sorted(_nodes() - _reports_checked):
+        _reports_checked.add(cid)
+        try:
+            res = await asyncio.to_thread(auto_handoff.recover_stranded, cid)
+        except Exception as exc:  # noqa: BLE001 -- the pass carries on
+            logger.warning(f"🧭 SUPERVISOR: report recovery failed for {cid[:8]}: {exc!r}")
+            continue
+        if res.get("carried") or res.get("located"):
+            got.append(cid)
+            _log(sj.root_of(cid), "reports_recovered", node=cid,
+                 carried=res.get("carried", 0), located=res.get("located", 0))
+    return got
+
+
+# ── adopting a tree that was never supervised ─────────────────────────────
+
+class AdoptError(RuntimeError):
+    """The tree cannot be adopted; nothing was changed."""
+
+
+def _live_sync(conversation_id: str) -> str:
+    """The conversation that holds ``conversation_id``'s role now: through
+    automatic handoffs on the records, replacements in memory
+    (``sj._current``) and handoffs a person committed (``handedOffTo``), in
+    any order and however many.  Sync; run off the loop.
+
+    ``chat_post`` follows only the first two: a handoff the user committed
+    leaves the source as the conversation its children report to.  A
+    supervised tree follows all three (``_follow_handoffs``), and adopt must
+    agree with it, or the adopted tree is rooted at a conversation that can
+    no longer run beside the one the handoff made (reported 2026-12-01: two
+    overlapping trees, the second rooted at a predecessor over its context
+    limit, whose handoff then could not be followed)."""
+    from app.utils import chat_post
+    from app.utils import spawn_join as sj
+    cur, seen = conversation_id, set()
+    while cur not in seen and len(seen) < 100:
+        seen.add(cur)
+        nxt = sj._current(chat_post._follow_auto_handoff(cur))
+        if nxt == cur:
+            nxt = _handed_off_to(cur)
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _inherit_parentage(old_id: str, new_id: str) -> None:
+    """A person-committed handoff copies no ``spawnedBy``; give the
+    continuation its source's so ``chat_post(chat_id="parent")`` from it
+    reaches the waiting conversation.  Sync; run off the loop."""
+    from app.utils import chat_spawn
+    old, new = chat_spawn._load(old_id), chat_spawn._load(new_id)
+    if (old and new and old[1].get(chat_spawn.SPAWNED_BY_FIELD)
+            and not new[1].get(chat_spawn.SPAWNED_BY_FIELD)):
+        _replace_records(old_id, new_id)
+
+
+def _adopt_scan(conversation_id: str) -> Tuple[str, List[Tuple[str, List[Dict[str, Any]]]],
+                                              List[Tuple[str, str]]]:
+    """``(root_id, [(parent_id, [{id, title, reported}])], takeovers)``,
+    parents before their descendants; ``takeovers`` are the
+    ``(source, continuation)`` pairs of person-committed handoffs the scan
+    resolved through.  Sync; run off the loop."""
+    from app.storage.chats import ChatStorage
+    from app.utils import chat_post, chat_spawn
+    from app.utils.paths import get_project_dir
+
+    loaded = chat_spawn._load(conversation_id)
+    if loaded is None:
+        raise AdoptError(f"No conversation found with id {conversation_id!r}.")
+    seen: Set[str] = set()
+    while loaded[1].get("id") not in seen:
+        seen.add(loaded[1].get("id"))
+        rec = loaded[1]
+        up = rec.get("spawnedBy")
+        if not up and rec.get("branchedFrom"):
+            # A handoff continuation has no spawnedBy of its own; the tree
+            # is its source's.  Recognised by its own lineageKind or by the
+            # source naming it as the continuation.
+            cand = chat_spawn._load(str(rec["branchedFrom"]))
+            if cand is not None and (rec.get("lineageKind") == "handoff"
+                                     or cand[1].get("handedOffTo") == rec.get("id")):
+                loaded = cand
+                continue
+        above = chat_spawn._load(str(up)) if up else None
+        if above is None:
+            break
+        loaded = above
+    project_id, top = loaded
+    from app.utils import spawn_join as sj
+    takeovers: List[Tuple[str, str]] = []
+
+    def live(cid: str) -> str:
+        out = _live_sync(cid)
+        if out != cid and sj._current(chat_post._follow_auto_handoff(cid)) != out:
+            takeovers.append((cid, out))
+        return out
+    root_id = live(top["id"])
+
+    by_parent: Dict[str, List[Any]] = {}
+    for s in ChatStorage(get_project_dir(project_id)).list_summaries():
+        parent = getattr(s, "spawnedBy", None)
+        if parent:
+            by_parent.setdefault(parent, []).append(s)
+
+    def reporters(*ids: str) -> Set[str]:
+        out: Set[str] = set()
+        for cid in ids:
+            rec = chat_spawn._load(cid)
+            for m in (rec[1].get("messages") or []) if rec else []:
+                post = m.get("peerPost") if isinstance(m, dict) else None
+                if isinstance(post, dict) and not m.get("spawnJoin") and not m.get(NOTICE_FLAG):
+                    out.add(str(post.get("fromChatId")))
+        return out
+
+    plan: List[Tuple[str, List[Dict[str, Any]]]] = []
+    queue, done = [top["id"]], set()
+    while queue:
+        raw_parent = queue.pop(0)
+        if raw_parent in done:
+            continue
+        done.add(raw_parent)
+        kids = sorted(by_parent.get(raw_parent) or [],
+                      key=lambda s: (getattr(s, "createdAt", 0) or 0, s.id))
+        if not kids:
+            continue
+        owner = live(raw_parent)
+        posted = reporters(*{raw_parent, owner})
+        entries = []
+        for s in kids:
+            queue.append(s.id)
+            current = chat_post._follow_auto_handoff(s.id)
+            if current != s.id:
+                continue                   # handed off: its continuation is listed too
+            rec = chat_spawn._load(s.id)
+            auto = ((rec[1].get("handoff") or {}).get("auto") or {}) if rec else {}
+            sources = {s.id, str(auto.get("sourceId") or "")}
+            entries.append({"id": s.id, "title": getattr(s, "title", None) or "untitled",
+                            "reported": bool(sources & posted)})
+        if entries:
+            plan.append((owner, entries))
+    if not plan:
+        raise AdoptError("That conversation has no spawned children to supervise.")
+    seen_pairs: Set[Tuple[str, str]] = set()
+    takeovers = [p for p in takeovers if not (p in seen_pairs or seen_pairs.add(p))]
+    return root_id, plan, takeovers
+
+
+async def adopt(conversation_id: str) -> Dict[str, Any]:
+    """Supervise an existing tree.  Its joins are rebuilt from ``spawnedBy``
+    and every child is treated as owing its parent a report; one that
+    already posted to its parent counts as having reported.
+
+    A tree that is already supervised is not refused: children the tree
+    does not hold yet (spawned without ``report=true`` after the join was
+    made, say) are added to it, and the answer says what was added.  A
+    node the tree holds, failed or not, is left as it is: ``retry`` is the
+    action for a given-up node."""
+    from collections import OrderedDict
+    from app.utils import spawn_join as sj
+    root_id, plan, takeovers = await asyncio.to_thread(
+        _adopt_scan, (conversation_id or "").strip())
+    merged = root_id in _roots
+    for old, new in takeovers:
+        # The tree is rooted where the role is; a child's report to its
+        # recorded parent is counted for the continuation.
+        sj._aliases.setdefault(old, new)
+        try:
+            await asyncio.to_thread(_inherit_parentage, old, new)
+        except Exception as exc:  # noqa: BLE001 -- the alias alone makes reports count
+            logger.debug(f"🧭 SUPERVISOR: could not give {new[:8]} {old[:8]}'s parentage: {exc!r}")
+        _not_followed.add(old)
+    added = reported = 0
+    for parent_id, kids in plan:
+        join = sj._joins.get(parent_id)
+        if join is None:
+            join = sj._joins[parent_id] = sj._Join(parent_id, OrderedDict(), root_id=root_id)
+        for k in kids:
+            if k["id"] in join.children:
+                continue
+            join.children[k["id"]] = sj._Child(title=k["title"], reported=k["reported"])
+            added += 1
+            reported += 1 if k["reported"] else 0
+    if merged and not added:
+        return {"root": root_id, "adopted": False,
+                "message": "That tree is already supervised, and it holds every child found. "
+                           "Use action='retry' for nodes it gave up on."}
+    _roots.setdefault(root_id, _Root(root_id))
+    save(root_id)
+    _log(root_id, "adopted", joins=len(plan), children=added, reported=reported, merged=merged)
+    for old, new in takeovers:
+        _log(root_id, "followed_handoff", node=old, to=new, via="adopt")
+    ensure_loop()
+    request_pass()
+    return {"root": root_id, "adopted": True, "merged": merged, "joins": len(plan),
+            "children": added, "reported": reported,
+            "message": ((f"Added {added} conversation(s) to the supervised tree; "
+                         if merged else
+                         f"Supervising {added} conversation(s) under {len(plan)} parent(s); ")
+                        + f"{reported} had already reported. The ones that have not are "
+                        "restarted or reminded, and each parent is resumed when its "
+                        "children have settled.")}
+
+
+def status(conversation_id: Optional[str] = None, compact: bool = False) -> List[Dict[str, Any]]:
+    """The supervised trees in this process (or the one holding
+    ``conversation_id``), for a person or a model to read.  ``compact``
+    gives one summary per tree: counts by state, the failed nodes, the
+    outage if one is current.  A tree of fifty children is otherwise fifty
+    entries with no total (reported 2026-12-01)."""
+    from app.utils import spawn_join as sj
+    active = set(sj._default_active())
+    want = sj.root_of(conversation_id) if conversation_id else None
+    out = []
+    for root_id, root in _roots.items():
+        if want and root_id != want:
+            continue
+        # As the passes left it; the window is the pass's to apply, on the
+        # clock the passes run on.
+        outage = ({"kind": root.outage_kind, "at": root.outage_at}
+                  if root.outage_at is not None else None)
+        if compact:
+            counts: Dict[str, int] = {}
+            joins_n = 0
+            for join in sj._joins.values():
+                if join.root_id != root_id:
+                    continue
+                joins_n += 1
+                for s in sj.states(join, active).values():
+                    counts[s] = counts.get(s, 0) + 1
+            out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
+                        "retried": root.retried, "joins": joins_n, "children": counts,
+                        "failed": list(root.failed), "outage": outage,
+                        "log": str(_log_path(root_id))})
+            continue
+        joins = []
+        for join in sj._joins.values():
+            if join.root_id != root_id:
+                continue
+            joins.append({"parent": join.parent_id, "wakes": join.wakes, "children": [
+                {"id": cid, "title": c.title, "state": sj.child_state(cid, c, active),
+                 "pokes": c.pokes, "probes": c.probes, "lastCause": c.last_cause,
+                 "reason": c.reason, "waitingOn": list(c.busy)}
+                for cid, c in join.children.items()]})
+        out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
+                    "checked": root.checked, "retried": root.retried,
+                    "failed": list(root.failed), "outage": outage, "joins": joins,
+                    "log": str(_log_path(root_id))})
+    return out

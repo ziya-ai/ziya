@@ -283,7 +283,11 @@ def record_turn(conversation_id: Optional[str], project_root: Optional[str],
                 if _cited_in(text, ref):
                     _add_use(ref, "cited", turn)
                     cited += 1
-        if not (pickups or cited):
+        # Staleness for the context budget: a context file a tool read, or
+        # that the reply names, was used this turn.
+        from app.utils.context_budget import touch_from_turn
+        touched = touch_from_turn(chat, pickups, text, turn)
+        if not (pickups or cited or touched):
             return {"picked_up": 0, "read": 0, "cited": 0}
         _save(storage, chat_file, chat, refs)
         logger.info(f"📎 REFERENCES: turn {turn} of {conversation_id[:8]}: "

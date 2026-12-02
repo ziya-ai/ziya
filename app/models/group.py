@@ -14,9 +14,8 @@ class ChatGroup(BaseModel):
     # (folderSyncApi.ts); declared so ChatGroupStorage.create/update and
     # the conversation-organisation tools can set it first-class.
     parentId: Optional[str] = None
-    # Server-side "pin to top".  Set by the conversation_organize tools;
-    # the sidebar's own pins are browser-local (localStorage) and this
-    # flag is only honoured once the frontend reads it.
+    # "Pin to top".  Set by the sidebar (through the folder bulk-sync) and
+    # by the conversation_organize tools; the sidebar reads it.
     pinned: Optional[bool] = None
     defaultContextIds: List[str] = []
     defaultSkillIds: List[str] = []
@@ -30,6 +29,8 @@ class ChatGroup(BaseModel):
     # Conversations in this folder with no conversation-level pin inherit
     # it.  None = inherit project → server default.
     modelPreference: Optional[str] = None
+    # Saved per-folder research selectors (see Chat.researchPreference).
+    researchPreference: Optional[Dict[str, str]] = None
     # TaskPlan fields — None for regular folders. See design/newux-context.md.
     taskPlan: Optional[Dict[str, Any]] = None
 
@@ -52,6 +53,8 @@ class ChatGroupUpdate(BaseModel):
     pinned: Optional[bool] = None
     # Saved per-folder model pin (see ChatGroup.modelPreference).
     modelPreference: Optional[str] = None
+    # Saved per-folder research selectors (see Chat.researchPreference).
+    researchPreference: Optional[Dict[str, str]] = None
 
 class ChatGroupsFile(BaseModel):
     """The _groups.json file structure."""

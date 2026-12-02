@@ -53,12 +53,13 @@ pattern, applied to the SSE chat path.
 
 import asyncio
 import json
+import os
 import threading
 import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, AsyncIterator, Deque, Dict, List, Optional, Set
+from typing import Any, AsyncGenerator, AsyncIterator, Deque, Dict, List, Optional, Set, Tuple
 
 from app.agents import chat_turn_store as _store
 from app.config.env_registry import ziya_env
@@ -127,7 +128,7 @@ class _Turn:
         "dropped", "subscribers", "done", "cancelled", "error", "started_at",
         "finished_at", "headers", "holds", "grace_task", "retention_task",
         "ran_tool", "end_reason", "checkpoint_task", "snap_seq", "saved_seq",
-        "save_mutex", "server_authored",
+        "save_mutex", "server_authored", "last_frame_at",
     )
 
     def __init__(self, conversation_id: str, headers: Optional[Dict[str, str]],
@@ -147,6 +148,8 @@ class _Turn:
         self.cancelled = False
         self.error: Optional[str] = None
         self.started_at = time.time()
+        # When the source last produced a frame (spawn_supervisor's hung check).
+        self.last_frame_at = self.started_at
         self.finished_at: Optional[float] = None
         self.headers: Dict[str, str] = dict(headers or {})
         self.holds: Set[str] = set()
@@ -224,6 +227,7 @@ async def _publish(turn: _Turn, frame: str) -> None:
     partition the frame sequence exactly (nothing twice, nothing lost)."""
     async with _lock:
         _record(turn, frame)
+        turn.last_frame_at = time.time()
         queues = list(turn.subscribers)
         _schedule_checkpoint(turn)
     for q in queues:
@@ -246,6 +250,11 @@ async def _finish(turn: _Turn) -> None:
     for q in queues:
         q.put_nowait(_END)
     await _checkpoint_now(turn)
+    # A turn of a supervised spawn tree ending is what moves the tree on
+    # (app/utils/spawn_supervisor.py).  After the checkpoint, so the record
+    # the supervisor reads is the finished one.  Never raises.
+    from app.utils import spawn_supervisor
+    spawn_supervisor.note_turn_end(turn.conversation_id)
 
 
 async def _drop_after(turn: _Turn, delay: float) -> None:
@@ -304,7 +313,7 @@ async def _checkpoint_now(turn: _Turn) -> None:
         turn.snap_seq += 1
         seq = turn.snap_seq
         status = {**turn.status(), "subscribers": 0, "headers": dict(turn.headers),
-                  "boot_id": _BOOT_ID}
+                  "boot_id": _BOOT_ID, "pid": os.getpid()}
         frames = list(turn.frames)
         dropped = turn.dropped
     try:
@@ -322,7 +331,9 @@ def _from_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     st["held"] = False
     st["hold_reasons"] = []
     st["persisted"] = True
-    st["interrupted"] = False
+    # True on a record the boot sweep already closed
+    # (chat_turn_store.mark_interrupted).
+    st["interrupted"] = bool(rec.get("interrupted"))
     if rec.get("active"):
         st["active"] = False
         st["cancelled"] = True
@@ -648,6 +659,38 @@ def active_conversation_ids() -> List[str]:
     """Conversations with a turn still running in this process (the update
     chip restarts the server only when there are none)."""
     return [cid for cid, t in list(_turns.items()) if not t.done]
+
+
+def active_statuses() -> List[Dict[str, Any]]:
+    """Status of every turn still running in this process.
+
+    In memory only, so it is cheap enough to poll: browsers use it to find
+    server-started turns and attach to them (spinner, live text, Stop).
+    """
+    return [t.status() for t in list(_turns.values()) if not t.done]
+
+
+def idle_info(conversation_id: Optional[str]) -> Optional[Tuple[float, bool]]:
+    """``(seconds since the last frame, held)`` for a server-authored turn
+    running in this process; None for anything else.  A held turn is in a
+    tool call or waiting on a person, which bounds its own wait."""
+    turn = _turns.get(conversation_id) if conversation_id else None
+    if turn is None or turn.done or not turn.server_authored:
+        return None
+    return time.time() - turn.last_frame_at, bool(turn.holds)
+
+
+def has_viewer(conversation_id: Optional[str]) -> bool:
+    """False only for a running server-authored turn with no subscriber.
+
+    A browser-started turn always counts as viewed (it keeps its own
+    disconnect grace timer).  The diff-apply hold asks this: with nobody
+    attached there is nobody to click Apply.
+    """
+    turn = _turns.get(conversation_id) if conversation_id else None
+    if turn is None or turn.done or not turn.server_authored:
+        return True
+    return bool(turn.subscribers)
 
 
 async def shutdown_all() -> None:

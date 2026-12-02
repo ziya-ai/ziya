@@ -20,7 +20,9 @@ from app.utils.ziya_links import chat_link
 class ChatPostInput(BaseModel):
     chat_id: str = Field(..., description=(
         "conversationId to post INTO (from chat_list / chat_search).  Any "
-        "project.  Not the current conversation."))
+        "project.  Not the current conversation.  'parent' names the "
+        "conversation that started this one with chat_spawn (a child "
+        "reporting its findings)."))
     text: str = Field(..., description=(
         f"The message (markdown, up to {MAX_POST_CHARS} characters).  Write it to "
         "stand alone: the reader has none of this conversation's context."))

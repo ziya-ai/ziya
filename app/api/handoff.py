@@ -261,6 +261,12 @@ def commit_handoff(project_id: str, chat_id: str, body: CommitBody):
                             "updatedAt": now, "generatedAt": draft.get("generatedAt") or now,
                             "sourceMessageCount": src_count}
     _save(storage, project_id, src, now)
+    # A source that holds a place in a supervised spawn tree (a parent
+    # waiting on reporting children, or such a child): the continuation
+    # takes that place on the next supervisor pass; ask for one now rather
+    # than at the next sweep (design/spawn-supervisor.md, "Replace").
+    from app.utils import spawn_supervisor
+    spawn_supervisor.on_handoff_committed(chat_id)
 
     logger.info(f"⇢ handoff: {chat_id[:8]} ({src_count} msgs) → {child_id[:8]} "
                 f"'{child['title']}' ({len(document)} chars)")

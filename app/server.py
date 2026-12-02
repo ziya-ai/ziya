@@ -362,7 +362,7 @@ def _inject_task_results(processed_chat_history: List, conversation_id: str) -> 
             processed_chat_history.insert(idx, synth)
 
 
-def build_messages_for_streaming(question: str, chat_history: List, files: List, conversation_id: str, use_langchain_format: bool = False, system_prompt_addition: str = "", model_override: Optional[str] = None, skill_catalog_names: "set | None" = None) -> List:
+def build_messages_for_streaming(question: str, chat_history: List, files: List, conversation_id: str, use_langchain_format: bool = False, system_prompt_addition: str = "", model_override: Optional[str] = None, skill_catalog_names: "set | None" = None, research_mode: Any = None, background: bool = False) -> List:
     """
     Build messages for streaming using the extended prompt template.
     This centralizes message construction to avoid duplication.
@@ -428,6 +428,21 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
                 p for p in (_handoff_turn_part, _tracked_notice) if p)
     except Exception as e:
         logger.warning(f"Tracked-file notice failed (non-fatal): {e}")
+
+    # Budget for the files the system added (inherited from a spawning
+    # conversation, written by this one, added by the model).  Over the
+    # project's system_context_ratio the stalest are set aside as one-line
+    # handles; the notice rides with the volatile turn part.  See
+    # app/utils/context_budget.py and design/context-scopes.md.
+    try:
+        from app.utils.context_budget import apply_for_turn
+        files, _budget_notice = apply_for_turn(
+            conversation_id, files, question, chat_history, model_override=model_override)
+        if _budget_notice:
+            _handoff_turn_part = "\n\n".join(
+                p for p in (_handoff_turn_part, _budget_notice) if p)
+    except Exception as e:
+        logger.warning(f"Context budget failed (non-fatal): {e}")
 
     # References this conversation depends on -- URLs, files, PDFs, other
     # threads it pinned or that tools picked up (design/conversation-
@@ -591,6 +606,7 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
         conv_start_ts=conv_start_ts,
         conversation_id=conversation_id,
         skill_catalog_names=skill_catalog_names,
+        research_mode=research_mode,
     )
 
     logger.debug(f"🎯 PRECISION_SYSTEM: Built {len(messages)} messages with {len(files)} files preserved")
@@ -813,6 +829,25 @@ async def lifespan(app: FastAPI):
     from app.utils import update_watch as _update_watch
     if _update_watch.server_attached():
         asyncio.create_task(_update_watch.run_forever())
+
+    # Server-started turns the previous process left running (a crash, a
+    # kill, the machine losing power) are marked interrupted, so their
+    # rows show a warning instead of nothing (app/utils/server_turn.py).
+    # Off the loop; never raises.
+    try:
+        from app.utils.server_turn import mark_interrupted_server_turns
+        asyncio.create_task(asyncio.to_thread(mark_interrupted_server_turns))
+    except Exception as e:
+        logger.warning(f"Interrupted-turn sweep failed to start (non-fatal): {e}")
+
+    # Trees of chat_spawn(report=true) conversations a previous process left
+    # unfinished are taken over, and the supervisor's sweep begins
+    # (app/utils/spawn_supervisor.py).  start() never raises.
+    try:
+        from app.utils import spawn_supervisor
+        asyncio.create_task(spawn_supervisor.start())
+    except Exception as e:
+        logger.warning(f"Spawn supervisor failed to start (non-fatal): {e}")
 
     # Optional extras after an upgrade (app/utils/extras_registry.py): adopt
     # extras found installed as opted in, and re-install any opted-in extra
@@ -1616,6 +1651,12 @@ async def chat_endpoint(request: Request):
                     'modelOverrides': body.get('modelOverrides', {}),
                     'preferredToolIds': body.get('preferredToolIds', []),
                     'modelSelection': model_selection,
+                    # Rigor / evidence / posture / output, resolved by the
+                    # client per selector (design/research-modes.md).
+                    'researchMode': body.get('researchMode') or {},
+                    # What the sending window's file tree has checked for
+                    # this conversation (app/utils/conversation_selection.py).
+                    'selection': body.get('selection'),
                     # A background turn (the handoff drawer's draft request)
                     # runs beside the conversation's own turn: no diff-apply
                     # hold, and stream_chunks is told (app/utils/background_turn.py).
@@ -2075,10 +2116,26 @@ async def stream_chunks(body):
     
     files = body.get("config", {}).get("files", [])
     conversation_id = body.get("conversation_id")
+    # The file selection belongs to the conversation, not to the window that
+    # sent the turn (app/utils/conversation_selection.py).  Resolved before
+    # anything reads ``files``, and written back because the body is read
+    # again further down.
+    from app.utils.conversation_selection import resolve_turn_files
+    files = await asyncio.to_thread(resolve_turn_files, conversation_id, files, body)
+    body.setdefault("config", {})["files"] = files
+    # chat_spawn gives its children the file selection of the turn that
+    # spawned them; a server-started turn has no window to take one from.
+    from app.utils.chat_spawn import note_turn_files
     # A background turn shares the conversation with a turn that may still be
-    # running; it must not touch that turn's feedback or diff-apply state.
+    # running; it must not touch that turn's feedback, diff-apply state, file
+    # selection or server-started mark.
     from app.utils import background_turn
     _background = background_turn.in_config(body)
+    # A server-started turn carries no selection and must not replace the
+    # one a window last sent.
+    if not _background:
+        note_turn_files(conversation_id, files, server_started=bool(
+            body.get("config", {}).get("server_started")))
     # A new turn starts with a clean feedback slate.  Feedback a dead turn
     # left behind was already recovered by the frontend as its own message
     # (FeedbackRecoveryWatcher); re-injecting it here delivered it twice, and
@@ -2110,6 +2167,19 @@ async def stream_chunks(body):
             _resolved = resolve_override_endpoint(pinned_model)
             if _resolved and _resolved != ziya_env("ZIYA_ENDPOINT"):
                 pinned_endpoint = _resolved
+
+    # Research mode (design/research-modes.md).  None at the default
+    # selectors, which every consumer treats as the behaviour before them.
+    # A background turn runs beside the conversation's own and takes none.
+    from app.utils.research_mode import from_request as research_mode_from_request
+    research_mode = (
+        None if _background
+        else research_mode_from_request(body.get("config", {}).get("researchMode")))
+    # Kept for a parent resumed by its children's join (app/utils/spawn_join.py):
+    # that turn is server-started and would otherwise read only the saved mode.
+    if not _background:
+        from app.utils.spawn_join import note_turn_mode
+        note_turn_mode(conversation_id, research_mode)
     
     # Use request-scoped context (set by ProjectContextMiddleware) if no explicit body param.
     # Fall back to body param for backwards compatibility with older frontends.
@@ -2247,6 +2317,8 @@ async def stream_chunks(body):
                     system_prompt_addition=system_prompt_addition,
                     model_override=pinned_model,
                     skill_catalog_names=_bench_catalog_names,
+                    research_mode=research_mode,
+                    background=_background,
                 )
                 logger.debug(f"🔍 DIRECT_STREAMING_PATH: Built {len(messages)} messages with full context")
                 
@@ -2266,6 +2338,9 @@ async def stream_chunks(body):
                     f"profile={aws_profile}, region={current_region}, "
                     f"model_override={pinned_model}, "
                     f"endpoint_override={pinned_endpoint}")
+                # Read by the turn-end completeness gate
+                # (app/utils/research_gate.py).
+                executor.research_mode = research_mode
                 
                 # Apply per-request model overrides from active skills
                 if model_overrides:

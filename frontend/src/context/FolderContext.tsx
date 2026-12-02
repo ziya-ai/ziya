@@ -14,6 +14,7 @@ import {
   measureForAutoAdd, TokenMeasure,
 } from '../utils/autoAddTokenLimit';
 import { resolveDocSeed } from '../utils/docSeedDismissal';
+import { backendAutoAdded } from '../utils/autoAddedContext';
 
 // convertToTreeData does a full recursive rebuild of the whole folder tree.
 // Calling it synchronously (as part of a setState) competes directly with
@@ -1239,6 +1240,11 @@ export const FolderProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         addedToApply = allowed;
       }
 
+      // Files the system checked are remembered as auto-added, so the
+      // "Remove N auto-added" button offers them.  Read before the update
+      // below: a file the user had already checked stays the user's.
+      const autoHeritage = backendAutoAdded(addedToApply, checkedKeysRef.current, reason);
+
       // Update checkedKeys: union of (existing - removed) + added.
       setCheckedKeys(prev => {
         const removedSet = new Set(removed);
@@ -1248,6 +1254,15 @@ export const FolderProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         });
         return newKeys;
       });
+
+      if (autoHeritage.length > 0) {
+        setAutoAddedFiles(prev => {
+          const next = new Set(prev);
+          autoHeritage.forEach(p => next.add(p));
+          setTabState('ZIYA_AUTO_ADDED_FILES', JSON.stringify([...next]));
+          return next;
+        });
+      }
 
       const reasonLabel = reason ? ` (${reason})` : '';
       console.log(

@@ -1,245 +1,220 @@
-# Model-Spawned Subthreads
+# Model-Spawned Child Conversations
 
-Status: **design** (direction accepted 2026-09-24, unbuilt). Builds on
-`design/bead-branching.md` (bead links between conversations) and
-`design/conversation-handoff.md` (turn prelude, scoped retrieval).
+Status: **design accepted 2026-11-18; build in progress** (see "Build order").
+Replaces the 2026-09-24 "subthread" design (own lineage kind, hidden parent
+prefix, proposal tile, report/read tools, `spawned` bead status), which was
+rejected: see "Rejected".
 
-## Goal
+Builds on `design/conversation-post.md` (`start_server_turn`),
+`design/conversation-handoff.md` (handoff document, predecessor chain) and
+`design/conversation-single-writer.md` ("Turn authorship").
 
-When the model sees that a conversation holds N separable pieces of work
-("there are seven things here"), it can break them out. Each piece becomes a
-**child conversation**:
+## Requirement
 
-- linked back to the parent and nested under it in the sidebar;
-- tracked by the parent through beads;
-- run for **one turn**, then waiting for input like any other conversation.
+A spawned child is exactly what the user gets by forking the parent, typing
+an instruction and pressing Enter, done for N children at once and nested
+under the parent.
 
-## Principle: a subthread is a conversation, not a task
+The case: the model lists five directions; the user says "pursue all five";
+five conversations appear under the parent, each already working.
 
-Everything is inspectable, and every piece of background work can be entered
-as a conversation. So a subthread is not a task run, a delegate or a worker.
-It is an ordinary conversation whose first turn was started by the server
-instead of by a user pressing Enter. There is no unattended mode. After that
-first turn the child waits. If the model thinks the item is finished it says
-so and sends the parent a signal (below), but the child stays open for the
-user.
+**Indistinguishable while running and after.** From the moment it is created
+a child shows in the sidebar under its parent with the running spinner.
+Opened mid-turn it streams live with Stop, mid-turn feedback, consent prompts
+and Apply. When it finishes it gets the unread check. Afterwards the user can
+continue it, fork it, hand it off, or have it spawn children of its own. Any
+difference from a browser-started turn is a bug, not an accepted gap.
 
-The task-card runtime, E4/E6 in `design/unified-task-faces.md` and
-TaskBinding are **not** part of this design.
+**One deliberate difference: the row glyph.** A spawned child's row leads
+with the spawn glyph (`SpawnGlyph`, a sprout) instead of the fork glyph or
+the ⛓ of a handoff continuation. Its record kind is chosen by parent size,
+so siblings of one call could otherwise carry different glyphs, and a
+handoff-style child read as a continuation of a handed-off parent. It gets
+no chain ordinal. The marker is driven by `spawnedBy` on the summary.
 
-## Decisions
+## The child record
 
-| # | Question | Decision |
+Built from the two existing kinds, chosen by parent size. No new
+`lineageKind`.
+
+| Parent replay | Child | Record |
 |---|---|---|
-| 1 | What runs a child's first turn | The normal server turn function (Turn authorship, `conversation-single-writer.md`), called with no overrides. The same path every conversation uses. |
-| 2 | Child's starting context | The **full parent transcript**, frozen at the spawn point, is sent to the model. It is **not** shown in the child's message list, which starts with the brief. The child UI shows a backlink ("from *Parent*, where you raised *X*"). Reducing cost comes later. |
-| 3 | Approval | The model's judgement: it may show a review step (human in the loop) or spawn directly. The prompt coaching says **usually show the review step**, and spawn directly only when the user has already asked for the breakout in plain terms. |
-| 4 | When a child finishes | The parent's bead closes. The child's summary becomes **pending**. The parent is told on its **next natural turn** and reads the summary on demand. Nothing is pushed into the parent's transcript. |
-| 5 | Parent bead status | New status `spawned`. Internal only, hidden from user-facing counts. |
+| ≤ 40% of the child model's context window | fork | as `chat_fork`: `lineageKind="fork"`, copied transcript, `branchedFrom`, `lineageRootId` |
+| > 40% | handoff-style | as a handoff continuation: `lineageKind="handoff"`, empty transcript, `handoff` document (per-turn prelude), `branchedFrom`; the predecessor chain gives it `chat_read` / `recall_tributary` on the parent |
 
-Default nesting depth is **1**: a child cannot spawn children of its own.
+- Either way: plus one **human message** (the instruction), plus a turn.
+- `context: "auto" | "full" | "handoff"` per item overrides the threshold.
+- The parent of handoff-style children is **not** marked `handedOffTo`. It
+  stays live and has N such children.
+- **Handoff document:** one, shared by all handoff-style children of a call:
+  the parent's `handoffDraft` when it has one, else `handoff_document` from
+  the spawn call. Only the instruction differs per child. A call that needs
+  one and has neither is refused with a message saying so.
+- Folder, `contextIds`, `skillIds`, `additionalFiles`, `modelPreference` are
+  copied from the parent, as a fork does. A per-item `model` overrides the
+  pin. The spawning turn's file selection is added to `additionalFiles`
+  (a server-started turn has no window to take it from).
+- A fork copy leaves out messages muted in the parent? **No**: it copies what
+  `chat_fork` copies. Parity with the hand-made fork is the rule.
 
-## Shape
+## Tool
 
-```mermaid
-flowchart LR
-  subgraph P["Parent conversation"]
-    PB["bead 'item k'<br/>status: spawned → completed<br/>child_conversation_id → Ck<br/>summary_state: none|pending|read"]
-  end
-  subgraph C["Child Ck<br/>lineageKind='subthread'<br/>branchedFrom=P, branchedAtMessageIndex=seam"]
-    CR["root bead<br/>origin_* → P / 'item k'"]
-    M1["msg 1: brief (human)"]
-    M2["msg 2: first turn (assistant) — persisted by server"]
-  end
-  PB -- forward link --> C
-  CR -- "backlink: bead_complete → resolve_origin_bead" --> PB
-  P -. "frozen prefix messages[:seam]<br/>(model context only, not displayed)" .-> C
+```
+chat_spawn(
+  items=[{title, instruction, context?, model?}],   # 1..16
+  handoff_document?,
+)
+-> {children: [{conversationId, link, title, kind}]}
 ```
 
-## Spawn flow
+For each item: create the record, append the instruction, start the turn
+(`start_server_turn`). All turns start together. The model lists the links
+in its reply; nothing else is added to the parent.
 
-```mermaid
-sequenceDiagram
-  participant M as Model (parent turn)
-  participant T as subthread_spawn / subthread_propose
-  participant U as User
-  participant S as spawn endpoint
-  participant R as chat_turn_relay
-  participant C as Child conversation
-  alt review step (default)
-    M->>T: subthread_propose(items)
-    T-->>U: tile: checkboxes, editable briefs, model per item
-    U->>S: Spawn (selected items)
-  else direct (user already asked)
-    M->>T: subthread_spawn(items)
-    T->>S: spawn
-  end
-  S->>C: child record + brief message; parent 'spawned' beads; child root beads
-  S->>R: start_turn(child, stream_chunks(server-built body))
-  R->>C: server writes human + assistant messages (Turn authorship)
-  Note over C: waits for input; user can open it at any time and attach live
-```
+**Children or a Task Card** (revised 2026-11-22). Children keep the
+parent's context, so they are the general-purpose way to research several
+avenues at once. The call does not wait, but a child can report: its
+instruction tells it to `chat_post` (submit) into the parent when it
+finishes and to keep a status file under `.ziya/`. The post is live
+feedback if the parent's turn is running and starts a parent turn if not.
+A Task Card is for fixed structure: one step repeated over many items, set
+stages, structured parallelism or branching in small isolated contexts.
+The description first said "nothing comes back to you" and sent any work
+whose results the model needed to a Task Card; that was false and kept the
+model from using children for research. Remaining gaps are listed in
+`design/research-modes.md` ("Children already report back").
 
-Per item, in one write step:
+Declares a consent op key, as `chat_post` does, so a deployment can put it
+behind the consent prompt in `permissions.json`. Ungated by default.
 
-- **Child record:**
-  - `lineageKind="subthread"`, `branchedFrom=parent`,
-    `branchedAtMessageIndex=seam`, `branchedFromLabel=title`;
-  - `subthread: {parentId, throughMessageIndex: seam, parentBeadId}`;
-  - `messages=[brief]`. The brief is a normal human message, so the child
-    reads like any conversation.
-  - **No `lineageRootId`.** A child keeps its own bead tree. A shared tree
-    allows only one active bead across N concurrent children
-    (`bead_create` parks the current active one), and each child's
-    sub-beads would bury the parent's list.
-  - Folder, `contextIds`, `skillIds`, `additionalFiles` and
-    `modelPreference` are copied from the parent. A per-item model overrides
-    `modelPreference`.
-- **Child root bead:** `active`, with `origin_*` pointing at the parent's
-  item bead.
-- **Parent bead:** `spawned`, with `child_conversation_id`. If the item
-  already has a parked bead, it is reused (parked → spawned). Otherwise a new
-  one is created **without** parking the parent's active bead.
+## Limits
 
-`seam` follows `bead_create`: persisted message count + 1, so the parent's
-in-flight assistant turn (the one proposing the split) is included in the
-frozen prefix.
+- 16 items per call.
+- Depth: a child may spawn. Cap 3 levels below the lineage root (a setting).
+  It exists to stop a runaway loop.
+- 32 server-started turns running at once per lineage root
+  (`ZIYA_SPAWN_MAX_RUNNING`). A call that would exceed it is not refused:
+  every child is created, and those over the cap are queued and started as
+  running turns end (design/spawn-supervisor.md, "The running cap and the
+  start queue").
 
-## Prerequisite: server-authored turns
+## Server-started turns must behave like browser-started ones
 
-A subthread needs nothing special to run, as long as the server writes every
-turn itself and a conversation runs happily with no browser attached. That is
-not true today. The browser authors and saves assistant messages, and the
-relay cancels a turn that nobody is watching. The fix is general and lives in
-`design/conversation-single-writer.md`, section **Turn authorship**. Spawning
-calls the same server turn function the turn endpoint uses, with no
-overrides, so the child gets its conversation's defaults.
+This is most of the work, and it also closes the open items of
+`conversation-post.md` (`chat_post` submit turns).
 
-## Parent context in the child (decision 2)
+| Aspect | Before | Needed |
+|---|---|---|
+| Done marker | works (`ServerTurnWriter` sets `hasUnreadResponse`) | nothing |
+| Running marker | sidebar spinner reads browser-local `streamingConversations` | feed the relay's active server-authored turns into it |
+| Live text, Stop, feedback, consent on open | `decideReattach` refuses `server_authored` turns | normal reattach; see below |
+| Apply mid-turn | `hold_for_diff_apply` fixed off at turn start | decided when a diff closes: on if a browser is subscribed |
+| Files | `files: []` | spawn copies the selection to `additionalFiles` |
+| Consent prompt nobody sees | waits silently | "needs you" marker on the row |
 
-- **What:** `parent.messages[:throughMessageIndex]`, frozen at spawn. Later
-  parent turns never leak in. Turns muted in the parent at spawn time are
-  excluded, matching what the parent itself sends.
-- **Where:** inserted ahead of the child's own messages when `stream_chunks`
-  assembles the child's prompt, next to where the handoff prelude is
-  applied, with a short note: "The following is the parent conversation *P*
-  up to where this subthread was split off. It is background; your task is
-  the brief that follows."
-- **Display:** none. The backlink bar links to the parent at the seam.
-- **Cost:** the prefix is identical across all N siblings, so with the same
-  model and provider they can share the prompt cache, provided the prefix is
-  byte-identical, comes first, and each brief falls after the cache marker.
-  **To verify:** N children started at the same instant may all miss the
-  cache before the first one has written it. If so, start child 1 and release
-  the rest once its stream begins.
+### Attaching to a server-started turn
 
-## Approval (decision 3)
+The browser refuses these turns for one reason: a reattach runs the send
+pipeline, which saves an assistant message at stream end, and
+`ServerTurnWriter` has already saved one under its own id.
 
-Two tools, and the model picks:
-
-- `subthread_propose(items)`: stages a tile in the parent with a checkbox,
-  editable brief and optional model per item. **Spawn** on the tile calls
-  the spawn endpoint.
-- `subthread_spawn(items)`: spawns directly.
-
-Coaching, in the tool descriptions and the system prompt: "Default to
-`subthread_propose`. Use `subthread_spawn` only when the user has explicitly
-asked you to break the work out in this turn or an earlier one, and the
-items are the ones they meant." A "yes" in chat to an earlier proposal counts
-only if it refers to a specific list the model showed.
-
-Children inherit the parent's permissions, so nothing escalates. The guards
-are:
-
-- a per-call cap on item count (default 16);
-- the depth guard (a record with a `subthread` field cannot spawn).
-
-## Completion and the pending summary (decision 4)
-
-1. **The child reports.** When the model in a child considers the item done,
-   it calls `subthread_report(summary)`, which:
-   - stores `subthread.summary` and `summaryAt` on the child record;
-   - completes the child's root bead, which runs `resolve_origin_bead` and
-     completes the parent's bead.
-
-   The child then still waits for input. A later report overwrites the
-   summary and sets `summary_state` back to `pending`. If the root bead is
-   completed without a report, the summary falls back to the last assistant
-   message.
-2. **Parent state:** `summary_state = pending`.
-3. **Notice.** On the parent's next turn, whoever triggers it, the turn part
-   of the handoff prelude (`split_handoff_prelude`, appended to the final user
-   message, outside the cached prefix) gains one line per pending child:
-   `Subthread "<title>" finished; summary available — subthread_read("<id8>")`.
-   It repeats each turn until read.
-4. **Read.** `subthread_read(id)` returns the summary, a link to the child
-   and the child's open beads, and sets `summary_state = read`.
-
-The summary enters the parent's context only when the model asks for it.
-
-**Required fix:** `_resolve_origin_walk` resolves only `active`/`parked`
-beads. It must also accept `spawned`, or completing a child silently leaves
-the parent's bead open.
-
-## `spawned` status (decision 5)
-
-- **Hidden from the user:** `count_open_beads` counts only `parked`, so the
-  sidebar indicator already excludes it. The bead chip filters it too.
-- **Visible to the model:** `bead_status` lists these in a
-  `SPAWNED (running elsewhere)` section with child id and summary state, so
-  the model does not pick up a thread another conversation owns.
-- **Lifecycle:** `spawned` → `completed` through the origin walk. If the
-  child is deleted, the parent's bead reverts to `parked` and its
-  `child_conversation_id` is cleared (hook in the chat delete path).
-
-## Frontend
-
-- **Tile** for `subthread_propose`.
-- **Backlink bar** on the child (the lineage-bar pattern from
-  bead-branching): "from *Parent*, where you raised *title*".
-- **Sidebar arrival.** Children appear nested under the parent without a
-  reload. Trace how fork and handoff children reach the sidebar today and
-  reuse that path; the spawn response and the relay both carry the new ids.
-- **Ready marker.** When a child's first turn finishes it gets the same
-  green check (unread) marker as any conversation whose turn finished while
-  you were elsewhere. That marker is how the user finds the 13 children
-  that are waiting.
+Fix: the relay's turn status carries the writer's `message_id`. A reattach
+to a `server_authored` turn runs the unchanged send pipeline and stamps its
+end-of-stream message with that id. bulk-sync merges by message id and keeps
+the on-disk content, so the browser's save adds nothing and there is one
+message. The writer keeps checkpointing whether or not anyone attaches.
 
 ## Build order
 
-1. **Beads:** status `spawned`, `child_conversation_id`, `summary_state`;
-   origin walk accepts `spawned`; `bead_status` section.
-2. **Prerequisite:** Turn authorship in `design/conversation-single-writer.md`
-   (id-merge, TurnAssembler, turn endpoint, no viewerless cancel).
-3. **Spawn endpoint:** child records, briefs, beads, `start_turn` per child.
-4. **Parent-context injection** in the child's prompt assembly; measure
-   sibling cache behaviour.
-5. **Tools:** `subthread_propose` (and tile), `subthread_spawn`, coaching.
-6. **`subthread_report` / `subthread_read`** and the turn-part notice.
-7. **Frontend:** backlink bar, sidebar arrival, ready marker.
+1. **Server-turn parity** (above): running marker; reattach with shared
+   message id; per-diff apply hold; "needs you" marker. *In progress
+   2026-11-18.* A browser polls `GET /api/chat/turns/active` and attaches to
+   every running server-authored turn of a conversation it knows through
+   the normal send pipeline, so the spinner, live text, Stop, feedback,
+   consent prompts and the unread check are the pipeline's own. The apply
+   hold ends when no browser is attached (`chat_turn_relay.has_viewer`).
+   A hidden tab does not attach; with no browser attached a consent prompt
+   still waits unseen until one is.
+2. **`chat_spawn`:** records by the 40% rule, instruction, files, limits,
+   `start_server_turn` per child; sidebar arrival without reload. *Built
+   2026-11-18* (`app/utils/chat_spawn.py`, tool in
+   `app/mcp/tools/chat_spawn_tool.py`), with these differences from the
+   text above:
+   - **The fork copy ends at the last answered point.** When the model
+     calls the tool, the parent's record ends with the user's request to
+     spawn (the reply is still streaming), so the copy drops trailing
+     unanswered human messages and a running turn's partial save. The
+     instruction takes their place.
+   - **"Parent replay" is measured** as the size the parent's last turn
+     was assembled at (system prompt, files and history), else an estimate
+     from the record.
+   - **Depth counts spawned levels only** (`spawnedBy` on the child). A
+     hand-made fork or handoff in between does not count.
+   - **Concurrency cap** counts turns started by `chat_spawn` under the
+     lineage root, not every server-started turn.
+   - **Sidebar arrival:** the tool's result raises
+     `conversationOrganizedFromBackend` in the spawning browser, whose
+     handler fetches the conversations the result names and adds them to
+     the list (`pullBackendCreated` in `ChatContext.tsx`,
+     `utils/backendCreatedConversations.ts`); the attach poll then picks
+     the children up within 4 s. Another browser sees them at its next
+     30 s sync. As first built (2026-11-18) the handler only called
+     `syncWithServer`, which returns at once while any conversation in the
+     tab is streaming; the spawning conversation is, so the children
+     appeared when every stream in the tab had ended. Fixed 2026-11-20;
+     `chat_fork` had the same delay and takes the same path.
+   - **A child that ends before the tab attaches** (a turn shorter than
+     the 4 s attach poll): the tab keeps the ids of children it added.
+     The attach poll publishes each result as a window event
+     (`ACTIVE_CHAT_TURNS_EVENT`), so no second poll is added; on each
+     one the tab fetches a child whose turn is no longer running and
+     that is not streaming in the tab (`settleCreated`). The fetched record replaces the local one only
+     when it ends with a finished assistant message and the local copy is
+     neither newer nor longer. Five fetches per child at most.
+   - **Arrival does not depend on the tool-result pull** (2026-11-22).
+     That pull is one attempt in the tab streaming the parent. Six
+     children were reported on disk and running with none in the sidebar,
+     and their links opened an empty conversation. Two additions in
+     `ChatContext.tsx`: `pullUnknownServerTurns` runs on each
+     `ACTIVE_CHAT_TURNS_EVENT` and fetches any conversation with a running
+     server-started turn that the tab does not hold (this project's or a
+     global one; a failed fetch is retried, an answered one is asked at
+     most five times); `loadConversation` fetches a conversation that is
+     not in the list.
+   - **Not done: consent op key.** The tool declares none.
+3. **Acceptance test.**
 
-## Tests (at the connection points)
+## Tests
 
-- Spawn creates a child whose root bead's `origin_*` names the parent's bead.
-  Completing the child's root bead through the real `bead_complete` tool moves
-  the parent's bead `spawned` → `completed`. Fails before the origin-walk fix.
-- A spawned child that is never opened ends with its first assistant turn on
-  its record (depends on Turn authorship).
-- The child's assembled prompt contains parent message `seam-1` and not
-  `seam`, even after the parent grows, and excludes messages muted at spawn.
-  The child's stored `messages` contain only the brief and its own turns.
-- `subthread_propose` creates no child; the tile's Spawn does.
-- After `subthread_report`, the parent's next turn part contains the notice;
-  after `subthread_read`, it does not; the parent's `messages` never contain
-  the summary.
-- `count_open_beads` ignores `spawned`; `bead_status` lists it.
+- **Acceptance:** a spawned child and a hand-made fork-plus-send produce the
+  same sidebar row states over time, the same transcript, and the same
+  record on disk (ids and timestamps aside).
+- A browser that reattaches to a server-started turn and saves at stream end
+  leaves exactly one assistant message on the record, with the writer's id.
+- Stop from an attached browser ends the turn; the record holds the partial
+  answer with `turnStatus: stopped`.
+- A spawned child never opened ends with its first assistant turn on its
+  record and `hasUnreadResponse`.
+- Over the threshold the child has `lineageKind="handoff"`, an empty
+  transcript before the instruction, the shared document, and the parent has
+  no `handedOffTo`.
+- Depth and concurrency caps refuse; nothing is created on a refused call.
+
+## Rejected
+
+- A `subthread` lineage kind with the parent transcript sent to the model
+  but not displayed: a child must be a regular fork or handoff-style
+  conversation.
+- A proposal tile / review step in the parent: the children are the only UI.
+- A view-only attach for a running child.
+- Read-only children.
+- `subthread_report` / `subthread_read`, the `spawned` bead status, and a
+  "compare results" step. Parent notification when children finish may be
+  added later as a parameter on `chat_spawn`.
 
 ## Open
 
-- **Concurrent edits.** N children editing the same repository at once can
-  conflict; there is no worktree isolation. Options: a per-item read-only
-  flag, advisory file claims between siblings, or relying on the diff/apply
-  layer to catch drift. Decide before step 5.
-- **Notice repetition.** Repeats until read; consider a cap or a user-side
-  dismiss.
-- **Nesting.** Depth > 1 needs the backlink bar to show the full chain.
+- Tab-only model pin is not seen by a server-started turn; a child uses the
+  record's pin unless the item names a model.
+- Sibling prompt-cache behaviour for N forks started at the same instant is
+  unmeasured.

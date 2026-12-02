@@ -1262,7 +1262,10 @@ export const sendPayload = async (
                 }
 
                 // Handle context sync notifications from backend
-                if (unwrappedData.type === 'context_sync') {
+                // Only for the conversation on screen: the file selection is
+                // per tab and is sent with every conversation's turns.  A
+                // background conversation has the file on its own record.
+                if (unwrappedData.type === 'context_sync' && isStreamingToCurrentConversation) {
                     console.log('📂 CONTEXT_SYNC:', unwrappedData);
 
                     const addedFiles = unwrappedData.added_files || [];
@@ -1326,7 +1329,7 @@ export const sendPayload = async (
                 // post-turn save of the CURRENT conversation (_version=now)
                 // could push its stale title/folder back over the change.
                 if (unwrappedData.type === 'tool_display'
-                    && /^(folder_(list|create|update|delete)|chat_(move|rename|fork|post))$/
+                    && /^(folder_(list|create|update|delete)|chat_(move|rename|fork|post|spawn))$/
                         .test(String(unwrappedData.tool_name || '').replace(/^mcp_/, ''))) {
                     const raw = unwrappedData.result;
                     const result = typeof raw === 'string'
@@ -1343,7 +1346,8 @@ export const sendPayload = async (
                 // conversation's context (app/utils/auto_context.py); show it
                 // in the file tree. Large files are only tracked, not added.
                 if (unwrappedData.type === 'tool_display'
-                    && unwrappedData.tool_name === 'file_write') {
+                    && unwrappedData.tool_name === 'file_write'
+                    && isStreamingToCurrentConversation) {
                     const raw = unwrappedData.result;
                     const result = typeof raw === 'string'
                         ? (() => { try { return JSON.parse(raw); } catch { return null; } })()
@@ -3723,6 +3727,11 @@ async function getApiResponse(messages: any[], question: string, checkedItems: s
     const modelPin = resolvedModelPin
       ?? resolveModelPin({ conversationId, projectId: currentProject?.id });
 
+    // What this window's file tree has checked for the conversation, and
+    // what was unchecked (utils/conversationSelection.ts).  Null when the
+    // tree is not showing this conversation: the server then uses the
+    // conversation's own stored selection.
+    const selection = background ? null : requestSelection(conversationId, checkedItems);
     const payload = {
         question,
         messages: messageTuples,

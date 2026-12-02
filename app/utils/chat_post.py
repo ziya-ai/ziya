@@ -202,6 +202,44 @@ def _load(chat_id: str):
     return _load_chat(get_ziya_home(), chat_id)
 
 
+def _spawner_of(source_id: str) -> str:
+    loaded = _load(source_id)
+    parent = (loaded[1].get("spawnedBy") if loaded else None) or ""
+    if not parent:
+        raise ChatPostError(
+            "chat_id='parent' names the conversation that started this one with "
+            "chat_spawn; this conversation was not started that way.")
+    # Then whoever took over that conversation's place in a supervised tree
+    # (spawn_supervisor.replace), which leaves no handoff on the records.
+    from app.utils import spawn_join
+    return spawn_join._current(_follow_auto_handoff(str(parent)))
+
+
+def _role_holder(chat_id: str) -> str:
+    """``chat_id``, or the conversation that holds its role now."""
+    from app.utils import spawn_join
+    return spawn_join._current(_follow_auto_handoff(chat_id))
+
+
+def _follow_auto_handoff(chat_id: str) -> str:
+    """``chat_id``, or the continuation that took over its role in an
+    automatic handoff (app/utils/auto_handoff.py), however many times that
+    happened.  A handoff the user committed is not followed: the source is
+    still the conversation waiting for the report."""
+    seen = set()
+    while chat_id not in seen and len(seen) < 50:
+        seen.add(chat_id)
+        loaded = _load(chat_id)
+        nxt = loaded[1].get("handedOffTo") if loaded else None
+        cont = _load(nxt) if isinstance(nxt, str) and nxt else None
+        handoff = cont[1].get("handoff") if cont else None
+        auto = handoff.get("auto") if isinstance(handoff, dict) else None
+        if not isinstance(auto, dict) or auto.get("sourceId") != chat_id:
+            break
+        chat_id = nxt
+    return chat_id
+
+
 def _write_post(source_id: str, target_id: str, text: str, mode: str) -> Dict[str, Any]:
     """Disk half (sync).  Returns ``{message, target: {...}}``."""
     from app.utils.chat_message_ops import chat_record_lock
@@ -279,6 +317,17 @@ async def post_to_chat(
     """
     source_id = (source_id or "").strip()
     target_id = (target_id or "").strip()
+    if target_id == "parent" and source_id:
+        # The conversation that started this one with chat_spawn.
+        target_id = await asyncio.to_thread(_spawner_of, source_id)
+    elif target_id and source_id:
+        # A conversation named by id whose role an automatic handoff moved:
+        # the post goes where the role is.  Written to the old record it was
+        # counted as a report (note_report follows the move) and read by
+        # nobody.
+        holder = await asyncio.to_thread(_role_holder, target_id)
+        if holder != source_id:
+            target_id = holder
     if mode not in MODES:
         raise ChatPostError(f"mode must be one of {', '.join(MODES)}.")
     if not source_id:
@@ -307,8 +356,18 @@ async def post_to_chat(
     message, target = written["message"], written["target"]
     out: Dict[str, Any] = {"success": True, "mode": mode, "messageId": message["id"],
                            "target": target, "delivery": "appended"}
+    # A child reporting to the parent that is waiting for it (spawn_join).
+    from app.utils import spawn_join
+    joined = spawn_join.note_report(source_id, target_id)
+    if joined:
+        out["join"] = joined
     if mode != "submit":
         out["message"] = f"Posted to '{target['title']}' as context. No turn was started."
+        if joined:
+            out["message"] = (
+                f"Posted to '{target['title']}' as your report ({joined['reported']} of "
+                f"{joined['total']} children have reported). It is resumed when all its "
+                "children have finished; end your turn when you have nothing left to do.")
         return out
 
     turn_id = active_turn_id(target_id)

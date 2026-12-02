@@ -204,7 +204,8 @@ def history_from_record(raw: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]]
 
 
 def body_from_record(raw: Dict[str, Any], project_root: Optional[str],
-                     model_pin: Optional[str] = None) -> Dict[str, Any]:
+                     model_pin: Optional[str] = None,
+                     research_mode: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """The ``stream_chunks`` body for a turn nobody's browser is sending.
 
     ``files`` is empty: the window's file selection is browser state.  Files
@@ -374,7 +375,11 @@ class ServerTurnWriter:
 
     def _end_status(self, how: str) -> str:
         if how == "complete":
-            return "error" if self.asm.error else "complete"
+            if self.asm.error:
+                return "error"
+            # Ended by the iteration cap or with nothing delivered: the
+            # stream closed normally, the turn did not finish.
+            return "interrupted" if self.asm.end_reason else "complete"
         if how == "error":
             return "error"
         try:
@@ -386,9 +391,39 @@ class ServerTurnWriter:
             return "superseded"
         if st.get("end_reason") == "superseded":
             return "superseded"
-        if st.get("end_reason") == "server_shutdown":
+        # Cancelled by the server, not by a person: the turn did not finish,
+        # and the spawn supervisor restarts an interrupted node.
+        if st.get("end_reason") in ("server_shutdown", "supervisor_hung"):
             return "interrupted"
         return "stopped"
+
+    async def _hold_boundary(self, segment: str) -> None:
+        """A diff-apply hold is starting (design/await-diff-apply.md, "The
+        hold is a message boundary").  What the turn has said so far is saved
+        now as a finished message (``heldForApply``), and the rest of the
+        turn becomes a second message whose id is the hold's segment id.  A
+        browser attached to the turn makes the same split from the same
+        frame (frontend holdBoundary.ts), so the two agree on both ids.
+
+        Without this the record held a ``streaming`` checkpoint up to five
+        seconds behind for as long as the hold lasted, and the response was
+        visible only in the live buffer of the tab attached to the turn.
+        """
+        if not _without_markers(self.asm.content).strip():
+            return                              # nothing said: no boundary
+        self._force_pending = False
+        inflight = self._inflight
+        if inflight is not None and not inflight.done():
+            try:
+                await asyncio.shield(inflight)
+            except Exception:  # noqa: BLE001 -- _persist logs its own failures
+                pass
+        await asyncio.shield(asyncio.to_thread(
+            self._persist, *self._snapshot("complete"), True))
+        self.message_id = segment
+        self._written = False
+        self.asm.content = ""
+        self._last_checkpoint = 0.0
 
     async def _finish(self, how: str) -> None:
         self._closing = True
@@ -450,6 +485,7 @@ async def start_server_turn(
     *,
     stream_factory: Callable[[Dict[str, Any]], AsyncIterator[str]] = _default_stream,
     resolve_model: Callable[[Optional[str]], Tuple[Optional[str], Dict[str, str]]] = _resolve_model,
+    research_mode: Optional[Dict[str, str]] = None,
 ) -> str:
     """Run a turn for ``conversation_id`` from its record and save the
     answer to it.  Returns the relay turn id once the turn is running.
@@ -460,8 +496,17 @@ async def start_server_turn(
     """
     project_id, raw, project = await asyncio.to_thread(_load_record, conversation_id)
     pin, headers = resolve_model(model_pin_for(raw, project, project_id))
-    body = body_from_record(raw, getattr(project, "path", None), pin)
+    # ``research_mode``: the mode of the turn this one continues (a parent
+    # resumed by spawn_join); it wins per selector over the saved layers.
+    from app.utils.research_mode import mode_for_record
+    body = body_from_record(
+        raw, getattr(project, "path", None), pin,
+        mode_for_record(raw, project, project_id, research_mode).to_dict())
     writer = ServerTurnWriter(project_id, conversation_id, trigger)
+    # A browser that attaches to this turn saves its end-of-stream message
+    # under this id, so the id-merge leaves one message on the record.
+    headers = {**headers, SERVER_MESSAGE_ID_HEADER: writer.message_id,
+               THINKING_TURN_ID_HEADER: writer.thinking_turn_id}
 
     async def _launch() -> str:
         from app.agents import chat_turn_relay

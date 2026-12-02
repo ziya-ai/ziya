@@ -59,6 +59,9 @@ class ProjectSettings(BaseModel):
     # scope — inherited by conversations/folders with no more-specific
     # pin.  None = follow the server global model.
     modelPreference: Optional[str] = None
+    # Saved project-wide research selectors (see Chat.researchPreference).
+    # The outermost layer.
+    researchPreference: Optional[Dict[str, str]] = None
     # Deck-level (project-wide) Task Card permissions baseline.  Merged
     # additively with each card's own scope and every block's ancestor
     # chain (see app.models.task_card.merge_scopes and

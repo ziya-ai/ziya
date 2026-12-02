@@ -529,7 +529,17 @@ def bulk_sync_chats(project_id: str, data: ChatBulkSync):
                     # a few turns later.  On-disk always wins on update.
                     # ``activeAgent`` (agent_overlay.set_active) is the same:
                     # a push that omits it must not turn the agent off.
-                    for _sk in ('placements', 'loadedMcp', 'activeAgent'):
+                    # So is _modelRemovedFiles (context_remove_file of a
+                    # file selected in the window).
+                    # So are the context-budget fields
+                    # (app/utils/context_budget.py): written only when a
+                    # child is spawned or a prompt is assembled.
+                    # So is _selectedFiles (app/utils/conversation_selection.py):
+                    # written by the selection route and by a turn.
+                    for _sk in ('placements', 'loadedMcp', 'activeAgent',
+                                '_modelRemovedFiles', '_inheritedFiles',
+                                '_contextHandles', '_fileTouches', '_inheritedRank',
+                                '_selectedFiles'):
                         if raw.get(_sk) is not None:
                             merged[_sk] = raw[_sk]
                         else:
@@ -782,6 +792,63 @@ def unpin_chat_reference(project_id: str, chat_id: str, ref_id: str):
     if not unpin_reference(chat_id, _project_root_for(project_id), ref_id):
         raise HTTPException(status_code=404, detail="Reference not found")
     return {"ok": True}
+
+
+# ── Automatically added context files (app/utils/auto_context.py) ──
+# Files in a conversation's context because it wrote them.  The Files
+# panel's "Remove N auto-added" button lists and clears them here; the tab
+# has no other view of the chat record's ownership fields.
+
+@router.get("/api/v1/projects/{project_id}/chats/{chat_id}/auto-context")
+def get_chat_auto_context(project_id: str, chat_id: str):
+    """``{"files": [{"path", "tokens"}], "tokens": total}``."""
+    from ..utils.auto_context import list_auto_added
+    out = list_auto_added(chat_id, _project_root_for(project_id))
+    if out is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return out
+
+
+@router.delete("/api/v1/projects/{project_id}/chats/{chat_id}/auto-context")
+def clear_chat_auto_context(project_id: str, chat_id: str):
+    """Remove every automatically added file from the conversation's
+    context.  User-pinned and model-added files are kept."""
+    from ..utils.auto_context import clear_auto_added
+    out = clear_auto_added(chat_id, _project_root_for(project_id))
+    if out is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return out
+
+
+# ── The conversation's file selection (design/context-scopes.md, step 4) ──
+# What the file tree checks for a conversation: its stored selection plus
+# the files on its record.  Thin routes over app.utils.conversation_selection.
+
+class SelectionUpdate(BaseModel):
+    files: List[str] = []
+    removed: List[str] = []
+
+
+@router.get("/api/v1/projects/{project_id}/chats/{chat_id}/selection")
+def get_chat_selection(project_id: str, chat_id: str):
+    """``{"selection": [..] | null, "record": [{"path", "owner"}], "shown": [..]}``."""
+    from ..utils.conversation_selection import read_selection
+    out = read_selection(chat_id, _project_root_for(project_id))
+    if out is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return out
+
+
+@router.put("/api/v1/projects/{project_id}/chats/{chat_id}/selection")
+def put_chat_selection(project_id: str, chat_id: str, data: SelectionUpdate):
+    """Store what a window's tree has checked; ``removed`` are the files
+    the user unchecked, which also leave the conversation's record."""
+    from ..utils.conversation_selection import write_selection
+    out = write_selection(chat_id, _project_root_for(project_id), data.files, data.removed)
+    if out is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return out
+
 
 @router.get("/api/v1/projects/{project_id}/chats/{chat_id}/context-debug")
 def get_chat_context_debug(project_id: str, chat_id: str):

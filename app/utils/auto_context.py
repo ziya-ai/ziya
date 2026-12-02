@@ -115,6 +115,30 @@ def _tokens_and_limit(abs_path: str, project_root: str) -> Tuple[int, int]:
     return tokens, limit
 
 
+def _auto_in_context(chat: Dict[str, Any]) -> List[str]:
+    """Auto-owned files that are in context, in ``additionalFiles`` order."""
+    auto = set(p for p in (chat.get(AUTO_OWNER_FIELD) or []) if isinstance(p, str))
+    return [p for p in (chat.get("additionalFiles") or []) if p in auto]
+
+
+def _over_budget(auto: List[str], additional: List[str], tokens: int,
+                 project_root: str) -> bool:
+    """True when adding ``tokens`` would take this conversation's automatic
+    files past ``contextManagement.auto_add_aggregate_budget``.
+
+    The per-file limit alone lets any number of small files accumulate; a
+    conversation that writes many files (and every child spawned from it,
+    which starts with a copy) then carries all of them in every prompt.
+    """
+    from app.utils import chat_context_files as ccf
+    budget = ccf.resolve_auto_add_aggregate_budget(project_root)
+    if budget <= 0 or tokens <= 0:
+        return False
+    spent = sum(ccf.estimate_file_tokens(os.path.join(project_root, p))
+                for p in auto if p in additional)
+    return spent + tokens > budget
+
+
 def _fmt_time(ms: Optional[int]) -> str:
     if not ms:
         return "unknown time"
@@ -160,6 +184,10 @@ def record_conversation_write(
         tracked: Dict[str, Any] = dict(chat.get(TRACKED_FIELD) or {})
         tokens, limit = _tokens_and_limit(abs_path, project_root)
         now = int(time.time() * 1000)
+        # The other conversations in this one's tree see the file as a peer
+        # file (app/utils/peer_files.py), whatever tier it lands in here.
+        from app.utils import peer_files
+        peer_files.record_write(storage, chat, rel, tokens, abs_path, now)
 
         if rel in additional:
             # Already in context under some owner; the existing file-state
@@ -168,7 +196,8 @@ def record_conversation_write(
                 return {"path": rel, "tier": "already_in_context", "tokens": tokens}
             tracked.pop(rel, None)   # inconsistent record; context wins
             tier = "already_in_context"
-        elif limit <= 0 or tokens <= limit:
+        elif ((limit <= 0 or tokens <= limit)
+              and not _over_budget(auto, additional, tokens, project_root)):
             # tokens == 0 means "unknown size": never block on it, matching
             # exceeds_auto_add_limit and the frontend filter.
             additional.append(rel)
@@ -183,6 +212,10 @@ def record_conversation_write(
                 "source": source,
                 "tokens": tokens,
                 "token_limit": limit,
+                # "size": over the per-file limit.  "budget": it fits, but
+                # the conversation's automatic files already use the
+                # aggregate budget.
+                "reason": "size" if (limit > 0 and tokens > limit) else "budget",
                 # the baseline is the content before this conversation FIRST
                 # wrote the file; later writes keep it
                 "baseline_hash": (prev["baseline_hash"] if "baseline_hash" in prev
@@ -197,6 +230,12 @@ def record_conversation_write(
         chat["additionalFiles"] = additional
         chat[AUTO_OWNER_FIELD] = auto
         chat[TRACKED_FIELD] = tracked
+        # A write is a use: it resets the file's staleness for the context
+        # budget (app/utils/context_budget.py).
+        if rel in additional:
+            from app.utils.context_budget import touch
+            from app.utils.conversation_references import current_turn
+            touch(chat, [rel], current_turn(chat))
         # Same stale-copy guard as context_add_file.
         chat["lastActiveAt"] = now
         chat["_version"] = now
@@ -229,6 +268,69 @@ def get_tracked_files(chat_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 def is_auto_owned(chat_data: Optional[Dict[str, Any]], path: str) -> bool:
     return path in ((chat_data or {}).get(AUTO_OWNER_FIELD) or [])
+
+
+def list_auto_added(conversation_id: Optional[str],
+                    project_root: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The conversation's automatically added files, for the Files panel.
+
+    ``{"files": [{"path", "tokens"}], "tokens": total}``; None when the
+    conversation has no chat record.
+    """
+    if not conversation_id or not project_root:
+        return None
+    try:
+        opened = _open_chat(conversation_id, project_root)
+        if opened is None:
+            return None
+        from app.utils import chat_context_files as ccf
+        files = [{"path": p,
+                  "tokens": ccf.estimate_file_tokens(os.path.join(project_root, p))}
+                 for p in _auto_in_context(opened[2])]
+        return {"files": files, "tokens": sum(f["tokens"] for f in files)}
+    except Exception as e:
+        logger.debug(f"list_auto_added({conversation_id}): {e}")
+        return None
+
+
+def clear_auto_added(conversation_id: Optional[str],
+                     project_root: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Remove every automatically added file from the conversation's context.
+
+    Files the user pinned or the model added with ``context_add_file`` are
+    left alone, as are tracked (not included) files.  Returns
+    ``{"removed": [paths], "tokens": total}``; None when the conversation has
+    no chat record or the write failed.
+    """
+    if not conversation_id or not project_root:
+        return None
+    try:
+        opened = _open_chat(conversation_id, project_root)
+        if opened is None:
+            return None
+        storage, chat_file, chat = opened
+        model_owned = set(chat.get(MODEL_OWNER_FIELD) or [])
+        # A path tagged with both owners stays: the model asked for it.
+        removed = [p for p in _auto_in_context(chat) if p not in model_owned]
+        if not removed and not chat.get(AUTO_OWNER_FIELD):
+            return {"removed": [], "tokens": 0}
+        from app.utils import chat_context_files as ccf
+        tokens = sum(ccf.estimate_file_tokens(os.path.join(project_root, p))
+                     for p in removed)
+        drop = set(removed)
+        chat["additionalFiles"] = [p for p in (chat.get("additionalFiles") or [])
+                                   if p not in drop]
+        chat[AUTO_OWNER_FIELD] = []
+        now = int(time.time() * 1000)
+        chat["lastActiveAt"] = now
+        chat["_version"] = now
+        storage._write_json(chat_file, chat)
+        logger.info(f"📎 AUTO_CONTEXT: cleared {len(removed)} auto-added file(s) "
+                    f"(~{tokens} tokens) from {conversation_id[:8]}")
+        return {"removed": removed, "tokens": tokens}
+    except Exception as e:
+        logger.warning(f"auto_context: clearing auto-added files failed: {e}")
+        return None
 
 
 def format_tracked_files_notice(conversation_id: Optional[str],
@@ -271,8 +373,9 @@ def format_tracked_files_notice(conversation_id: Optional[str],
             lines.append(f"{head}, {size}; {state}.")
 
         return (
-            "Files this conversation wrote that are too large to keep in context "
-            "(tracked, not included). Their content is NOT shown here; use file_read "
+            "Files this conversation wrote that are not kept in context: each is over "
+            "the per-file limit, or the conversation's budget for automatically added "
+            "files was already used (tracked, not included). Their content is NOT shown here; use file_read "
             "for the part you need, or ask the user to pin the file.\n"
             + "\n".join(lines)
         )

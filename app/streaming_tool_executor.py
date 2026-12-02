@@ -24,6 +24,7 @@ from app.utils.research_offer import (
     RESEARCH_OFFER_CONTINUE_NOTE, RESEARCH_OFFER_STALL_CAP,
     judge_research_offer, looks_like_research_offer,
 )
+from app.utils.research_gate import GateState, at_turn_end as research_gate_at_turn_end
 logger = get_mode_aware_logger(__name__)
 
 # Global usage tracker for telemetry
@@ -3364,6 +3365,9 @@ class StreamingToolExecutor:
         # pure narration loop (intent → intent → intent) gives up at the cap.
         intent_stalls = 0
         tools_since_intent_continue = False
+        # Research-rigor gate (app/utils/research_gate.py): rounds and stalls
+        # for this turn.  Unused unless the turn has a non-default rigor.
+        _research_gate_state = GateState()
         # Read-only calls started before message end (app/utils/tool_prestart.py);
         # one prestarter per iteration, reaped when the next attempt starts.
         _prestart = None
@@ -5946,6 +5950,28 @@ Please retry the tool call with valid JSON. Ensure:
                             logger.debug(f"🔍 CONTINUE: {_reason} (iteration={iteration})")
                             continue
                         # _verdict == 'end'
+                        # Research rigor (design/research-modes.md): at deep and
+                        # exhaustive a judge lists the answer's open items, and
+                        # the turn continues while one the tools could settle
+                        # remains.  Returns 'end' at once, with no model call,
+                        # when the turn has no research mode.
+                        _gate = await research_gate_at_turn_end(
+                            getattr(self, 'research_mode', None), _research_gate_state,
+                            reason=_reason, answer=assistant_text, messages=messages,
+                            conversation_id=conversation_id, iteration=iteration,
+                            max_iterations=max_iterations)
+                        if _gate.notice:
+                            yield track_yield({'type': 'text', 'content': _gate.notice})
+                        if _gate.action == 'continue':
+                            if _assistant_turn_pending:
+                                conversation.append({"role": "assistant", "content": assistant_text})
+                            conversation.append({"role": "user", "content": _gate.note})
+                            yield {
+                                'type': 'processing_state',
+                                'state': 'awaiting_model_response',
+                                'iteration': iteration + 1,
+                            }
+                            continue
                         if _reason == 'repetition_stopped':
                             from app.utils.repetition_guard import REPETITION_NOTICE
                             logger.info(
