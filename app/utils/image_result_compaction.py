@@ -110,6 +110,15 @@ def unsupported_image_to_text_blocks(content: List[Any]) -> List[Any]:
         if not (isinstance(b, dict) and b.get("type") == "image"):
             out.append(b)
             continue
+        # External MCP servers return images in MCP wire shape
+        # ({"type": "image", "data": ..., "mimeType": ...}).  The Messages
+        # API requires a "source" object and rejects the whole request
+        # without one, so convert before the media-type check.
+        if not b.get("source") and isinstance(b.get("data"), str):
+            b = {"type": "image", "source": {
+                "type": "base64",
+                "media_type": b.get("mimeType") or "image/png",
+                "data": b["data"]}}
         src = b.get("source") or {}
         mt = (src.get("media_type") or "").lower()
         if mt in SUPPORTED_IMAGE_MEDIA_TYPES:
