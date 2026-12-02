@@ -2607,6 +2607,14 @@ async def stream_chunks(body):
                             "Do NOT re-derive, re-explain, or repeat any analysis, "
                             "prose, or tool output from your previous response."
                         )
+                        # The response that was just streamed, as the assistant
+                        # turn the feedback answers.  ``messages`` is the request
+                        # as it was sent; without this the correction pass sees
+                        # the user's question followed directly by "your response
+                        # refers to a diff" and has no response to refer to
+                        # (2026-11-30: it replied "I have no record of a prior
+                        # response" and emitted nothing).
+                        messages.append(AIMessage(content=accumulated_content))
                         messages.append(HumanMessage(content=enhanced_feedback))
                         
                         # Transition marker. 'rejected' names each refused fence by

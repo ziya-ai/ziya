@@ -154,6 +154,39 @@ class TestHookSeam:
         assert hook.validate_and_enhance(STORED_TURN_19, []) is None
 
 
+class TestCorrectionPassSeesTheTurnItCorrects:
+    """The correction pass is a second stream_with_tools over ``messages``
+    plus the feedback.  ``messages`` is the ORIGINAL request list, so unless
+    the response just streamed is appended as an AIMessage first, the model
+    is shown its own question followed by "your response refers to a diff"
+    with no response in between.
+
+    2026-11-30: a turn wrote four files directly, said "(diff above)" of a
+    fifth it never emitted, and the correction pass answered "I have no
+    record of a prior response in this conversation" and emitted nothing.
+    The phantom detector was right; the pass it triggered was blind.  The
+    evidence-quoting workaround in phantom_diff_feedback exists because of
+    the same blindness and is kept: the model may still need telling what is
+    broken, but it must also be able to see what it wrote.
+
+    Fails until the server diff is applied.
+    """
+
+    def test_prior_response_is_appended_before_the_feedback(self):
+        import inspect
+        import app.server as server
+        src = inspect.getsource(server.stream_chunks)
+        feedback_at = src.index("messages.append(HumanMessage(content=enhanced_feedback))")
+        # The response text that was just streamed, as the assistant turn.
+        prior_at = src.rfind("messages.append(AIMessage(content=accumulated_content))", 0, feedback_at)
+        assert prior_at > 0, "the correction pass is not shown the response it corrects"
+        # Nothing else between them: the two appends form one assistant/user pair.
+        between = src[prior_at:feedback_at]
+        assert between.count("messages.append(") == 1
+        # And the pass is told that what it sees IS its previous response.
+        assert "Your previous response" in src[src.index("enhanced_feedback = ("):feedback_at]
+
+
 # Stored turn of 2026-10-25 (conversation forked from the "Round" harp-score
 # music-renderer work): tsc in iteration 0 named a scope error in
 # musicPlugin.ts, the jest run in iteration 8 hit the same line as a
