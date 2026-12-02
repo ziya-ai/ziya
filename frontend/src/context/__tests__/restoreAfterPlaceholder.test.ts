@@ -50,7 +50,7 @@ describe('restore effect', () => {
         expect(restoreEffect).toMatch(/currentConversationId === placeholderConversationIdRef\.current/);
         // Only while the placeholder is a ghost: once the user has used it
         // (it is in the list) it is a real conversation and must be kept.
-        expect(restoreEffect).toMatch(/!conversations\.some\(c => c\.id === currentConversationId\)/);
+        expect(restoreEffect).toMatch(/!conversationsRef\.current\.some\(c => c\.id === currentConversationId\)/);
         expect(restoreEffect).toMatch(/\(!currentConversationId \|\| holdsPlaceholder\)/);
     });
 
