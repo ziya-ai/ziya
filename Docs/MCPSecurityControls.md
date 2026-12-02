@@ -37,6 +37,8 @@ All tool descriptions are scanned for prompt-injection patterns before being exp
 
 Tool responses are validated for hidden character smuggling (Unicode zero-width characters, orphaned surrogates, bidi overrides, control characters) per SDO-183 guidelines.
 
+Successful MCP responses exceeding 50 content blocks retain their first 49 blocks plus a leading truncation notice stating the original and omitted block counts. Responses at or below the limit are unchanged. This makes the limit visible; it does not retain omitted content or add a paging mechanism.
+
 **ANSI Escape Handling:** ANSI escape sequences (color codes like `\x1b[91m`) from shell command output are always preserved through the sanitization pipeline. In CLI mode the terminal renders them natively as colored text. In server/web mode the frontend converts them to styled HTML `<span>` tags via the `ansiToHtml()` utility (`frontend/src/utils/ansiToHtml.ts`), supporting standard 4-bit, 256-color, and RGB truecolor SGR codes, as well as bold, italic, underline, and dim attributes. Non-SGR escape sequences (cursor movement, etc.) are stripped by the frontend converter. All other control character, hidden character, and bidi override stripping remains active.
 
 ### 2. Tool Overreach

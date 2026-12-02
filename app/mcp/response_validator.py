@@ -162,11 +162,23 @@ def validate_response(
 
     # --- Block-count limit ---
     if len(content) > MAX_CONTENT_BLOCKS:
+        total = len(content)
+        retained = MAX_CONTENT_BLOCKS - 1
         logger.warning(
-            f"Tool '{tool_name}' returned {len(content)} content blocks "
+            f"Tool '{tool_name}' returned {total} content blocks "
             f"(limit {MAX_CONTENT_BLOCKS}) — truncating"
         )
-        result["content"] = content[:MAX_CONTENT_BLOCKS]
+        # Reserve a slot within the existing ceiling. Put the notice first
+        # so head-only text limits and mixed-resource fallbacks retain it.
+        notice = {
+            "type": "text",
+            "text": (
+                f"[MCP response truncated: retained the first {retained} of "
+                f"{total} content blocks; omitted {total - retained}. "
+                "This result is incomplete.]"
+            ),
+        }
+        result["content"] = [notice, *content[:retained]]
         content = result["content"]
 
     # --- Per-block validation ---
