@@ -19,6 +19,15 @@ Two joins close that gap, and both are used so old and new runs agree:
 Totals are summed from the chat group and the per-run groups, never from a
 second conversation-wide query, so a run found by both joins is counted
 once.
+
+Child queries.  A conversation that called ``chat_spawn`` (a reporting
+spawn, a deep or exhaustive research turn) started child conversations
+whose turns are metered under the CHILD's id, so the parent's own figure
+leaves them out.  ``children`` lists every spawned descendant (found by
+``spawnedBy`` in the project's chat records) with its own cost and its
+subtree's, and ``rollup`` is the parent plus all of them.  ``totals``
+still means this conversation alone, so its meaning is unchanged for
+existing readers.
 """
 from __future__ import annotations
 
@@ -120,18 +129,128 @@ def _run_facts(project_dir: Optional[Path], run_id: str) -> Dict[str, Any]:
     return facts
 
 
+def _spawn_index(project_dir: Optional[Path]) -> Dict[str, List[Dict[str, Any]]]:
+    """parent id -> [{id, title, createdAt}] for every chat that
+    ``chat_spawn`` started (``spawnedBy``).  Forks and handoffs are not
+    children here: the user started those, and their spend is their own."""
+    if not project_dir:
+        return {}
+    try:
+        from app.storage.chats import ChatStorage
+        summaries = ChatStorage(Path(project_dir)).list_summaries()
+    except Exception as e:  # noqa: BLE001 - no chats dir means no children
+        logger.debug("conversation_cost: chat summaries unavailable: %s", e)
+        return {}
+    index: Dict[str, List[Dict[str, Any]]] = {}
+    for s in summaries:
+        parent = getattr(s, "spawnedBy", None)
+        if parent:
+            index.setdefault(parent, []).append(
+                {"id": s.id, "title": s.title or "", "createdAt": s.createdAt or 0})
+    for kids in index.values():
+        kids.sort(key=lambda k: (k["createdAt"], k["id"]))
+    return index
+
+
+def _with_children(report: Dict[str, Any], project_dir: Optional[Path],
+                   ledger: Any) -> Dict[str, Any]:
+    """Add ``children`` and ``rollup`` to a single-conversation report.
+
+    ``children`` is every spawned descendant, depth-first, each with its own
+    ``cost`` (its chat turns plus its runs) and ``subtree`` (that plus all
+    of its descendants).  ``rollup`` is this conversation's ``totals`` plus
+    every descendant's ``cost``, with ``models`` merged the same way.
+    ``totals`` keeps meaning this conversation alone.  A run is counted at
+    the first conversation that reaches it, and a cycle in ``spawnedBy``
+    (a hand-edited record) visits each conversation once."""
+    index = _spawn_index(project_dir)
+    seen_convs = {report["conversation_id"]}
+    seen_runs = {r["run_id"] for r in report["runs"]}
+    children: List[Dict[str, Any]] = []
+
+    def walk(parent_id: str, depth: int) -> List[Dict[str, Any]]:
+        """Visit parent_id's children; return the cost groups of the whole
+        subtree below parent_id (for the parent's ``subtree``)."""
+        below: List[Dict[str, Any]] = []
+        if depth > 64:
+            return below
+        for kid in index.get(parent_id, []):
+            if kid["id"] in seen_convs:
+                continue
+            seen_convs.add(kid["id"])
+            own = _own_cost(kid["id"], project_dir, ledger, skip_runs=seen_runs)
+            seen_runs.update(r["run_id"] for r in own["runs"])
+            entry = {"conversation_id": kid["id"], "title": kid["title"],
+                     "parent_id": parent_id, "depth": depth,
+                     "runs": len(own["runs"]), "cost": own["totals"],
+                     "_model_parts": own["_model_parts"]}
+            children.append(entry)
+            sub = walk(kid["id"], depth + 1)
+            entry["subtree"] = sum_groups([own["totals"]] + sub, key=kid["id"])
+            below.append(own["totals"])
+            below.extend(sub)
+        return below
+
+    walk(report["conversation_id"], 1)
+
+    model_parts = list(report.pop("_model_parts"))
+    for c in children:
+        model_parts.extend(c.pop("_model_parts"))
+    report["children"] = children
+    report["rollup"] = {
+        "totals": sum_groups([report["totals"]] + [c["cost"] for c in children],
+                             key="__rollup__"),
+        "models": _merge_models(model_parts),
+        "conversations": 1 + len(children),
+    }
+    return report
+
+
+def _merge_models(parts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by_model: Dict[str, List[Dict[str, Any]]] = {}
+    for g in parts:
+        by_model.setdefault(g["key"], []).append(g)
+    models: List[Dict[str, Any]] = []
+    for key, grp in by_model.items():
+        merged = sum_groups(grp, key=key)
+        merged["provider"] = next((p.get("provider") for p in grp if p.get("provider")), None)
+        models.append(merged)
+    models.sort(key=lambda g: (g["effective_cost"] is None, -(g["effective_cost"] or 0.0), g["key"]))
+    return models
+
+
 def conversation_cost(conversation_id: str, *, project_dir: Optional[Path] = None,
-                      ledger: Any = None) -> Dict[str, Any]:
-    """``{conversation_id, chat, runs: [...], totals}`` — see module doc.
+                      ledger: Any = None, include_children: bool = True) -> Dict[str, Any]:
+    """``{conversation_id, chat, runs: [...], models: [...], totals,
+    children: [...], rollup}`` — see module doc.
 
     ``chat`` is the rollup of this conversation's own turns (every source
     but ``task``); each ``runs`` entry is one Task Card run with its facts
-    and a ``cost`` group; ``totals`` is the sum of chat and runs.
+    and a ``cost`` group; ``totals`` is the sum of chat and runs; ``models``
+    is the rows behind ``totals`` grouped by ``provider/model_id``.
+
+    ``children`` and ``rollup`` (see :func:`_with_children`) add the
+    conversations ``chat_spawn`` started from this one, at every depth.
+    They need ``project_dir`` (the chat records live there); without it
+    ``children`` is empty and ``rollup`` equals ``totals``.
     """
     if ledger is None:
         from app.storage.usage_ledger import get_ledger
         ledger = get_ledger()
+    report = _own_cost(conversation_id, project_dir, ledger)
+    if include_children:
+        return _with_children(report, project_dir, ledger)
+    report.pop("_model_parts")
+    return report
 
+
+def _own_cost(conversation_id: str, project_dir: Optional[Path], ledger: Any,
+              skip_runs: Iterable[str] = ()) -> Dict[str, Any]:
+    """One conversation's chat turns and runs, without descendants.
+    ``skip_runs`` are runs already counted elsewhere in a rollup.  The
+    returned ``_model_parts`` (by-model groups behind ``totals``) is
+    internal and removed before the report leaves this module."""
+    skip = set(skip_runs)
     by_source = ledger.rollup(by="source", conversation_id=conversation_id)
     chat = sum_groups([g for g in by_source.get("groups", []) if g["key"] != "task"], key="chat")
 
@@ -139,10 +258,10 @@ def conversation_cost(conversation_id: str, *, project_dir: Optional[Path] = Non
     # Runs whose rows name this conversation (post-fix), then bound runs
     # (covers pre-fix rows).  Order: first seen.
     for rec in ledger.query(conversation_id=conversation_id, source="task"):
-        if rec.run_id and rec.run_id not in run_ids:
+        if rec.run_id and rec.run_id not in run_ids and rec.run_id not in skip:
             run_ids.append(rec.run_id)
     for rid in _bound_run_ids(project_dir, conversation_id):
-        if rid not in run_ids:
+        if rid not in run_ids and rid not in skip:
             run_ids.append(rid)
 
     runs: List[Dict[str, Any]] = []

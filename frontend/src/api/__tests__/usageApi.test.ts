@@ -115,19 +115,34 @@ describe('wiring', () => {
 
   it('UsageCostModal is reached only from the model config modal (no discovery link)', () => {
     // Deliberate: cost display stays out of sight until a user asks, and
-    // they are pointed at the model config modal.  See
-    // utils/__tests__/costDisplay.test.ts for the full wiring assertions.
-    expect(read('components/ProjectManagerModal.tsx')).not.toMatch(/UsageCostModal/);
-    expect(read('components/ModelConfigModal.tsx')).toMatch(/<UsageCostModal[\s\S]*visible=\{showUsageCost\}/);
+    // they are pointed at the model config modal.  The per-scope "Show
+    // cost" checkbox once planned beside it was dropped (2026-10-15); the
+    // link is unconditional.
+    const pm = read('components/ProjectManagerModal.tsx');
+    expect(pm).not.toMatch(/UsageCostModal/);
+    expect(pm).not.toMatch(/Usage &amp; cost/);
+    const modal = read('components/ModelConfigModal.tsx');
+    expect(modal).toMatch(/import UsageCostModal from '\.\/UsageCostModal'/);
+    expect(modal).toMatch(/<UsageCostModal[\s\S]*visible=\{showUsageCost\}/);
   });
 
   it('ConversationInfoModal fetches and renders the conversation cost', () => {
     const src = read('components/ConversationInfoModal.tsx');
-    expect(src).toMatch(/fetchConversationCost\(conversationId\)/);
-    expect(src).toMatch(/<CostCell g=\{cost\.totals\}/);
-    // The seam for the per-model breakdown: the by-model groups are mapped
-    // to a CostCell each, labelled through the shared helper.
-    expect(src).toMatch(/cost\.groups\.map\(g =>/);
+    // Chat turns plus the task runs launched from the conversation
+    // (app/utils/conversation_cost.py), not the plain conversation rollup.
+    expect(src).toMatch(/fetchConversationUsage\(conversationId, pid\)/);
+    // The headline is the roll-up over spawned child conversations, falling
+    // back to this conversation's totals on a server without it.
+    expect(src).toMatch(/cost\.rollup\?\.totals \?\? cost\.totals/);
+    expect(src).toMatch(/<CostCell g=\{costAll!\}/);
+    // Each child is a row priced at its own cost.
+    expect(src).toMatch(/cost\?\.children \?\? \[\]/);
+    expect(src).toMatch(/costKids\.map\(c =>[\s\S]*<CostCell g=\{c\.cost\}/);
+    // The seam for the per-model breakdown: the by-model groups (rolled up
+    // when there are children) are mapped to a CostCell each, labelled
+    // through the shared helper.
+    expect(src).toMatch(/cost\?\.rollup\?\.models \?\? cost\?\.models/);
+    expect(src).toMatch(/costModels\.map\(g =>/);
     expect(src).toMatch(/modelGroupLabel\(g\)/);
     expect(src).toMatch(/<CostCell g=\{g\}/);
   });

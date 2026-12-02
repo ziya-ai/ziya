@@ -183,7 +183,20 @@ Where cost appears:
   own turns and each Task Card run launched from the conversation ("Release
   sweep run #3 · done · 2h 14m · $8.04"). A conversation whose only spend
   is a run therefore shows that run, not "no usage recorded". Clicking a
-  run opens its Resources panel inline.
+  run opens its Resources panel inline. Under the total, one line per
+  model that answered a call (chat turns and runs together), so a
+  conversation that changed models shows each model's share.
+  Conversations it started with `chat_spawn` (reporting spawns, deep and
+  exhaustive research children, at any depth) are rolled in: their turns
+  are metered under the child's own id, so the headline is this
+  conversation plus every spawned descendant ("· incl. 3 child
+  conversations"), the per-model lines cover the same rows, and each child
+  gets a row at its own cost, indented by depth, so the rows add up to the
+  headline. Forks and handoffs are not children: the user started them,
+  and they report their own cost. `GET /api/usage/conversation/<id>`
+  keeps `totals` for this conversation alone and adds `children` (each
+  with `cost` and `subtree`) and `rollup` (`totals`, `models`,
+  `conversations`); children are found only when `project_id` is passed.
 - **Task run tile → Resources**: a collapsible line under every run (live,
   done or historical) that expands to wall clock, model time (sum of
   provider call durations), turns, tool calls, tokens by dimension, cost

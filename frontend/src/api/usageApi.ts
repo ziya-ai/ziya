@@ -162,13 +162,40 @@ export interface ConversationRunCost {
   cost: RollupGroup | null;
 }
 
+/** A conversation chat_spawn started from this one, at any depth. */
+export interface ConversationChildCost {
+  conversation_id: string;
+  title: string;
+  /** The conversation that spawned it (this one, or another child). */
+  parent_id: string;
+  /** 1 for a direct child. */
+  depth: number;
+  /** Task Card runs launched from the child. */
+  runs: number;
+  /** The child's own turns and runs. */
+  cost: RollupGroup;
+  /** `cost` plus every descendant of the child. */
+  subtree: RollupGroup;
+}
+
 export interface ConversationUsage {
   conversation_id: string;
   /** The conversation's own turns: every source but `task`. */
   chat: RollupGroup;
   runs: ConversationRunCost[];
+  /** The rows behind `totals`, grouped by model.  Absent from a server
+   *  that predates the field. */
+  models?: RollupGroup[];
   /** chat + runs, each run counted once. */
   totals: RollupGroup;
+  /** Spawned descendants, depth-first.  Absent from an older server. */
+  children?: ConversationChildCost[];
+  /** This conversation plus every descendant. */
+  rollup?: {
+    totals: RollupGroup;
+    models: RollupGroup[];
+    conversations: number;
+  };
 }
 
 /** project_id lets runs bound to the chat be found even when their ledger
