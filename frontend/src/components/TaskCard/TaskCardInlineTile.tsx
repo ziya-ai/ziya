@@ -31,7 +31,7 @@ import { TASK_BINDING_EVENT, TASK_CARD_OPEN_EVENT, TASK_CARD_SAVED_EVENT } from 
 import { useTaskRunStream } from '../../hooks/useTaskRunStream';
 import { taskCardApi, type CardScopeStatus } from '../../services/taskCardApi';
 import { CommandBlock } from '../CommandBlock';
-import { TaskRunInspector } from './TaskRunInspector';
+import { TaskRunInspector, type TaskRunInspectorHandle } from './TaskRunInspector';
 import type { SteerTarget } from './SteerComposer';
 import { TaskRunMap } from './TaskRunMap';
 import { RunThreadPane } from './RunThreadPane';
@@ -47,7 +47,8 @@ import {
   blockConfigLines, blockLabel, findBlockById, findBlockInRun, flattenBlocks, resolveBlockStatus,
 } from './runMapModel';
 import { deriveRunControls, heldLabel, canForceAbort } from './runControls';
-import { RUN_STATUS_FILL, RUN_STATUS_FG } from './runStatusVocabulary';
+import { useBlockControls } from '../../hooks/useBlockControls';
+import { RUN_STATUS_FILL, RUN_STATUS_FG, RUN_STATUS_HINT } from './runStatusVocabulary';
 import {
   attemptSummary, firstFailedBlock, isPartial, progressCounts, progressPhrase,
   provenance, resumeKindLabel, sideEffectSummary,
@@ -56,7 +57,9 @@ import { bankedIterationPrefix, recoveryTarget } from './recoveryTarget';
 import FailureClusters from './FailureClusters';
 import { analyzeFailures } from '../../utils/iterationClusters';
 import { formatLastActivity, HUNG_AFTER_S, isHung } from './liveActivity';
-import { awaitsUser, decideAutoCollapse } from './autoCollapse';
+import {
+  awaitsUser, decideAutoCollapse, markUserLaunched, takeUserLaunched,
+} from './autoCollapse';
 import { TaskMarkdown } from './TaskMarkdown';
 import { countUnsigned, useCardSignatureStatus } from './useCardSignatureStatus';
 import { deriveChipProgress, publishProgress } from './taskProgress';
@@ -648,6 +651,12 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
   const controls = deriveRunControls(run);
   const isTerminal = controls.isTerminal;
   const isLive = run != null && !isTerminal;
+  // Per-block operator controls: pause / skip / bypass ONE subtask while
+  // the rest of the run continues.  Re-read whenever the run snapshot is
+  // refetched (``run`` is a new object each time).
+  const {
+    controls: blockControls, busyId: controlBusyId, apply: applyBlockControl,
+  } = useBlockControls(projectId, run?.id, isLive, run, setCancelError);
 
   /**
    * Where a steer note can land: every live iteration bucket the
@@ -675,6 +684,9 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
   const queuedSteers = useMemo(
     () => (run?.steer_notes ?? []).filter(n => n.status === 'queued').length,
     [run?.steer_notes]);
+  // The progress-line chip opens the inspector on Live output and focuses
+  // its composer through this handle; see TaskRunInspectorHandle.
+  const inspectorRef = useRef<TaskRunInspectorHandle>(null);
 
   /**
    * Whether the user's most recent request was a step.  Not derivable
@@ -761,6 +773,18 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
    * toggle that writes this) is what re-runs the effect.
    */
   const manuallyExpandedRef = useRef<boolean>(false);
+  // Rule 4 (autoCollapse.ts): a Retry / Continue launched from a tile
+  // lands in a different tile, mounted fresh with the refs above empty.
+  // Keyed on the BINDING's run: the old tile switches its shown run to
+  // the new attempt before it unmounts and would consume the claim.
+  // The tick re-runs the collapse effect so a timer armed in the same
+  // commit is cleared.
+  useEffect(() => {
+    if (takeUserLaunched(binding.run_id)) {
+      manuallyExpandedRef.current = true;
+      setCollapseTick(t => t + 1);
+    }
+  }, [binding.run_id]);
 
   // Auto-collapse after terminal.  Deferred while the user is engaged,
   // and suppressed outright for a run that is waiting on them — see
@@ -981,6 +1005,9 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
     setCancelError(null);
     try {
      const res = await resumeRunFromBlock(projectId, run.id, blockId, mode);
+     // Before the binding event below: the tile that event mounts is
+     // the one that claims the entry.
+     markUserLaunched(res.run.id);
      // Switch this tile to the new attempt immediately: it is the
      // newest in the lineage, and leaving the tile on the old one would
      // make the click look like it did nothing.
@@ -1029,6 +1056,7 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
       const res = await resumeRunFromIteration(
         projectId, run.id, blockId, index, mode,
       );
+      markUserLaunched(res.run.id);
       selectAttempt(res.run.id);
       if (res.binding) {
         window.dispatchEvent(new CustomEvent(TASK_BINDING_EVENT, {
@@ -1171,6 +1199,10 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
   const statusIconColor = STATUS_ICON_COLORS[run.status];
   const title = displayCard?.name || 'Task Run';
   const { wrappers, instructions } = findInstructionsAndWrappers(displayCard?.root);
+  // The block a stopped run continues from; null when there is none
+  // (a finished run, or a record too old to resume).  Same target the
+  // recovery banner in the body names.
+  const headerTarget = controls.canResumeFromBlock ? recoveryTarget(run) : null;
 
   // A collapsed tile of a run in flight keeps the running block and its
   // newest transcript lines in view.
@@ -1259,11 +1291,13 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
       onKeyDownCapture={noteInteraction}>
       <div className="tc-tile__header" onClick={toggleExpand}>
         <CaretDownOutlined className="tc-tile__chevron" />
-        <span className="tc-tile__status-icon" style={{ color: statusIconColor }}>
+        <span className="tc-tile__status-icon" style={{ color: statusIconColor }}
+          title={RUN_STATUS_HINT[run.status]}>
           {STATUS_ICONS[run.status]}
         </span>
         <span className="tc-tile__title">{title}</span>
-        <Tag color={statusColor} style={{ marginLeft: 'auto', fontSize: 10 }}>
+        <Tag color={statusColor} style={{ marginLeft: 'auto', fontSize: 10 }}
+          title={RUN_STATUS_HINT[run.status]}>
           {run.status}
         </Tag>
         {/* Signature state travels with the card wherever it is shown.
@@ -1380,6 +1414,29 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
             >
               <StopOutlined />
               <span>Force stop</span>
+            </button>
+          </Tooltip>
+        )}
+        {/* Resume, where Restart is.  The banner in the body offers the
+            same action with its explanation; a stopped run whose only
+            header control is Restart reads as "start over or nothing". */}
+        {headerTarget && (
+          <Tooltip
+            title={
+              'Continue from the block this run stopped at. Blocks that '
+              + 'already finished are replayed from record, not re-run.'
+            }
+          >
+            <button
+              className="tc-tile__resume"
+              disabled={resumingBlockId != null}
+              onClick={(e) => {
+                e.stopPropagation();  // header onClick toggles expand
+                void handleResumeFrom(headerTarget.blockId, 'retry');
+              }}
+            >
+              <PlayCircleOutlined />
+              <span>Resume</span>
             </button>
           </Tooltip>
         )}
@@ -1564,6 +1621,9 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
                 : undefined
             }
             resumingBlockId={resumingBlockId}
+            blockControls={isLive ? blockControls : undefined}
+            onBlockControl={isLive ? applyBlockControl : undefined}
+            controlBusyId={controlBusyId}
           />
             }
           />
@@ -1641,14 +1701,17 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
               {iterCounts && ` (${iterCounts.passed + iterCounts.failed} iterations)`}
             </span>
             {steerTargets.length > 0 && (
-              <span
+              <button
+                type="button"
                 className={`tc-tile__steer-chip${queuedSteers > 0 ? ' tc-tile__steer-chip--queued' : ''}`}
-                title="Send a note from the composer under the running block's transcript"
+                title="Send a note to a running block"
+                data-testid="steer-chip"
+                onClick={() => inspectorRef.current?.openSteer()}
               >
                 {queuedSteers > 0
                   ? `💬 ${queuedSteers} queued`
                   : '💬 say something'}
-              </span>
+              </button>
             )}
             {activity && (
               <span
@@ -1816,6 +1879,7 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
         )}
 
         <TaskRunInspector
+          ref={inspectorRef}
           live={live}
           onClear={clearLive}
           // Closed by default: the run pane above carries the live

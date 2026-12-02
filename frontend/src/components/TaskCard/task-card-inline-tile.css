@@ -1140,9 +1140,40 @@ body:not(.dark) .tc-tile__header:hover { background: rgba(0,0,0,0.04); }
 .tc-map__row:hover .tc-map__resume,
 .tc-map__resume:focus-visible { opacity: 1; }
 .tc-map__resume:hover { background: rgba(88,166,255,0.14); }
-.tc-map__resume:disabled { cursor: progress; }
-/* An in-flight request must stay visible after the pointer leaves. */
-.tc-map__resume:disabled { opacity: 1; }
+/* Disabled is not busy.  A parallel branch's buttons are disabled for
+ * good, and the progress cursor made them look like a request that never
+ * finished. */
+.tc-map__resume:disabled,
+.tc-map__continue:disabled { cursor: not-allowed; opacity: 0.35; }
+/* An in-flight request stays visible after the pointer leaves. */
+.tc-map__resume--busy:disabled,
+.tc-map__continue--busy:disabled,
+.tc-map__ctl:disabled { cursor: progress; opacity: 1; }
+body:not(.dark) .tc-map__resume:disabled:not(.tc-map__resume--busy):not(.tc-map__ctl),
+body:not(.dark) .tc-map__continue:disabled:not(.tc-map__continue--busy) { opacity: 0.4; }
+
+/* Per-block operator controls on a live run (pause / skip / bypass).
+ * Same button shape as the resume affordance; skip and bypass are amber
+ * because they discard work. */
+.tc-map__ctl--skip {
+  border-color: rgba(210,153,34,0.5);
+  color: #d29922;
+}
+.tc-map__ctl--skip:hover { background: rgba(210,153,34,0.14); }
+/* What is currently set on the row, or inherited from a block above. */
+.tc-map__ctl-tag {
+  flex: none;
+  margin-left: 6px;
+  font-size: 9px;
+  letter-spacing: 0.4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+  border: 1px solid currentColor;
+}
+.tc-map__ctl-tag--pause { color: #58a6ff; }
+.tc-map__ctl-tag--skip,
+.tc-map__ctl-tag--bypass { color: #d29922; }
 
 /* A row carrying a resume button has no room for an auto-margin tag to
  * also claim the right edge, so push the button to the edge instead. */
@@ -1164,7 +1195,6 @@ body:not(.dark) .tc-tile__header:hover { background: rgba(0,0,0,0.04); }
 .tc-map__row:hover .tc-map__continue,
 .tc-map__continue:focus-visible { opacity: 1; }
 .tc-map__continue:hover { background: rgba(128,128,128,0.14); }
-.tc-map__continue:disabled { cursor: progress; opacity: 1; }
 
 /* ── Partial banner ───────────────────────────────────────────── */
 /* Leads the tile body: a user arriving at a stopped run needs the
@@ -1730,6 +1760,9 @@ body:not(.dark) .tc-recover__alt strong { color: #9a6700; }
 .tc-map__dot--openable:hover,
 .tc-map__dot--openable:focus-visible,
 .tc-map__dot--selected { outline: 2px solid #58a6ff; outline-offset: 1px; }
+/* The dot being shown: neutral, so it is not mistaken for the blue
+ * running dot beside it. */
+.tc-map__dot--selected { outline-color: #e6edf3; }
 /* Expanding ring rather than a fade, for the same reason as the row
  * icon: the in-flight iteration must never be the dimmest dot. */
 .tc-map__dot--running {
@@ -1804,7 +1837,17 @@ body:not(.dark) .tc-map__tag { color: #57606a; }
  * strip its tint — .tc-map__row:hover (0,2,0) otherwise outranks
  * .tc-map__row--running (0,1,0) purely on specificity. */
 .tc-map__row--running:hover { background: rgba(31,111,235,0.3); }
-.tc-map__row--selected { background: rgba(88,166,255,0.14); }
+/* The row whose output is showing.  Deliberately NOT a blue tint: blue
+ * is the running colour, and the two were indistinguishable.  An
+ * outline rather than a box-shadow so the running and hold rows keep
+ * their inset left bar. */
+.tc-map__row--selected {
+  background: rgba(255,255,255,0.09);
+  outline: 2px solid #e6edf3; outline-offset: -2px;
+}
+/* Selected AND running: the running tint stays, inside the outline. */
+.tc-map__row--selected.tc-map__row--running { background: rgba(31,111,235,0.2); }
+.tc-map__row--selected .tc-map__label { opacity: 1; font-weight: 600; }
 .tc-map__row:focus-visible { outline: 1px solid #58a6ff; outline-offset: -1px; }
 
 .tc-focus { margin: 6px 0 8px; }
@@ -2047,7 +2090,11 @@ body:not(.dark) .tc-iter-resume__btn--continue:hover:not(:disabled) {
 }
 
 body:not(.dark) .tc-map__row:hover { background: rgba(0,0,0,0.04); }
-body:not(.dark) .tc-map__row--selected { background: rgba(31,111,235,0.1); }
+body:not(.dark) .tc-map__row--selected {
+  background: rgba(31,35,40,0.06);
+  outline-color: #1f2328;
+}
+body:not(.dark) .tc-map__dot--selected { outline-color: #1f2328; }
 body:not(.dark) .tc-map__row--running { background: rgba(31,111,235,0.14); }
 body:not(.dark) .tc-map__row--running:hover { background: rgba(31,111,235,0.22); }
 body:not(.dark) .tc-map__row--running .tc-map__label { color: #0b4ea2; }
@@ -2259,9 +2306,16 @@ body:not(.dark) .tc-tile__iter--failed .tc-tile__iter-status { color: #cf222e; }
 
 .tc-tile__steer-chip {
   margin-left: 8px;
+  font: inherit;
   font-size: 11px;
   color: #8957e5;
   opacity: .85;
   white-space: nowrap;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0 4px;
+  cursor: pointer;
 }
+.tc-tile__steer-chip:hover { border-color: #8957e5; opacity: 1; }
 .tc-tile__steer-chip--queued { opacity: 1; font-weight: 600; }

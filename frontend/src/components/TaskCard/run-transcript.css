@@ -44,6 +44,25 @@
   flex: 0 0 38%; min-width: 200px; max-width: 360px; padding: 4px 4px 6px;
   border-right: 1px solid var(--tc-card-border, #30363d); overflow: hidden;
 }
+/* A width the user dragged replaces the default share and its cap. */
+@media (min-width: 721px) {
+  .tc-run--sized > .tc-run__card {
+    flex: 0 0 var(--tc-run-card-w); max-width: none;
+  }
+}
+/* Drag handle on the card column's right border.  Wider than the border
+   so it can be grabbed; the negative margins keep it out of the layout. */
+.tc-run__divider {
+  flex: none; width: 7px; margin: 0 -4px 0 -3px; position: relative; z-index: 1;
+  cursor: col-resize; background: transparent; transition: background-color 0.15s;
+}
+.tc-run__divider:hover,
+.tc-run__divider:focus-visible,
+.tc-run__divider--dragging {
+  background: rgba(88, 166, 255, 0.45); outline: none;
+}
+.tc-run__divider--dragging { transition: none; }
+
 .tc-run__card-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 2px 6px; font-size: 10px; letter-spacing: 0.5px;
@@ -58,6 +77,16 @@
    per-row controls wrap under the label instead of overflowing. */
 .tc-run__card .tc-map { margin: 0; }
 .tc-run__card .tc-map__row { flex-wrap: wrap; height: auto; min-height: 24px; }
+/* The dot strip is one unbreakable line in the tile.  Here it can be
+   wider than the column, which clips: the in-flight dots and the n/m
+   count sit at its right end and were the part cut off.  Let it wrap. */
+.tc-run__card .tc-map__dots {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  flex-wrap: wrap; row-gap: 4px;
+}
+.tc-run__card .tc-map__passes { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.tc-run__card .tc-map__pass { max-width: 100%; }
+.tc-run__card .tc-map__dot-count { white-space: nowrap; }
 
 .tc-run__rail {
   flex: 0 0 30px; display: flex; flex-direction: column; align-items: center;
@@ -76,7 +105,11 @@
 .tc-run__rail-glyph--cancelled { color: #d29922; }
 .tc-run__rail-glyph--held { color: #8957e5; }
 .tc-run__rail-glyph--running { color: #58a6ff; box-shadow: 0 0 0 1px #58a6ff; }
-.tc-run__rail-glyph--selected { background: rgba(31, 111, 235, 0.2); }
+/* The block being shown: a neutral outline, clear of the running ring. */
+.tc-run__rail-glyph--selected {
+  outline: 2px solid var(--tc-fg, #e6edf3); outline-offset: 2px;
+  background: rgba(128, 128, 128, 0.18);
+}
 .tc-run__rail-label {
   writing-mode: vertical-rl; margin-top: 6px; font-size: 10px;
   letter-spacing: 0.5px; color: var(--tc-muted, #7d8590);
@@ -102,6 +135,69 @@
   background: none; color: inherit; font: inherit; padding: 0 8px; cursor: pointer;
 }
 .tc-run__follow:hover { color: var(--tc-fg, #ddd); }
+
+/* ── Iteration stepper in the pane header ── */
+.tc-iter {
+  flex: none; position: relative; display: inline-flex; align-items: stretch;
+  border: 1px solid var(--tc-card-border, #30363d); border-radius: 4px;
+  color: var(--tc-fg, #e6edf3);
+}
+.tc-iter__btn {
+  border: 0; background: none; color: inherit; font: inherit;
+  padding: 0 7px; cursor: pointer;
+}
+.tc-iter__btn + .tc-iter__btn { border-left: 1px solid var(--tc-card-border, #30363d); }
+.tc-iter__btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.16); }
+.tc-iter__btn:disabled { opacity: 0.35; cursor: default; }
+.tc-iter__cur { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.tc-iter__dim { color: var(--tc-muted, #7d8590); }
+.tc-iter__dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%; display: inline-block;
+}
+.tc-iter__dot--passed { background: #3fb950; }
+.tc-iter__dot--failed { background: #f85149; }
+.tc-iter__dot--cancelled { background: #d29922; }
+.tc-iter__dot--running { background: #58a6ff; }
+.tc-iter__dot--pending { border: 1px solid var(--tc-muted, #7d8590); box-sizing: border-box; }
+.tc-iter__menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 20;
+  min-width: 280px; max-width: 420px; max-height: 320px; overflow-y: auto;
+  padding: 4px; border-radius: 6px;
+  border: 1px solid var(--tc-card-border, #30363d);
+  background: var(--tc-card-bg, #0d1117);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.tc-iter__counts, .tc-iter__more, .tc-iter__pass {
+  padding: 3px 8px; font-size: 10px; color: var(--tc-muted, #7d8590);
+}
+.tc-iter__pass { font-weight: 600; }
+.tc-iter__row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 3px 8px; border: 0; border-radius: 4px; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.tc-iter__row:hover:not(:disabled) { background: rgba(128, 128, 128, 0.16); }
+.tc-iter__row:disabled { opacity: 0.5; cursor: default; }
+/* Same neutral outline as the selected row of the run map. */
+.tc-iter__row--current {
+  background: rgba(128, 128, 128, 0.14);
+  outline: 2px solid var(--tc-fg, #e6edf3); outline-offset: -2px;
+}
+.tc-iter__row--current .tc-iter__name,
+.tc-iter__row--current .tc-iter__num { font-weight: 600; }
+.tc-iter__num { flex: none; min-width: 26px; color: var(--tc-muted, #7d8590); }
+.tc-iter__name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tc-iter__meta { flex: none; color: var(--tc-muted, #7d8590); }
+.tc-iter__row--failed .tc-iter__meta { color: #f85149; }
+.tc-iter__row--running .tc-iter__meta { color: #58a6ff; }
+body:not(.dark) .tc-iter__dot--passed { background: #1a7f37; }
+body:not(.dark) .tc-iter__dot--failed { background: #cf222e; }
+body:not(.dark) .tc-iter__dot--running { background: #0969da; }
+body:not(.dark) .tc-iter__row--failed .tc-iter__meta { color: #cf222e; }
+body:not(.dark) .tc-iter__row--running .tc-iter__meta { color: #0969da; }
+
 .tc-run__body { flex: 1; min-width: 0; padding: 8px 12px; font-size: 12.5px; }
 .tc-run__empty { font-size: 11px; opacity: 0.55; padding: 4px 0; }
 .tc-run__pane > .tc-steer { border-top: 1px solid var(--tc-card-border, #30363d); }
@@ -112,6 +208,7 @@
     flex: none; max-width: none; border-right: 0;
     border-bottom: 1px solid var(--tc-card-border, #30363d);
   }
+  .tc-run__divider { display: none; }
 }
 
 /* ── Collapsed tile: the running block and its newest lines ── */

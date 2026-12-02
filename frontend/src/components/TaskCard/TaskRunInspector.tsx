@@ -9,7 +9,9 @@
  * State is driven by the ``live`` payload from ``useTaskRunStream``.
  * Live state is transient and resets on remount or runId change.
  */
- import React, { useEffect, useState } from 'react';
+import React, {
+  forwardRef, useEffect, useImperativeHandle, useRef, useState,
+} from 'react';
 import type { LiveTaskState } from '../../hooks/useTaskRunStream';
 import type { IterationsResponse, RunStatus } from '../../types/task_run';
  import { collapseEventRuns, bucketEventsByIteration, collectBindings, type DeltaRun, type DisplayEvent, type EventBucket, type RawEvent } from './eventLog';
@@ -43,6 +45,16 @@ interface Props {
 
 type TabKey = 'live' | 'tools' | 'events';
 
+/**
+ * Imperative surface for the tile's progress-line chip.  The drawer's
+ * open state and tab are private here; this lets the chip open the
+ * drawer instead of telling the user to.
+ */
+export interface TaskRunInspectorHandle {
+  /** Open on Live output and focus the steer composer's input. */
+  openSteer: () => void;
+}
+
 const TAB_LABELS: Record<TabKey, string> = {
   live: 'Live output',
   tools: 'Tool calls',
@@ -59,11 +71,27 @@ const formatTs = (ts?: number): string => {
   }
 };
 
-export const TaskRunInspector: React.FC<Props> = ({
+export const TaskRunInspector = forwardRef<TaskRunInspectorHandle, Props>(({
   live, onClear, defaultOpen = false, runStatus, steer,
-}) => {
+}, ref) => {
   const [open, setOpen] = useState(defaultOpen);
   const [tab, setTab] = useState<TabKey>('live');
+  const rootRef = useRef<HTMLDetailsElement>(null);
+
+  useImperativeHandle(ref, () => ({
+    openSteer: () => {
+      setOpen(true);
+      setTab('live');
+      // The composer mounts on the commit these setStates produce; focus
+      // it after that commit has painted.
+      requestAnimationFrame(() => {
+        const input = rootRef.current?.querySelector<HTMLTextAreaElement>('.tc-steer__input');
+        if (!input) return;
+        input.focus();
+        input.scrollIntoView({ block: 'nearest' });
+      });
+    },
+  }), []);
 
   // The tabs' honest "trace not retained after the run completed" branches
   // were unreachable: this prop was declared and passed by the parent but
@@ -81,6 +109,7 @@ export const TaskRunInspector: React.FC<Props> = ({
 
   return (
     <details
+      ref={rootRef}
       className="tc-tile__inspector"
       open={open}
       onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}
@@ -156,7 +185,8 @@ export const TaskRunInspector: React.FC<Props> = ({
       )}
     </details>
   );
-};
+});
+TaskRunInspector.displayName = 'TaskRunInspector';
 
 /**
  * One-line "the run is over" wording per terminal status.

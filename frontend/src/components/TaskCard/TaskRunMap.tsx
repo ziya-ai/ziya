@@ -22,8 +22,8 @@
  */
 
 import React, { useState } from 'react';
-import type { TaskCard } from '../../types/task_card';
-import type { TaskRun } from '../../types/task_run';
+import type { Block, TaskCard } from '../../types/task_card';
+import type { BlockControlAction, BlockControls, CallSnapshot, TaskRun } from '../../types/task_run';
 import type { LiveTaskState } from '../../hooks/useTaskRunStream';
 import {
   flattenBlocks, resolveBlockStatus, isLoopBlock, buildDotPasses, idsInsideParallel,
@@ -74,6 +74,17 @@ interface Props {
    * affordance so a double-click can't launch two runs.
    */
   resumingBlockId?: string | null;
+  /** Operator controls currently set on this run, keyed by block id. */
+  blockControls?: BlockControls;
+  /**
+   * When set, each unfinished row offers pause / skip (and bypass inside
+   * a loop) for that block and everything beneath it; ``null`` clears
+   * the block's control.  Present only on a LIVE run -- the mirror image
+   * of onResumeFrom, which exists only on a finished one.
+   */
+  onBlockControl?: (blockId: string, action: BlockControlAction | null) => void;
+  /** Block id whose control request is in flight. */
+  controlBusyId?: string | null;
 }
 
 /**
@@ -88,15 +99,40 @@ const POSITION_LABELS: Record<string, string> = {
   ancestor: 'blocked',
 };
 
+const CONTROL_TITLES: Record<BlockControlAction, string> = {
+  pause: 'Paused by you: holds before it starts, or at its next block '
+    + 'boundary. The rest of the run continues.',
+  skip: 'Will be skipped once, as soon as the run reaches it.',
+  bypass: 'Skipped every time the run reaches it, until cleared.',
+};
+
 /** Why a parallel branch's resume controls are disabled. */
 const PARALLEL_BRANCH_TITLE =
   'Inside a parallel: branches are not resumed one at a time. Use the '
   + 'enclosing parallel — "re-run from here" replays the branches that '
   + 'finished and runs the rest; "fresh" runs every branch again.';
 
+/**
+ * The card tree with each Call's resolved target attached beneath it, so
+ * a hold inside a called card has a path from the root.  Mirrors what
+ * flattenBlocks draws; the depth cap guards a self-referencing snapshot.
+ */
+function withCallees(
+  block: Block,
+  snaps: Record<string, CallSnapshot> | null | undefined,
+  depth = 0,
+): Block {
+  if (depth > 20) return block;
+  const callee = block.block_type === 'call' ? snaps?.[block.id]?.root : undefined;
+  const body = callee ? [...(block.body ?? []), callee] : block.body;
+  if (!body?.length) return block;
+  return { ...block, body: body.map(c => withCallees(c, snaps, depth + 1)) };
+}
+
 export const TaskRunMap: React.FC<Props> = ({
   card, run, live, focusedId, focusedIndex, focusedPassKey = null, onFocus,
   onResumeFrom, onContinueFrom, onRerunFrom, resumingBlockId,
+  blockControls, onBlockControl, controlBusyId,
 }) => {
   const rows = flattenBlocks(card.root, 0, run.call_snapshots ?? undefined);
   // Loop rows whose collapsed pass history has been expanded.  Local to
@@ -107,17 +143,38 @@ export const TaskRunMap: React.FC<Props> = ({
   // and every row needs an answer from the same snapshot.  Inert unless the
   // run actually held, so this is safe to call unconditionally.
   //
-  // The tree passed here is the FLATTENED card root, which already has the
-  // Call targets spliced in (flattenBlocks does that above) -- but
-  // deriveHoldChain walks `body` itself, so it sees only this card's own
-  // blocks.  A hold inside a callee therefore resolves to no position
-  // rather than a wrong one, and the run-level banner still reports it.
-  const hold = deriveHoldChain(run, card.root);
+  // deriveHoldChain walks `body`, so the Call targets are attached first:
+  // a run held inside a called card records a callee block id, and without
+  // the callee trees no row was marked at all.
+  const hold = deriveHoldChain(run, withCallees(card.root, run.call_snapshots));
   // Branches of a parallel are never resume points: the server resumes the
   // outermost enclosing parallel instead (body-order replay would otherwise
   // decide which branches re-run).  Their per-row controls are disabled so
   // the row says so rather than launching something it does not name.
   const insideParallel = idsInsideParallel(card.root);
+  // An operator control covers a block and everything beneath it, so each
+  // row needs its nearest controlled ancestor-or-self -- and whether it
+  // sits inside a loop, the only place bypass differs from skip.
+  const governing = new Map<
+    string, { action: BlockControlAction; holding: boolean; own: boolean }>();
+  const inLoop = new Set<string>();
+  {
+    const stack: { depth: number; block: (typeof rows)[number]['block'] }[] = [];
+    for (const r of rows) {
+      while (stack.length && stack[stack.length - 1].depth >= r.depth) stack.pop();
+      if (stack.some(s => isLoopBlock(s.block))) inLoop.add(r.block.id);
+      stack.push({ depth: r.depth, block: r.block });
+      for (let i = stack.length - 1; blockControls && i >= 0; i--) {
+        const c = blockControls[stack[i].block.id];
+        if (c) {
+          governing.set(r.block.id, {
+            action: c.action, holding: !!c.holding, own: i === stack.length - 1,
+          });
+          break;
+        }
+      }
+    }
+  }
 
   // A single-node map adds nothing over the tile's own status chrome.
   if (rows.length <= 1) return null;
@@ -144,9 +201,22 @@ export const TaskRunMap: React.FC<Props> = ({
         const showDots = !!passes
           && passes.some(p => p.dots.total > 0 || p.dots.running);
         const rowSelected = focusedId === block.id && focusedIndex == null;
-        const holdPos = positionOf(hold, block.id);
+        // "blocked" means the hold stopped the run before this block ran.
+        // A block that already finished is not blocked; labelling it so
+        // buried HELD HERE in a column of identical badges.
+        const settled = status === 'done' || status === 'skipped'
+          || status === 'failed' || status === 'cancelled';
+        const rawHoldPos = positionOf(hold, block.id);
+        const holdPos = rawHoldPos === 'ancestor' && settled ? 'none' : rawHoldPos;
         const inParallel = insideParallel.has(block.id);
         const isParallel = block.block_type === 'parallel' && !inParallel;
+        const unfinished = status === 'queued' || status === 'running';
+        const gov = unfinished ? governing.get(block.id) : undefined;
+        const own = blockControls?.[block.id];
+        const controllable = !!onBlockControl && unfinished;
+        // A checkpoint that could be skipped from the surface that
+        // answers it is not a checkpoint; the server refuses it too.
+        const skippable = block.block_type !== 'ask';
         return (
             <div
               key={block.id}
@@ -217,6 +287,73 @@ export const TaskRunMap: React.FC<Props> = ({
               {status === 'skipped' && (
                 <span className="tc-map__tag">skipped</span>
               )}
+              {gov && (
+                <span
+                  data-testid="block-control-tag"
+                  className={`tc-map__ctl-tag tc-map__ctl-tag--${gov.action}`}
+                  title={CONTROL_TITLES[gov.action]
+                    + (gov.own ? '' : ' (Set on an enclosing block.)')}
+                >
+                  {gov.action === 'pause'
+                    ? (gov.holding ? 'PAUSED' : 'pause pending')
+                    : gov.action === 'skip' ? 'skip pending' : 'bypassed'}
+                </span>
+              )}
+              {/* Per-block controls on a LIVE run.  They act on this
+                  block and everything beneath it; the rest of the run
+                  continues. */}
+              {controllable && (
+                <>
+                  <button
+                    className="tc-map__resume tc-map__ctl"
+                    disabled={controlBusyId != null}
+                    title={own?.action === 'pause'
+                      ? 'Release this block and let it continue.'
+                      : 'Hold this block and everything beneath it. If it '
+                        + 'is running it stops at its next block boundary; '
+                        + 'the rest of the run continues.'}
+                    onClick={(e) => {
+                      e.stopPropagation();   // row onClick focuses the block
+                      onBlockControl!(block.id, own?.action === 'pause' ? null : 'pause');
+                    }}
+                  >
+                    {own?.action === 'pause' ? '▶ resume' : '⏸ pause'}
+                  </button>
+                  {skippable && (
+                    <button
+                      className="tc-map__resume tc-map__ctl tc-map__ctl--skip"
+                      disabled={controlBusyId != null}
+                      title={own?.action === 'skip'
+                        ? 'Cancel the pending skip.'
+                        : 'Abandon this block and everything beneath it, '
+                          + 'and move on. A running block is interrupted '
+                          + 'now and its partial output is not kept.'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onBlockControl!(block.id, own?.action === 'skip' ? null : 'skip');
+                      }}
+                    >
+                      {own?.action === 'skip' ? '↺ undo' : '⤼ skip'}
+                    </button>
+                  )}
+                  {skippable && inLoop.has(block.id) && (
+                    <button
+                      className="tc-map__resume tc-map__ctl tc-map__ctl--skip"
+                      disabled={controlBusyId != null}
+                      title={own?.action === 'bypass'
+                        ? 'Run this block again in later iterations.'
+                        : 'Skip this block in every remaining iteration, '
+                          + 'until cleared.'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onBlockControl!(block.id, own?.action === 'bypass' ? null : 'bypass');
+                      }}
+                    >
+                      {own?.action === 'bypass' ? '↺ run again' : '⊘ bypass'}
+                    </button>
+                  )}
+                </>
+              )}
               {/* Per-block resume.  Rendered on every row rather than
                   only on failed ones: re-running from an earlier point
                   than the failure is a legitimate and common choice,
@@ -228,7 +365,7 @@ export const TaskRunMap: React.FC<Props> = ({
                   a callee block is not, so the server would 422 it. */}
               {onResumeFrom && !viaCall && (
                 <button
-                  className="tc-map__resume"
+                  className={`tc-map__resume${resumingBlockId ? ' tc-map__resume--busy' : ''}`}
                   disabled={!!resumingBlockId || inParallel}
                   title={
                     inParallel
@@ -258,7 +395,7 @@ export const TaskRunMap: React.FC<Props> = ({
                   the default on a parallel keeps the work already paid for. */}
               {onRerunFrom && !viaCall && isParallel && (
                 <button
-                  className="tc-map__resume"
+                  className={`tc-map__resume${resumingBlockId ? ' tc-map__resume--busy' : ''}`}
                   disabled={!!resumingBlockId}
                   title={
                     'Run every branch of this parallel again, including '
@@ -280,7 +417,7 @@ export const TaskRunMap: React.FC<Props> = ({
                   Callee rows are excluded for the same reason as retry. */}
               {onContinueFrom && !viaCall && (
                 <button
-                  className="tc-map__continue"
+                  className={`tc-map__continue${resumingBlockId ? ' tc-map__continue--busy' : ''}`}
                   disabled={!!resumingBlockId || inParallel}
                   title={
                     inParallel
