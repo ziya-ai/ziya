@@ -954,7 +954,20 @@ async def update_model_settings(settings: ModelSettingsRequest):
 
 
 async def _update_model_settings_locked(settings: ModelSettingsRequest):
-    """Body of update_model_settings; caller must hold _model_mutation_lock."""
+    """Offload the synchronous settings-update body to a worker thread.
+
+    The forced reinit at the end of the body builds a boto3 session and, for
+    models with a required retention mode, makes two signed HTTP round trips
+    (10 s timeout each) before constructing the provider.  This coroutine
+    awaited nothing, so all of it ran on the event loop.  Same arrangement as
+    _set_model_locked.  Caller must hold _model_mutation_lock (still held
+    across the offload).
+    """
+    return await asyncio.to_thread(_update_model_settings_sync, settings)
+
+
+def _update_model_settings_sync(settings: ModelSettingsRequest):
+    """Synchronous body of update_model_settings; caller must hold _model_mutation_lock."""
     from app.agents.agent import model
     from app.agents.wrappers.nova_wrapper import NovaBedrock
     original_settings = settings.model_dump()
