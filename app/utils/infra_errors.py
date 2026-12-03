@@ -93,6 +93,19 @@ NETWORK_FAILURE_INDICATORS = (
 _IDP_REJECTED = re.compile(r"did not redirect\. status code: 40[13]\b", re.I)
 
 
+def is_provider_timeout_text(text: Optional[str]) -> bool:
+    """Provider silence or an explicitly stale SigV4 request, not bad credentials.
+
+    Do not classify every InvalidSignatureException as transient: a signature
+    mismatch is different from a request that aged out before acceptance.
+    """
+    lowered = (text or "").lower()
+    return (
+        ("stream stalled" in lowered and "no data for" in lowered)
+        or ("invalidsignatureexception" in lowered and "signature expired:" in lowered)
+    )
+
+
 def is_network_failure_text(text: Optional[str]) -> bool:
     """True when ``text`` describes a dropped/unreachable network, whatever
     else (credential words included) it also says.  False when it shows the
@@ -119,6 +132,8 @@ def is_auth_failure(error: BaseException, auth_provider: Any = None) -> bool:
     override had no network exclusion.
     """
     error_str = str(error)
+    if is_provider_timeout_text(error_str):
+        return False
     try:
         from app.utils.custom_exceptions import (
             KnownCredentialException, ProviderUnreachableException)
@@ -146,6 +161,8 @@ def infra_kind(exc: Optional[BaseException]) -> str:
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
+        if is_provider_timeout_text(str(exc)):
+            return "timeout"
         k = getattr(exc, "infra_kind", "")
         if k:
             return k
@@ -179,6 +196,8 @@ def infra_kind_text(text: Optional[str]) -> str:
     s = str(text or "")
     if not s:
         return ""
+    if is_provider_timeout_text(s):
+        return "timeout"
     lowered = s.lower()
     if not (INFRA_MESSAGE.search(s) or any(t.lower() in lowered for t in INFRA_TYPES)):
         return ""

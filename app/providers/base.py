@@ -164,6 +164,15 @@ class ErrorEvent(StreamEvent):
     status_code: Optional[int] = None
 
 
+class ProviderStreamError(Exception):
+    """Carry a retryable provider event through the executor's exception path."""
+
+    def __init__(self, event: ErrorEvent):
+        super().__init__(event.message)
+        self.error_type = event.error_type
+        self.status_code = event.status_code
+
+
 @dataclass(frozen=True, slots=True)
 class StreamEnd(StreamEvent):
     """The model finished generating for this turn."""

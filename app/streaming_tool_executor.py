@@ -17,6 +17,8 @@ from app.utils.install_integrity import missing_install_message
 # Same reason: the non-retryable ErrorEvent branch below runs exactly when
 # a pruned install has broken TLS, and a lazy import there masked the fault.
 from app.utils.provider_error_chunks import build_provider_error_chunk
+from app.providers.base import ErrorType, ProviderStreamError
+from app.utils.infra_errors import is_provider_timeout_text
 from app.config.env_registry import ziya_env
 from app.utils.sanitizer_util import sanitize_message_content
 from app.hallucination import scannable_line_indices
@@ -2192,13 +2194,29 @@ class StreamingToolExecutor:
         is_model_output_glitch = (
             "Model produced invalid sequence" in error_str
             or "invalid sequence as part of ToolUse" in error_str)
-        
+
+        # The provider already classified this event. Do not throw away its
+        # type and hope its message happens to match the legacy word lists.
+        provider_type = getattr(error, "error_type", None)
+        if provider_type is not None and provider_type != ErrorType.UNKNOWN:
+            is_throttling = provider_type == ErrorType.THROTTLE
+            is_read_timeout = provider_type == ErrorType.READ_TIMEOUT
+            is_connection_error = is_read_timeout
+            is_transient = provider_type in (ErrorType.OVERLOADED, ErrorType.SERVER_ERROR)
+        elif is_provider_timeout_text(error_str):
+            is_read_timeout = True
+            is_connection_error = True
+
         auth_provider = get_active_auth_provider()
         # Network-shaped credential-retrieval failures are excluded before the
         # provider is consulted (app/utils/infra_errors.is_auth_failure); the
         # enterprise provider's own is_auth_error has no such exclusion.
         from app.utils.infra_errors import is_auth_failure
-        is_auth = is_auth_failure(error, auth_provider)
+        is_auth = (
+            provider_type == ErrorType.AUTH
+            if provider_type is not None and provider_type != ErrorType.UNKNOWN
+            else is_auth_failure(error, auth_provider)
+        )
         
         if is_auth:
             # KnownCredentialException already carries a specific, actionable
@@ -3993,7 +4011,7 @@ class StreamingToolExecutor:
                         if stream_event.retryable:
                             # Raise so the outer except handler applies
                             # intelligent throttle backoff and retry logic
-                            raise Exception(stream_event.message)
+                            raise ProviderStreamError(stream_event)
                         elif (stream_event.resumable
                               and assistant_text.strip()
                               and not interrupted_resume_attempted):
@@ -4070,8 +4088,9 @@ class StreamingToolExecutor:
                                     "content — surfacing original error"
                                 )
                                 non_retryable_error_surfaced = True
-                                yield {'type': 'error',
-                                       'content': stream_event.message}
+                                yield build_provider_error_chunk(
+                                    stream_event.message,
+                                    error_type=stream_event.error_type)
                             break
                         else:
                             # A signed thinking block whose prefix was
@@ -4233,7 +4252,9 @@ class StreamingToolExecutor:
                                         non_retryable_error_surfaced = False
                                         thinking_signature_retry_pending = True
                                     elif not _ov_quiet:
-                                        yield _ov_chunk or build_provider_error_chunk(stream_event.message)
+                                        yield _ov_chunk or build_provider_error_chunk(
+                                            stream_event.message,
+                                            error_type=stream_event.error_type)
                             break
                     elif isinstance(stream_event, StreamEnd):
                         # A completed call ends this fault episode. Unrelated

@@ -147,6 +147,36 @@ _bedrock_connect_executor = concurrent.futures.ThreadPoolExecutor(
     thread_name_prefix="bedrock-connect",
 )
 
+# close() can wait on a buffered reader's lock. Never run it on the loop,
+# or queue it behind reads/connects that it is meant to clean up.
+_bedrock_close_executor = concurrent.futures.ThreadPoolExecutor(
+    max_workers=_BEDROCK_CONNECT_POOL_SIZE, thread_name_prefix="bedrock-close",
+)
+
+
+async def _close_stream_body(body: Any) -> None:
+    """Finish blocking cleanup before unwinding, even on repeated cancellation."""
+    def close() -> None:
+        try:
+            body.close()
+        except Exception:  # best effort; preserve the stream's original outcome
+            pass
+
+    future = asyncio.get_running_loop().run_in_executor(
+        _bedrock_close_executor, close)
+    cancelled = False
+    while True:
+        try:
+            await asyncio.shield(future)
+            break
+        except asyncio.CancelledError:
+            # Cancelling an asyncio future cannot stop its worker. Keep
+            # ownership until close finishes, then propagate cancellation.
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 class BedrockProvider(LLMProvider):
     """Streams Claude responses via AWS Bedrock."""
 
@@ -988,13 +1018,12 @@ class BedrockProvider(LLMProvider):
                 yield event
         finally:
             try:
-                stream_body.close()
-            except Exception:  # noqa: BLE001 -- may already be closed
-                pass
-            try:
-                await inner.aclose()
-            except Exception as exc:  # noqa: BLE001 -- cleanup must not mask the stream's outcome
-                logger.debug(f"BedrockProvider: parser aclose raised: {exc}")
+                await _close_stream_body(stream_body)
+            finally:
+                try:
+                    await inner.aclose()
+                except Exception as exc:  # cleanup must not mask the stream's outcome
+                    logger.debug(f"BedrockProvider: parser aclose raised: {exc}")
 
     async def _parse_stream_events(
         self,
@@ -1126,15 +1155,14 @@ class BedrockProvider(LLMProvider):
                 pending_read = None
 
             except asyncio.CancelledError:
-                # Ctrl+C or task cancellation — close the boto3 stream so
-                # the thread blocked in next(stream_iter) gets unblocked.
-                # Without this, shield() prevents cancellation from reaching
-                # the run_in_executor future and the thread sits in a
-                # blocking network read forever.
-                try:
-                    stream_body.close()
-                except Exception:  # noqa: BLE001 — best-effort during cancellation
-                    pass  # Stream body may already be closed
+                # Stop queued reads and consume a running read's eventual
+                # result. Neither cancellation nor close guarantees an
+                # immediate end to a blocking socket read.
+                if pending_read is not None:
+                    pending_read.cancel()
+                # Close before the iterator unwinds, but off the loop:
+                # buffered-file close itself can wait for the reader.
+                await _close_stream_body(stream_body)
                 raise
 
             except asyncio.TimeoutError:
@@ -1495,6 +1523,9 @@ class BedrockProvider(LLMProvider):
 
     @staticmethod
     def _classify_error(error_str: str) -> ErrorType:
+        from app.utils.infra_errors import is_provider_timeout_text
+        if is_provider_timeout_text(error_str):
+            return ErrorType.READ_TIMEOUT
         lowered = error_str.lower()
         if any(s in error_str for s in ("ThrottlingException", "Too many tokens", "Too many requests")) or "rate limit" in lowered:
             return ErrorType.THROTTLE

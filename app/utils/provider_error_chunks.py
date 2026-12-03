@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from app.providers.base import ErrorType
+
 MODEL_MEMORY_ERROR = "model_memory_error"
 
 # Lower-cased substrings.  Observed 2026-10-19 (oMLX 0.x): "oMLX prefill
@@ -67,13 +69,26 @@ def build_context_limit_chunk(message: str) -> Dict[str, Any]:
     }
 
 
-def build_provider_error_chunk(message: str) -> Dict[str, Any]:
+def build_provider_error_chunk(
+    message: str, *, error_type: Optional[ErrorType] = None,
+) -> Dict[str, Any]:
     """The chunk to yield for a non-retryable, non-auth provider error.
 
-    A recognised message is tagged so ``server.py`` relays a specific
-    ``error_type`` and the frontend can render its banner; anything else
-    keeps the untagged legacy shape, which the server maps to ``unknown``.
+    Non-retryable does not mean non-infrastructure: a timeout after partial
+    output must not replay the request, but must still hold a Task Card.
+    Keep the provider's classification when it is available.
     """
+    kind = {
+        ErrorType.READ_TIMEOUT: "connection_error",
+        ErrorType.THROTTLE: "throttling_error",
+        ErrorType.OVERLOADED: "transient_service_error",
+        ErrorType.SERVER_ERROR: "transient_service_error",
+    }.get(error_type)
+    if kind:
+        return {
+            "type": "error", "error": kind, "error_type": kind,
+            "content": message, "detail": message, "can_retry": True,
+        }
     if is_model_memory_error_text(message):
         return {
             "type": "error",
