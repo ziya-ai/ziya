@@ -37,6 +37,7 @@ heals itself after one round trip.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import time
 from contextlib import contextmanager
@@ -97,6 +98,57 @@ def chat_record_lock(storage: Any) -> Iterator[None]:
             yield
         finally:
             unlock(fh)
+
+
+# ── field-level writes ────────────────────────────────────────────────────
+
+def record_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of ``record``'s fields other than ``messages``.
+
+    Take it right after reading a record, edit the record, then hand both
+    to ``save_changed_fields``.
+    """
+    return {k: copy.deepcopy(v) for k, v in record.items() if k != "messages"}
+
+
+def save_changed_fields(storage: Any, chat_file: Any, record: Dict[str, Any],
+                        before: Dict[str, Any]) -> bool:
+    """Write the fields of ``record`` that differ from ``before`` onto the
+    record as it is on disk now, under the record lock.
+
+    For a writer that edits a few fields of a record it read a moment ago
+    (the turn-start context bookkeeping).  Writing its whole copy back put
+    ``messages`` back to what they were at the read, so a message another
+    writer appended in between -- a child's report, a supervisor notice --
+    was lost, and ``_version`` could go backwards.  Here only the fields
+    this writer changed are written; every other field, ``messages``
+    included, is whatever the record holds at the write.
+
+    A field this writer and another both changed in between takes this
+    writer's value.  ``_version`` and ``lastActiveAt`` only move forward.
+    Returns False, writing nothing, when no field changed or the record is
+    gone (deleted or moved meanwhile): it is not recreated.
+    """
+    changed = {k: v for k, v in record.items()
+               if k != "messages" and (k not in before or before[k] != v)}
+    removed = [k for k in before if k not in record]
+    if not changed and not removed:
+        return False
+    with chat_record_lock(storage):
+        current = storage._read_json(chat_file)
+        if not isinstance(current, dict):
+            return False
+        version = current.get("_version") or 0
+        active = current.get("lastActiveAt") or 0
+        current.update(changed)
+        for k in removed:
+            current.pop(k, None)
+        if "_version" in changed:
+            current["_version"] = max(changed["_version"] or 0, version + 1)
+        if "lastActiveAt" in changed:
+            current["lastActiveAt"] = max(changed["lastActiveAt"] or 0, active)
+        storage._write_json(chat_file, current)
+    return True
 
 
 # ── identity ──────────────────────────────────────────────────────────────

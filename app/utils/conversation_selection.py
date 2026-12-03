@@ -37,6 +37,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
+from app.utils.chat_message_ops import record_fields, save_changed_fields
 from app.utils.logging_utils import logger
 
 FIELD = "_selectedFiles"
@@ -119,11 +120,15 @@ def view(chat: Dict[str, Any]) -> Dict[str, Any]:
     return {"selection": selection, "record": record, "shown": shown}
 
 
-def _save(storage: Any, chat_file: Any, chat: Dict[str, Any]) -> None:
+def _save(storage: Any, chat_file: Any, chat: Dict[str, Any],
+          before: Dict[str, Any]) -> None:
+    """Write what changed in ``chat`` since ``before`` (``record_fields`` of
+    it as read), not the whole copy: this runs at the start of every turn
+    a window sends, while other writers append to the same record."""
     now = int(time.time() * 1000)
     chat["lastActiveAt"] = now
     chat["_version"] = now
-    storage._write_json(chat_file, chat)
+    save_changed_fields(storage, chat_file, chat, before)
 
 
 def read_selection(conversation_id: Optional[str],
@@ -147,8 +152,9 @@ def write_selection(conversation_id: Optional[str], project_root: Optional[str],
         if opened is None:
             return None
         storage, chat_file, chat = opened
+        before = record_fields(chat)
         if store(chat, files, removed):
-            _save(storage, chat_file, chat)
+            _save(storage, chat_file, chat, before)
         return view(chat)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"conversation_selection: write failed: {e}")
@@ -180,6 +186,7 @@ def resolve_turn_files(conversation_id: Optional[str], request_files: Any,
         if opened is None:
             return files
         storage, chat_file, chat = opened
+        before = record_fields(chat)
         stored = get_selection(chat)
 
         if unattended:
@@ -198,7 +205,7 @@ def resolve_turn_files(conversation_id: Optional[str], request_files: Any,
             if overlay and _strs(overlay.get("remove")):
                 _turn_overlay_removed[conversation_id] = _strs(overlay.get("remove"))
             if changed:
-                _save(storage, chat_file, chat)
+                _save(storage, chat_file, chat, before)
             return files                              # what that window shows
 
         if stored is not None:
@@ -207,7 +214,7 @@ def resolve_turn_files(conversation_id: Optional[str], request_files: Any,
                             f"{len(stored)} selected file(s), not the sending window's {len(files)}")
             return stored
         if store(chat, files):                        # first turn: adopt
-            _save(storage, chat_file, chat)
+            _save(storage, chat_file, chat, before)
             logger.info(f"📎 SELECTION: {conversation_id[:8]} adopted {len(files)} "
                         "file(s) from the sending window as its selection")
         return files

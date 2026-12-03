@@ -317,8 +317,12 @@ def reconcile_context_exclusions(
         cleared = [p for p in excluded if p not in sent]
         if not cleared:
             return []
+        # This one field, onto the record as it is now: the window is
+        # pushing the turn's message while this runs.
+        from app.utils.chat_message_ops import record_fields, save_changed_fields
+        before = record_fields(chat)
         chat[EXCLUDED_FIELD] = keep
-        storage._write_json(chat_file, chat)
+        save_changed_fields(storage, chat_file, chat, before)
         logger.info(f"📎 MODEL_CONTEXT: {len(cleared)} removed file(s) no longer "
                     f"selected in the window; exclusion forgotten: {cleared}")
         return cleared

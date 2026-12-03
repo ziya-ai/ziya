@@ -423,6 +423,8 @@ def apply_for_turn(conversation_id: Optional[str], files: Optional[List[str]],
         if opened is None:
             return files, ""
         storage, chat_file, chat = opened
+        from app.utils.chat_message_ops import record_fields, save_changed_fields
+        before = record_fields(chat)
         turn = turn_index(chat_history)
         record = _strs(chat.get("additionalFiles"))
         handles = _dict(chat.get(HANDLES_FIELD))
@@ -499,7 +501,10 @@ def apply_for_turn(conversation_id: Optional[str], files: Optional[List[str]],
             now = int(time.time() * 1000)
             chat["lastActiveAt"] = now
             chat["_version"] = now
-            storage._write_json(chat_file, chat)
+            # Only the fields changed above, onto the record as it is now:
+            # the sizes were counted since the read, and a report posted
+            # meanwhile must not be written over.
+            save_changed_fields(storage, chat_file, chat, before)
         # A handle the window has selected is in context this turn.
         sent = set(files)
         notice = format_notice({p: e for p, e in handles.items() if p not in sent},
