@@ -331,7 +331,8 @@ class TestRegistration:
         # chat_post (app/mcp/tools/chat_post_tool.py) shares the category but
         # is not an ORGANIZE tool: it appends a message to another record.
         # chat_spawn (chat_spawn_tool.py) likewise: it creates child records.
-        assert names == set(ORGANIZE_TOOL_NAMES) | {"chat_post", "chat_spawn"}
+        # chat_supervise (chat_supervise_tool.py) watches the trees it creates.
+        assert names == set(ORGANIZE_TOOL_NAMES) | {"chat_post", "chat_spawn", "chat_supervise"}
         assert set(ORGANIZE_TOOL_NAMES) == {
             "folder_list", "folder_create", "folder_update", "folder_delete",
             "chat_move", "chat_rename", "chat_fork"}
