@@ -886,10 +886,6 @@ export function ChatProvider({ children }: ChatProviderProps) {
             const toWrite = validatedConversations.filter(c => _fastPathIds.has(c.id));
             if (toWrite.length > 0) {
                 const nonShells = toWrite.filter(c => !(c as any)._isShell);
-                if (nonShells.length > 0) await db.saveConversations(nonShells);
-                if (options.changedIds && options.changedIds.length > 0) {
-                    projectSync.post('conversations-changed', { ids: options.changedIds });
-                }
                 // Dual-write to server.  Without this, FAST_PATH-routed saves
                 // (every per-message save during a chat, plus folder moves,
                 // mute/display toggles, etc.) only ever reach IndexedDB and
@@ -942,6 +938,16 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             notifyPersistenceFailure('Server sync failed (fast path)', e);
                         }
                     }, 2000);
+                }
+                // IndexedDB last.  The server push above used to be scheduled
+                // only after this await, so a cache write that never settled
+                // (a held write lock) meant nothing in this tab reached the
+                // server and the pagehide flush had an empty set.  The
+                // broadcast stays after the write: other tabs read IndexedDB
+                // for the ids it names.
+                if (nonShells.length > 0) await db.saveConversations(nonShells);
+                if (options.changedIds && options.changedIds.length > 0) {
+                    projectSync.post('conversations-changed', { ids: options.changedIds });
                 }
             }
             return Promise.resolve();
@@ -1286,6 +1292,10 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 // localStorage; seed from them when memory has none.
                 const pending = queue.get(conversationId) ?? loadHeldMessages<Message>(conversationId);
                 queue.set(conversationId, [...pending, message]);
+                // Persist BEFORE awaiting recovery: a stalled cache read
+                // never reaches the hold branch below. Keep the in-memory
+                // queue too if storage is unavailable or over its limit.
+                saveHeldMessages(conversationId, queue.get(conversationId)!);
 
                 // One recovery per conversation at a time.
                 const inFlight = shellRecoveryInFlight.current;
@@ -1669,14 +1679,6 @@ export function ChatProvider({ children }: ChatProviderProps) {
             );
 
             try {
-                try {
-                    await queueSave([...updatedConversations, newConversation], { changedIds: [newConversation.id] });
-                } catch (saveError) {
-                    console.warn('⚠️ NEW CHAT: Save failed, continuing anyway:', saveError);
-                    // Server dual-write will pick up the new conversation
-                    // on the next bulkSync cycle. No localStorage fallback needed.
-                }
-
                 setConversations([...updatedConversations, newConversation]);
                 setCurrentConversationId(newId);
 
@@ -1685,6 +1687,12 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 } catch (e) {
                     console.warn('Failed to persist conversation ID:', e);
                 }
+
+                // Persist after showing it.  Awaiting the cache write first
+                // meant a stalled IndexedDB write kept the new conversation
+                // from ever appearing.
+                queueSave([...updatedConversations, newConversation], { changedIds: [newConversation.id] })
+                    .catch(saveError => console.warn('⚠️ NEW CHAT: Save failed, continuing anyway:', saveError));
 
             } catch (saveError) {
                 console.error('Failed to save new conversation, creating in memory:', saveError);

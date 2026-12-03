@@ -36,6 +36,12 @@ const DB_RECOVERY_MAX = 9; // ZiyaDB_r1 … ZiyaDB_r9
 // toast so repeated cycles reuse one notification rather than stacking.
 const IDB_BLOCKED_TOAST_KEY = 'idb-blocked';
 const IDB_BLOCKED_TIMEOUT_MS = 30_000;
+// A small write (one record, or the <=10-record fast path) still holding
+// the cross-tab write lock after this long is stuck, not slow.  The longest
+// legitimate wait is behind another tab's full shell scan, tens of seconds
+// on a large store.  Bulk saves are not bounded: they can run that long
+// themselves.
+const SMALL_WRITE_HOLD_MS = 120_000;
 
 /** Return the next promoted database name (ZiyaDB → ZiyaDB_r1 → ZiyaDB_r2 …). */
 function promoteDbName(name: string): string | null {
@@ -627,6 +633,29 @@ class ConversationDB implements DB {
         });
     }
 
+    /**
+     * Run a small write under the cross-tab write lock, releasing the lock
+     * if the write has not settled after SMALL_WRITE_HOLD_MS.  A write whose
+     * transaction never settled held the lock for the life of the page, and
+     * every later save in the tab queued behind it.  The lock only
+     * serialises this app's writes; each write is one IndexedDB transaction,
+     * atomic by itself, so releasing the lock while one is pending cannot
+     * corrupt a record.  Waiters are not timed out: they run when the lock
+     * frees.
+     */
+    private withBoundedWriteLock<T>(label: string, write: () => Promise<T>): Promise<T> {
+        if (!navigator.locks) return write();
+        return navigator.locks.request(LOCK.write, () => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const overdue = new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(
+                    `IDB write (${label}) did not finish in ${SMALL_WRITE_HOLD_MS}ms; write lock released`)),
+                    SMALL_WRITE_HOLD_MS);
+            });
+            return Promise.race([write(), overdue]).finally(() => clearTimeout(timer));
+        }) as Promise<T>;
+    }
+
     async saveConversations(conversations: Conversation[]): Promise<void> {
         const ids = conversations.map(c => c.id).filter(Boolean) as string[];
         return this.withShellsDirty(ids, () => this._saveConversationsUnmarked(conversations));
@@ -654,7 +683,12 @@ class ConversationDB implements DB {
         }
 
         if (navigator.locks) {
-            return navigator.locks.request(LOCK.write, async _lock => {
+            // Only a small batch is bounded (same test as the fast path
+            // below): a bulk save can legitimately run for a long time.
+            const small = conversations.length <= 10
+                && conversations.every(c => c?.id)
+                && !conversations.some(c => (c as any)._isShell);
+            const body = async () => {
                 // FAST PATH: small batch with no shells — skip dedup/getAll overhead
                 const hasShells = conversations.some(c => (c as any)._isShell);
                 const allHaveIds = conversations.every(c => c?.id);
@@ -761,7 +795,10 @@ class ConversationDB implements DB {
                     }
                     throw error;
                 }
-            });
+            };
+            return small
+                ? this.withBoundedWriteLock('saveConversations', body)
+                : navigator.locks.request(LOCK.write, body);
         }
         return this._saveConversationsWithLock(conversations);
     }
@@ -874,6 +911,7 @@ class ConversationDB implements DB {
                 await new Promise<void>((resolve, reject) => {
                     metaTx.oncomplete = () => resolve();
                     metaTx.onerror = () => reject(metaTx.error);
+                    metaTx.onabort = () => reject(metaTx.error || new Error('Transaction was aborted'));
                 });
             }
 
@@ -978,34 +1016,68 @@ class ConversationDB implements DB {
      * Read a single conversation by ID.  O(1) with per-record storage.
      */
     async getConversation(id: string): Promise<Conversation | null> {
-        if (!this.db || !this.db.objectStoreNames.contains(STORE_NAME)) {
-            try { await this.init(); } catch { return null; }
-            if (!this.db) return null;
-        }
+        // A stalled cache read must not block on-open hydration or shell
+        // recovery forever. Include initialization and lock acquisition in
+        // the deadline, not just store.get(). Null means no usable cache
+        // result; callers can still ask the server.
+        return new Promise(resolve => {
+            let settled = false;
+            let tx: IDBTransaction | undefined;
+            let releaseRead: (() => void) | undefined;
+            const controller = new AbortController();
+            const finish = (record: Conversation | null) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(record);
+            };
+            const timer = setTimeout(() => {
+                console.warn(`IDB read timed out for ${id}; allowing server fallback`);
+                finish(null);
+                // Cancel only this request. Never close/reset the shared
+                // database or abort another conversation's transaction.
+                controller.abort();
+                try { tx?.abort(); } catch { /* already completed */ }
+                releaseRead?.();
+            }, 8_000);
 
-        const readFn = async (): Promise<Conversation | null> => {
-            const tx = this.db!.transaction([STORE_NAME], 'readonly');
-            const store = tx.objectStore(STORE_NAME);
-            return new Promise((resolve) => {
-                const request = store.get(id);
-                request.onsuccess = () => {
-                    const result = request.result;
-                    // Validate it's actually a conversation object (not the
-                    // legacy 'current' array or some other artifact)
-                    if (result && result.id && Array.isArray(result.messages)) {
-                        resolve(result);
-                    } else {
-                        resolve(null);
-                    }
-                };
-                request.onerror = () => resolve(null);
+            const readFn = (): Promise<void> => new Promise(done => {
+                releaseRead = done;
+                // Initialization or a lock grant can arrive after timeout.
+                if (settled) { done(); return; }
+                try {
+                    tx = this.db!.transaction([STORE_NAME], 'readonly');
+                    tx.oncomplete = () => { finish(null); done(); };
+                    tx.onabort = tx.onerror = () => { finish(null); done(); };
+                    const request = tx.objectStore(STORE_NAME).get(id);
+                    request.onsuccess = () => {
+                        const result = request.result;
+                        finish(result && result.id && Array.isArray(result.messages)
+                            ? result : null);
+                        done();
+                    };
+                    request.onerror = () => { finish(null); done(); };
+                } catch {
+                    finish(null);
+                    done();
+                }
             });
-        };
 
-        if (navigator.locks) {
-            return navigator.locks.request(LOCK.read, { mode: 'shared' }, () => readFn());
-        }
-        return readFn();
+            const run = async () => {
+                if (!this.db || !this.db.objectStoreNames.contains(STORE_NAME)) {
+                    await this.init();
+                }
+                if (settled) return;
+                if (!this.db) { finish(null); return; }
+                if (navigator.locks) {
+                    await navigator.locks.request(LOCK.read,
+                        { mode: 'shared', signal: controller.signal }, readFn);
+                } else {
+                    await readFn();
+                }
+            };
+            void run().catch(() => finish(null));
+        });
     }
 
     /**
@@ -1078,13 +1150,13 @@ class ConversationDB implements DB {
             return new Promise<void>((resolve, reject) => {
                 tx.oncomplete = () => resolve();
                 tx.onerror = () => reject(tx.error);
+                // An abort with no request error (quota at commit, a forced
+                // close) fires only this event.
+                tx.onabort = () => reject(tx.error || new Error('Transaction was aborted'));
             });
         };
 
-        if (navigator.locks) {
-            return navigator.locks.request(LOCK.write, () => writeFn());
-        }
-        return writeFn();
+        return this.withBoundedWriteLock('saveConversation', writeFn);
     }
 
     /**
@@ -1140,10 +1212,7 @@ class ConversationDB implements DB {
             tx.onabort = () => resolve(false);
         });
 
-        if (navigator.locks) {
-            return navigator.locks.request(LOCK.write, () => writeFn());
-        }
-        return writeFn();
+        return this.withBoundedWriteLock('markConversationRead', writeFn);
     }
 
     /**
@@ -1815,7 +1884,11 @@ class ConversationDB implements DB {
         );
 
         if (validConversations.length < conversations.length) {
-            await this.saveConversations(validConversations);
+            // Not saveConversations: repairDatabase already holds the write
+            // lock, which is not reentrant, so that call queued behind this
+            // one and neither ever finished.
+            this.invalidateShellCache();
+            await this._saveConversationsWithLock(validConversations);
             message.success('Database repaired successfully');
         }
     }
