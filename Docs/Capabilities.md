@@ -347,6 +347,8 @@ Also called: scan rules, workspace scan customization, `.ziya/scan.yaml`, includ
 <!-- cap: prompt-extension-framework -->
 Also called: prompt governance, per-model prompt customization, system prompt assembly, prompt templating hooks, `PromptExtensionManager`.
 
+GPT-6 models (including GPT-6.1) receive troubleshooting guidance on both OpenAI and Bedrock: a reported problem should trigger investigation in the same turn, not merely a symptom catalog or an offer to investigate. Explicit documentation-only requests, write policies, and approval requirements still apply. Other model generations do not receive this additional guidance.
+
 *(The open-core plugin/provider registry these hook into — ~15 typed provider interfaces resolved by priority with per-type merge — is described above under "Tool Enhancements" as the plugin/provider framework, and indexed in `FeatureInventory.md` §9. <!-- cap: plugin-provider-framework -->)*
 
 ---
