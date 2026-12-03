@@ -77,7 +77,8 @@ class TestFactoryRouting:
         """Claude (family=claude) should still use BedrockProvider."""
         from app.config.models_config import MODEL_CONFIGS
 
-        model_config = MODEL_CONFIGS["bedrock"]["sonnet4.0"]
+        # sonnet4.0 is an alias now (MODEL_ALIASES), not a config entry.
+        model_config = MODEL_CONFIGS["bedrock"]["sonnet4.6"]
         assert model_config.get("family") == "claude"
 
         with patch(
