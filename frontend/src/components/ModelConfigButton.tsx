@@ -128,6 +128,21 @@ export const ModelConfigButton = ({ modelId }: ModelConfigButtonProps): JSX.Elem
       // Handle the case where model_id is an object - convert to string
       const safeModelId = typeof actualModelId === 'object' ? JSON.stringify(actualModelId) : actualModelId;
 
+      // Settings must hydrate even when the initial prop already names the
+      // running model. Use this response, not stale capability state.
+      setSettings(prevSettings => ({
+        ...prevSettings,
+        ...data.settings,
+        max_input_tokens: data.settings?.max_input_tokens
+          ?? data.token_limit
+          ?? data.capabilities?.max_input_tokens
+          ?? data.capabilities?.token_limit
+          ?? prevSettings.max_input_tokens,
+        max_output_tokens: data.settings?.max_output_tokens
+          ?? data.capabilities?.max_output_tokens
+          ?? prevSettings.max_output_tokens,
+      }));
+
       // Only update if the actual model is different from what we're displaying
       if (safeModelId !== currentModelId) {
         setCurrentModelId(safeModelId);
@@ -144,20 +159,6 @@ export const ModelConfigButton = ({ modelId }: ModelConfigButtonProps): JSX.Elem
         setDisplayModelId(actualDisplayModelId);
         setInferenceEndpoint(actualInferenceEndpoint);
 
-        // Update settings with values from the API response
-        setSettings(prevSettings => {
-          console.log("Updating settings with API response:", data.settings);
-          return {
-            ...prevSettings, ...data.settings,
-            // Use the values from the API response, falling back to capabilities
-            max_input_tokens: data.settings.max_input_tokens ||
-              data.token_limit ||
-              capabilities?.token_limit ||
-              capabilities?.max_input_tokens ||
-              prevSettings.max_input_tokens,
-            max_output_tokens: data.settings.max_output_tokens || capabilities?.max_output_tokens || prevSettings.max_output_tokens
-          };
-        });
       } else {
         setEndpoint(actualEndpoint); // Update endpoint even if model ID hasn't changed
         setRegion(actualRegion); // Update region even if model ID hasn't changed

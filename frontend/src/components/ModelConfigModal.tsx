@@ -473,6 +473,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
     defaultRange;
 
   const handleApply = async () => {
+    if (!capabilities || isLoadingCapabilities) return;
     try {
       const values = await form.validateFields();
       console.log('Apply clicked with values:', values);
@@ -545,12 +546,16 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
         <Button key="cancel" onClick={onClose}>
           Cancel
         </Button>,
-        <Button key="apply" type="primary" danger={armingExhaustive} onClick={handleApply} loading={isUpdating}>
+        <Button key="apply" type="primary" danger={armingExhaustive} onClick={handleApply}
+          loading={isUpdating} disabled={!capabilities || isLoadingCapabilities}>
           {armingExhaustive ? 'Apply and arm Exhaustive' : 'Apply'}
         </Button>
       ]}
       width={500}
     >
+      {!capabilities ? (
+        <Text role="status">Loading model configuration…</Text>
+      ) : (
       <Form
         form={form}
         layout="vertical"
@@ -796,12 +801,11 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
           }
         >
           <Slider
-            // Stops are min + k*step, so a min of 1 produced 1, 1001, 2001, …
-            // Start at one step so every stop is a round thousand; rc-slider
-            // always keeps max itself reachable.
-            min={outputRange.max > 100000 ? 10000 : 1000}
+            // Output budgets need thousand-token precision even when the
+            // maximum exceeds 100k: a 10k step displays 32k as 30k.
+            min={1000}
             max={outputRange?.max || 4096} // <-- Use max from range with fallback
-            step={outputRange.max > 100000 ? 10000 : 1000} // Adjust step based on max
+            step={1000}
             onChange={(value) => form.setFieldsValue({ max_output_tokens: value })}
             tooltip={{
               formatter: (value?: number) => value ? `${value.toLocaleString()} tokens` : '0 tokens',
@@ -993,6 +997,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
           />
         )}
       </Form>
+      )}
       <UsageCostModal
         visible={showUsageCost}
         onClose={() => setShowUsageCost(false)}
