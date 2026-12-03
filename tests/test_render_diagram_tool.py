@@ -54,8 +54,10 @@ class TestRenderDiagramToolUnit:
         assert "mermaid" in text_block["text"]
 
     @pytest.mark.asyncio
-    async def test_svg_format_returns_svg_media_type(self):
-        """SVG format should set correct media type."""
+    async def test_svg_format_is_returned_as_text_not_an_image_block(self):
+        """SVG is not an image type the Messages API accepts: an SVG image
+        block makes Bedrock reject the whole request, so the render comes
+        back as text blocks (see test_unsupported_image_media_type.py)."""
         from app.mcp.tools.diagram_render import RenderDiagramTool
 
         fake_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>'
@@ -74,8 +76,9 @@ class TestRenderDiagramToolUnit:
                 format="svg",
             )
 
-        img_block = result["content"][0]
-        assert img_block["source"]["media_type"] == "image/svg+xml"
+        assert "_has_image_content" not in result
+        assert result["content"] and all(b["type"] == "text" for b in result["content"])
+        assert any("<circle" in b["text"] for b in result["content"])
 
     @pytest.mark.asyncio
     async def test_missing_type_returns_error(self):
@@ -251,13 +254,13 @@ class TestBuiltinRegistration:
         # Asserted by NAME rather than by count so adding a third tool
         # fails here loudly instead of silently passing a bare length check.
         names = [t.__name__ for t in tools]
-        assert names == ["RenderDiagramTool", "RecallImageTool"]
+        assert names == ["RenderDiagramTool", "RecallImageTool", "ViewImageTool"]
 
     def test_category_getter_wired(self):
         from app.mcp.builtin_tools import get_builtin_tools_for_category
         tools = get_builtin_tools_for_category("diagram_render")
         assert [t.__name__ for t in tools] == [
-            "RenderDiagramTool", "RecallImageTool",
+            "RenderDiagramTool", "RecallImageTool", "ViewImageTool",
         ]
 
     def test_recall_image_is_in_the_task_scope_floor(self):
