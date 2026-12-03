@@ -87,6 +87,8 @@ theme ("Studio").
   ones) — this encourages filing.  Root-level chats sit under an
   **"N unfiled"** divider.  Trade accepted: a just-touched unfiled chat sits
   below idle folders; it used to interleave by activity.
+  With no root folder in view (none exist, or the recency window hides
+  them all) there is no divider: it separates folders from chats.
 - Every chat row is **one line** in both densities.  Status lives in the
   trailing slot in a fixed order: state glyph · beads · relative time.
   Run-status gears render as `⚙N` in `runStatusVocabulary` colours; the two

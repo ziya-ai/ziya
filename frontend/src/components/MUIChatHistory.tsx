@@ -1202,7 +1202,7 @@ function flattenVisibleNodes(
   const rootChatCount = depth === 0
     ? nodes.filter(n => !(n.folder || n.taskPlan)).length
     : 0;
-  let dividerEmitted = false;
+  let dividerDecided = false;
   const chainFolds = childFolding?.expandedChains
     ? planChainFolds(nodes, childFolding.expandedChains, childFolding.ctx) : null;
   for (const node of nodes) {
@@ -1214,12 +1214,18 @@ function flattenVisibleNodes(
     const isFolder = Boolean(node.folder) || Boolean(node.taskPlan);
     const hasChildren = Boolean(node.children?.length);
     const isExpanded = isFolder && expandedSet.has(node.id);
-    if (depth === 0 && !isFolder && !dividerEmitted && result.length > 0) {
-      dividerEmitted = true;
-      result.push({
-        id: UNFILED_DIVIDER_ID, name: '', depth: 0, isFolder: false, isExpanded: false,
-        hasChildren: false, node: null, isDivider: true, dividerCount: rootChatCount,
-      });
+    // Decided once, at the first root chat: the divider separates folders
+    // from chats, so it is drawn only when rows already precede that chat.
+    // With no root folder in view (none exist, or the recency window hid
+    // them all) there is no divider.
+    if (depth === 0 && !isFolder && !dividerDecided) {
+      dividerDecided = true;
+      if (result.length > 0) {
+        result.push({
+          id: UNFILED_DIVIDER_ID, name: '', depth: 0, isFolder: false, isExpanded: false,
+          hasChildren: false, node: null, isDivider: true, dividerCount: rootChatCount,
+        });
+      }
     }
     // The folded middle of a long handoff chain: one line where its first
     // hidden segment would be, then the hidden segments are skipped.
