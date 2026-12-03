@@ -184,8 +184,10 @@ class TestBuildRequest:
 class TestCacheControl:
     """Tests for prepare_cache_control()."""
 
-    def test_no_cache_first_iteration(self, anthropic_provider):
-        """First iteration should not add cache markers to messages."""
+    def test_first_iteration_marks_history_without_mutating_input(self, anthropic_provider):
+        """Iteration 0 is the first call of every user turn, so history is
+        cached there too (test_cache_control_iteration_zero.py); the caller's
+        list is left untouched."""
         messages = [
             {"role": "user", "content": "msg1"},
             {"role": "assistant", "content": "msg2"},
@@ -193,8 +195,9 @@ class TestCacheControl:
         ]
         result = anthropic_provider.prepare_cache_control(messages, iteration=0)
         
-        # Should return unchanged
-        assert result == messages
+        # The marker is on a copy, at the same boundary as later iterations.
+        assert messages[1] == {"role": "assistant", "content": "msg2"}
+        assert result[-2]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
     def test_no_cache_short_conversation(self, anthropic_provider):
         """Short conversations (< 3 messages) should not get cache markers."""
