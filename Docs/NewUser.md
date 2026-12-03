@@ -166,6 +166,17 @@ Click the model name in the top toolbar to switch. The model picker shows all mo
 
 Skills give the model standing instructions for a conversation — a review style, a communication style, a focus area. Activate one or several from the Skills panel. You can also create your own from any repeatable instruction you find useful.
 
+### Conversation lineage icons
+
+The sidebar's lineage icon describes how that row was created:
+
+- **Sprout:** a child started directly by the model, with either copied history or a summary.
+- **Fork:** a fork, including a fork of a child or a continuation.
+- **🧬 DNA:** a handoff continuation, including a continuation of a fork of a child.
+
+An ordinary new conversation uses the chat bubble. Indentation shows ancestry;
+handoff brackets and segment numbers group continuations without hiding DNA.
+
 ---
 
 ## Startup Options

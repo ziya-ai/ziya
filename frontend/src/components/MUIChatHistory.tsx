@@ -21,7 +21,7 @@ import { useConsentWaitLookup } from '../utils/consentWaitStore';
 import { useDiffWaitLookup } from '../utils/diffWaitStore';
 import { folderIsEffectivelyGlobal, conversationIsEffectivelyGlobal, globalMenuItemState } from '../utils/folderUtil';import { v4 as uuidv4 } from 'uuid';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
-import { handoffSegmentOrdinals } from '../utils/lineage';
+import { handoffSegmentOrdinals, isDirectSpawn } from '../utils/lineage';
 import {
   chainAnchorIndex, chainFoldLabel, chainRailStyle, familyRails, handoffChainInfo, hoistHandoffChains,
   planChainFolds, regroupHandoffChains,
@@ -169,15 +169,15 @@ interface ChatTreeItemProps {
   delegateStatus?: DelegateStatus | 'orchestrator' | null;
   // Handoff trail (design/conversation-handoff.md).  isHandedOff: this
   // segment has been continued in another conversation — dimmed + ⇢, never
-  // disabled.  isHandoffContinuation: this row IS a continuation (⛓).
+  // disabled.  isHandoffContinuation: this row IS a continuation (🧬).
   isHandedOff?: boolean;
   isHandoffContinuation?: boolean;
   // Plain fork (lineageKind='fork'): child row under its source, marked
-  // with ForkGlyph the way a continuation is marked with ⛓.
+  // with ForkGlyph the way a continuation is marked with 🧬.
   isForkChild?: boolean;
-  // Started by the model's chat_spawn (spawnedBy on the record).  Takes
-  // the leading glyph ahead of ⛓ and ForkGlyph: a spawned child is one or
-  // the other by parent size alone.
+  // Directly started by chat_spawn, not inherited reporting parentage.
+  // Takes the leading slot ahead of DNA and ForkGlyph: a direct spawn's
+  // lineageKind describes its context transport, not its creation operation.
   isSpawnedChild?: boolean;
   // Position in a handoff chain (1-based / length).  Present on every
   // segment of a chain, including the root source.  Rows are never hidden.
@@ -530,7 +530,7 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                    x is unchanged. */
                 <span data-testid="handoff-glyph" title="Continuation of an earlier segment"
                   style={{ marginRight: 8, width: compact ? 16 : 20, fontSize: compact ? 13 : 16,
-                    display: 'inline-flex', justifyContent: 'center', opacity: 0.85, flexShrink: 0 }}>⛓</span>
+                    display: 'inline-flex', justifyContent: 'center', opacity: 0.85, flexShrink: 0 }}>🧬</span>
               ) : isForkChild ? (
                 <ForkGlyph style={{ marginRight: 8, width: compact ? 16 : 20, fontSize: compact ? 16 : 20,
                   justifyContent: 'center', flexShrink: 0 }} />
@@ -607,7 +607,6 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     <Typography component="span" variant="caption"
                       title={`Segment ${handoffOrdinal.index} of ${handoffOrdinal.total} in this handoff chain`}
                       sx={{ mr: 0.6, opacity: 0.75, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-                      {!inHandoffBracket && handoffOrdinal.index > 1 ? '⛓ ' : ''}
                       {handoffOrdinal.index}/{handoffOrdinal.total}
                       {!inHandoffBracket && handoffOrdinal.index < handoffOrdinal.total ? ' ⇢' : ''}
                     </Typography>
@@ -4175,7 +4174,7 @@ const MUIChatHistory = () => {
   }, [flatNodes]);
   // Bracket joining the segments of a handoff chain, and the lighter rail
   // hanging from a conversation down its children, per visible row.
-  const chainRailRows = useMemo(() => familyRails(flatNodes), [flatNodes]);
+  const chainRailRows = useMemo(() => familyRails(flatNodesRef.current), [flatNodes]);
   const renderChainRails = (index: number) => chainRailRows[index]?.map(rail => (
     <div key={`rail-${rail.tone || 'chain'}-${rail.depth}`} data-testid="chain-rail" data-rail={rail.kind}
       data-rail-tone={rail.tone || 'chain'}
@@ -5066,7 +5065,7 @@ const MUIChatHistory = () => {
                 const rowHandedOff = !isFolder && !!node.conversation?.handedOffTo;
                 const rowIsContinuation = !isFolder && node.conversation?.lineageKind === 'handoff';
                 const rowIsFork = !isFolder && node.conversation?.lineageKind === 'fork';
-                const rowIsSpawned = !isFolder && !!node.conversation?.spawnedBy;
+                const rowIsSpawned = !isFolder && isDirectSpawn(node.conversation);
                 const rowOrdinal = !isFolder ? node.handoffOrdinal : undefined;
                 const rowInBracket = !!flat.chain;
                 const rowFlags = isFolder ? [] : (node.conversation?.flags || []);
@@ -5154,7 +5153,7 @@ const MUIChatHistory = () => {
                       nodeId={nodeId} labelText={labelText} isFolder={isFolder}
                       isTaskPlanFolder={isTaskPlanFolder} taskPlanProgress={taskPlanProgress}
                       delegateStatus={delegateStatus} isPinned={isPinned}
-                      isHandedOff={rowHandedOff} isHandoffContinuation={rowIsContinuation && !rowInBracket}
+                      isHandedOff={rowHandedOff} isHandoffContinuation={rowIsContinuation}
                       isForkChild={rowIsFork}
                       isSpawnedChild={rowIsSpawned}
                       handoffOrdinal={rowOrdinal}

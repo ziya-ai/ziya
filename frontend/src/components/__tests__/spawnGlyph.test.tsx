@@ -47,12 +47,13 @@ describe('seam: MUIChatHistory marks spawned rows', () => {
         expect(src).toMatch(/import SpawnGlyph from '\.\/SpawnGlyph';/);
     });
 
-    it('derives rowIsSpawned from spawnedBy and passes it to ChatTreeItem', () => {
-        expect(src).toContain('const rowIsSpawned = !isFolder && !!node.conversation?.spawnedBy;');
+    it('derives rowIsSpawned from direct creation, not inherited parentage', () => {
+        expect(src).toMatch(/import \{[^}]*isDirectSpawn[^}]*\} from '\.\.\/utils\/lineage';/);
+        expect(src).toContain('const rowIsSpawned = !isFolder && isDirectSpawn(node.conversation);');
         expect(src).toMatch(/isSpawnedChild=\{rowIsSpawned\}/);
     });
 
-    it('spawn glyph is decided before ⛓ and the fork glyph, in the same leading slot', () => {
+    it('spawn glyph is decided before DNA and the fork glyph, in the same leading slot', () => {
         const spawn = src.indexOf(') : isSpawnedChild ? (');
         const chain = src.indexOf(') : isHandoffContinuation ? (');
         const fork = src.indexOf(') : isForkChild ? (');

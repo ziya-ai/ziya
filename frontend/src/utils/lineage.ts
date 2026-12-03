@@ -83,6 +83,16 @@ export interface SegmentOrdinal {
     total: number;   // chain length
 }
 
+/** Direct spawn, not parentage inherited by a fork or supervised continuation.
+ * Both full-history and summary-based spawns point these fields at the same
+ * parent. No ancestor lookup is needed, even when the parent is not loaded.
+ */
+export function isDirectSpawn(
+    conversation?: Pick<HandoffOrdinalLike, 'spawnedBy' | 'branchedFrom'> | null,
+): boolean {
+    return !!conversation?.spawnedBy && conversation.spawnedBy === conversation.branchedFrom;
+}
+
 /**
  * Position-in-chain for every segment of every handoff chain
  * (design/conversation-handoff.md, "Chat list").  Rows are NOT collapsed —
@@ -108,7 +118,7 @@ export function handoffSegmentOrdinals(
         if (c.lineageKind !== 'handoff' || !c.branchedFrom) continue;
         // A handoff-style spawned child carries a handoff document but is
         // not a segment of a chain: its parent was never handed off.
-        if (c.spawnedBy) continue;
+        if (isDirectSpawn(c)) continue;
         const parent = byId.get(c.branchedFrom);
         if (!parent) {
             if (!out.has(c.id)) out.set(c.id, { index: 2, total: 2 });

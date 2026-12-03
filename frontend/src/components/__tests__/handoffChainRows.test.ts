@@ -67,7 +67,7 @@ describe('handoff chains in the sidebar: wiring', () => {
     });
 
     it('the rail is drawn on conversation rows, the fold line and the hidden-children line', () => {
-        expect(src).toContain('const chainRailRows = useMemo(() => familyRails(flatNodes), [flatNodes]);');
+        expect(src).toContain('const chainRailRows = useMemo(() => familyRails(flatNodesRef.current), [flatNodes]);');
         // Chain and child rails can share a depth on one row; keys must differ.
         expect(src).toContain("key={`rail-${rail.tone || 'chain'}-${rail.depth}`}");
         expect(count('{renderChainRails(index)}')).toBe(3);
@@ -80,11 +80,12 @@ describe('handoff chains in the sidebar: wiring', () => {
         expect(fold).toBeLessThan(divider);
     });
 
-    it('a bracketed row drops the chain glyph and the arrows; an unbracketed continuation keeps them', () => {
+    it('a bracket never suppresses DNA; the ordinal does not repeat the icon', () => {
         expect(src).toContain('const rowInBracket = !!flat.chain;');
-        expect(src).toContain('isHandoffContinuation={rowIsContinuation && !rowInBracket}');
+        expect(src).toContain('isHandoffContinuation={rowIsContinuation}');
         expect(src).toContain('inHandoffBracket={rowInBracket}');
-        expect(src).toContain("{!inHandoffBracket && handoffOrdinal.index > 1 ? '⛓ ' : ''}");
+        expect(src).not.toContain("handoffOrdinal.index > 1 ? '⛓ '");
+        expect(src).toMatch(/<span data-testid="handoff-glyph"[^]*?>🧬<\/span>/);
         expect(src).toContain("{!inHandoffBracket && handoffOrdinal.index < handoffOrdinal.total ? ' ⇢' : ''}");
         // Still there for a continuation whose source is not loaded.
         expect(src).toContain('data-testid="handoff-glyph"');
