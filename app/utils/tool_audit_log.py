@@ -14,8 +14,10 @@ Each entry records (aligned with SEL §5.1.4):
   - principalType  — always "LocalUser" for localhost
   - sourceHostname — machine hostname
   - args           — argument summary (truncated to prevent log bloat)
-  - status         — ok | error
-  - conv           — conversation_id for correlation
+  - status         — ok | error | timeout | refused | skipped | stopped | cancelled
+  - conv           — legacy 12-character conversation prefix
+  - conversation_id — full conversation identifier
+  - tool_use_id    — exact invocation identifier, null when unavailable
   - verified       — HMAC verification status (true / false / null)
   - error          — error message if status=error
   - ms             — execution duration in milliseconds
@@ -95,6 +97,7 @@ def log_tool_execution(
     error_message: str = "",
     duration_ms: float = 0,
     context_snapshot: Optional[Dict[str, Any]] = None,
+    tool_use_id: Optional[str] = None,
 ) -> None:
     """Append a single audit entry.
 
@@ -132,6 +135,8 @@ def log_tool_execution(
             "args": safe_args,
             "status": result_status,
             "conv": conversation_id[:12] if conversation_id else "",
+            "conversation_id": conversation_id or "",
+            "tool_use_id": tool_use_id,
             "verified": verified,
             "error": error_message[:200] if error_message else "",
             "ms": round(duration_ms, 1),

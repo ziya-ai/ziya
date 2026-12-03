@@ -107,6 +107,7 @@ class _Capture(logging.Handler):
 @pytest.fixture
 def records():
     from app.streaming_tool_executor import logger as exe_logger
+    exe_logger.debug("Initialize logger before attaching the test handler")
     inner = getattr(exe_logger, "_logger", exe_logger)
     old = inner.level
     inner.setLevel(logging.DEBUG)

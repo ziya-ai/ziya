@@ -207,6 +207,21 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         for fb in ctx.drain_feedback_fn():
             fb_msg = fb.get('message', '')
             if is_stop_feedback(fb):
+                try:
+                    from app.utils.tool_audit_log import log_tool_execution
+                    log_tool_execution(
+                        tool_name=ctx.actual_tool_name,
+                        tool_use_id=ctx.tool_id,
+                        args={k: v for k, v in ctx.args.items() if not k.startswith('_')},
+                        result_status="stopped",
+                        conversation_id=ctx.conversation_id or "",
+                        verified=None,
+                        error_message="user stop before dispatch",
+                        duration_ms=0,
+                    )
+                except Exception:
+                    # Audit failure must not prevent the requested stop.
+                    logger.debug("Could not audit pre-dispatch stop", exc_info=True)
                 logger.info(f"🔄 FEEDBACK_INTEGRATION: Stop requested: {fb_msg}")
                 yield ctx.track_yield_fn({'type': 'text', 'content': f"\n\n**User feedback received:** {fb_msg}\n**Stopping tool execution as requested.**\n\n"})
                 await asyncio.sleep(0.1)
@@ -233,6 +248,21 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         # every tool_use in the assistant message needs a corresponding
         # tool_result in the user message.
         skip_msg = "Tool execution skipped: user provided real-time feedback that takes priority."
+        try:
+            from app.utils.tool_audit_log import log_tool_execution
+            log_tool_execution(
+                tool_name=ctx.actual_tool_name,
+                tool_use_id=ctx.tool_id,
+                args={k: v for k, v in ctx.args.items() if not k.startswith('_')},
+                result_status="skipped",
+                conversation_id=ctx.conversation_id or "",
+                verified=None,
+                error_message="pre-execution user feedback",
+                duration_ms=0,  # No execution or admission was attempted.
+            )
+        except Exception:
+            # Logging must not lose feedback or allow the skipped call to run.
+            logger.debug("Could not audit feedback skip", exc_info=True)
         yield {
             'type': '_tool_result',
             'tool_id': ctx.tool_id,
@@ -245,11 +275,33 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
     # A project's ``.ziya/hooks.yaml`` may veto a call (exit 2) before the
     # consent gate asks a human about it.  The refusal text is what the
     # model is told; a hook error never blocks unless ``on_error: deny``.
+    _admission_start = time.time()
+
+    def _audit_refusal(reason: str) -> None:
+        # These branches return before the execution audit path. Use a
+        # bounded category, not approval text, in the audit diagnostic.
+        try:
+            from app.utils.tool_audit_log import log_tool_execution
+            log_tool_execution(
+                tool_name=ctx.actual_tool_name,
+                tool_use_id=ctx.tool_id,
+                args={k: v for k, v in ctx.args.items() if not k.startswith('_')},
+                result_status="refused",
+                conversation_id=ctx.conversation_id or "",
+                verified=None,
+                error_message=reason,
+                duration_ms=(time.time() - _admission_start) * 1000,
+            )
+        except Exception:
+            # A logging failure must never turn a refusal into dispatch.
+            logger.debug("Could not audit tool refusal", exc_info=True)
+
     from app.utils.lifecycle_hooks import before_tool as _hooks_before_tool
     _veto = await _hooks_before_tool(
         ctx.actual_tool_name, ctx.args, project_root=ctx.project_root,
     )
     if _veto:
+        _audit_refusal("pre_tool hook veto")
         yield {
             'type': '_tool_result',
             'tool_id': ctx.tool_id,
@@ -269,6 +321,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         ctx.actual_tool_name, ctx.args,
     )
     if _agent_veto:
+        _audit_refusal("agent rule refusal")
         yield {
             'type': '_tool_result',
             'tool_id': ctx.tool_id,
@@ -328,6 +381,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         if _decision is not None and not _decision.get("approved", True):
             _op = _consent.op_for_call(_consent._unwrap(_gate_tool), ctx.args, ctx.conversation_id)
             _refusal = _consent.refusal_text(ctx.actual_tool_name, _op, _decision.get("answer") or {})
+            _audit_refusal("consent not approved")
             yield {
                 'type': '_tool_result',
                 'tool_id': ctx.tool_id,
@@ -351,6 +405,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             _refuse = getattr(_inst, "consent_default", None) == "ask"
         if _refuse:
             logger.error(f"consent gate failed for {ctx.actual_tool_name}; refusing (tool requires approval): {_gate_err}")
+            _audit_refusal("approval check failed closed")
             yield {
                 'type': '_tool_result',
                 'tool_id': ctx.tool_id,
@@ -377,14 +432,35 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
     # human's rewritten commit message should appear in the recorded call.
     ctx.args = dict(ctx.args)
     # --- Execute the tool ---
+    _tool_start_time = time.time()
+    _audit_recorded = False
+
+    def _audit_failure(status: str, message: str) -> None:
+        nonlocal _audit_recorded
+        if _audit_recorded:
+            return
+        _audit_recorded = True
+        try:
+            from app.utils.tool_audit_log import log_tool_execution
+            log_tool_execution(
+                tool_name=ctx.actual_tool_name,
+                tool_use_id=ctx.tool_id,
+                args={k: v for k, v in ctx.args.items() if not k.startswith('_')},
+                result_status=status,
+                conversation_id=ctx.conversation_id or "",
+                verified=None,
+                error_message=message,
+                duration_ms=(time.time() - _tool_start_time) * 1000,
+            )
+        except Exception:
+            logger.debug("Could not audit tool failure", exc_info=True)
+
     try:
         TOOL_EXEC_TIMEOUT = int(os.environ.get('TOOL_EXEC_TIMEOUT', '300'))
 
         from app.utils.tool_audit_log import log_tool_execution
         from app.mcp.signing import verify_tool_result, strip_signature_metadata, sign_tool_result
         from app.mcp.enhanced_tools import DirectMCPTool
-
-        _tool_start_time = time.time()
 
         # Resolve builtin vs external
         builtin_tool = None
@@ -636,6 +712,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             _ctx_snap = None
         log_tool_execution(
             tool_name=ctx.actual_tool_name,
+            tool_use_id=ctx.tool_id,
             args={k: v for k, v in ctx.args.items() if not k.startswith('_')},
             result_status="error" if (isinstance(result, dict) and result.get('error')) else "ok",
             conversation_id=ctx.conversation_id or "",
@@ -644,6 +721,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             duration_ms=_tool_elapsed,
             context_snapshot=_ctx_snap,
         )
+        _audit_recorded = True
 
         # Track recent commands for deduplication
         if ctx.actual_tool_name == 'run_shell_command' and ctx.args.get('command'):
@@ -811,6 +889,10 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             ctx.feedback_received = True
 
     except ToolStopRequested as stop_req:
+        _audit_failure(
+            "stopped",
+            "user stop while awaiting tool; execution outcome unknown",
+        )
         # A stop arrived while the tool was still running.  Handled before the
         # broad handler below so it is not reported to the model as a tool
         # failure — the call was abandoned deliberately, and telling the model
@@ -828,10 +910,10 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         ctx.should_stop_stream = True
         return
     except asyncio.TimeoutError:
-        TOOL_EXEC_TIMEOUT = int(os.environ.get('TOOL_EXEC_TIMEOUT', '300'))
         error_msg = f"Tool '{ctx.actual_tool_name}' timed out after {TOOL_EXEC_TIMEOUT}s. The tool may be unresponsive."
         logger.error(f"⏰ TOOL_TIMEOUT: {ctx.actual_tool_name} exceeded {TOOL_EXEC_TIMEOUT}s")
         logger.error(f"🔍 TOOL_EXECUTION_ERROR: {error_msg}")
+        _audit_failure("timeout", error_msg)
         yield {
             'type': '_tool_result',
             'tool_id': ctx.tool_id,
@@ -845,10 +927,17 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             'content': f"ERROR: {error_msg}. Please try a different approach or fix the command.",
         }
 
+    except asyncio.CancelledError:
+        _audit_failure(
+            "cancelled",
+            "executor task cancelled; execution outcome unknown",
+        )
+        raise
+
     except BaseException as e:  # Intentionally broad: MCP tools are third-party code
         # ServiceInfraError (an embedding or service-model outage) is a
         # BaseException; uncaught here it ended the whole chat turn.
-        # Cancellation, generator close and interpreter exit pass through.
+        # Generator close and interpreter exit pass through.
         if not isinstance(e, Exception) and not getattr(e, "infra_kind", ""):
             raise
         if 'cannot schedule new futures after shutdown' in str(e):
@@ -857,6 +946,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             error_msg = f"Tool error: {str(e)}"
 
         logger.error(f"🔍 TOOL_EXECUTION_ERROR: {error_msg}")
+        _audit_failure("error", error_msg)
 
         yield {
             'type': '_tool_result',

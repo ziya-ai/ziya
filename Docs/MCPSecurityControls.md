@@ -18,6 +18,24 @@ External MCP servers (e.g., a company-internal tool server) are connected as con
 
 ## Threat Mitigations
 
+Tool-execution audit rows include `conversation_id` (full ID) and `tool_use_id`
+(the executor's invocation ID), alongside the unchanged legacy `conv` prefix.
+Callers without an invocation ID record null. Raised execution exceptions and
+executor timeouts also produce rows (`error` and `timeout` respectively).
+Hook vetoes, agent-rule refusals, unapproved consent decisions and approval
+checks that fail closed produce `refused` rows with a diagnostic category,
+not the approval's free-text answer. Their duration includes admission waiting.
+Calls skipped because non-stop user feedback arrived before execution produce
+`skipped` rows with zero execution duration. The feedback text is not copied
+into the audit diagnostic. Explicit user stops produce `stopped`: before
+dispatch, execution duration is zero; during a tool wait, the diagnostic
+states that the execution outcome is unknown. This does not establish that
+an external operation stopped or was rolled back. A stop after completion
+keeps the recorded execution outcome. Task cancellation caught in the execution
+section produces `cancelled` with an unknown execution outcome and is immediately
+re-raised; an already-recorded outcome is not replaced. Cancellation during
+pre-execution admission and generator closure are not covered by this handler.
+
 ### 1. Tool Poisoning
 
 **Module:** `app/mcp/tool_guard.py` — `scan_tool_description()`
