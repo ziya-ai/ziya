@@ -30,6 +30,19 @@ class ChatStorage(BaseStorage[Chat]):
         super().__init__(self.chats_dir)
         self._enforcer = None
 
+    def _write_json(self, filepath: Path, data: dict) -> None:
+        # Snapshot copied handles once, at creation; later sync cannot widen a
+        # fork into access to results produced subsequently by its parent.
+        if (filepath.parent == self.chats_dir and data.get("id")
+                and filepath == self._chat_file(data["id"]) and not filepath.exists()):
+            from app.utils.tool_result_store import inherit_chat
+            try:
+                inherit_chat(data)
+            except Exception:
+                data["_retainedResultsInheritance"] = {"status": "unavailable",
+                    "message": "Inherited retained tool results could not be copied."}
+        super()._write_json(filepath, data)
+
     @property
     def enforcer(self):
         """Lazy-load the retention enforcer to avoid import cycles."""
@@ -125,11 +138,16 @@ class ChatStorage(BaseStorage[Chat]):
                 continue
             data = self._read_json(chat_file)
             if data:
-                chat = Chat(**data)
+                try:
+                    chat = Chat(**data)
+                except Exception as e:
+                    # One record that fails validation must not end the sweep
+                    # for every other conversation in the project.
+                    logger.warning("Expiry sweep skipped unparseable chat %s: %s", chat_file.name, e)
+                    continue
                 if self._is_chat_expired(chat):
                     logger.info(f"Purging expired chat {chat.id}")
-                    chat_file.unlink()
-                    self._remove_orphaned_bindings(chat.id)
+                    self.delete(chat.id)
                     purged += 1
         return purged
     
@@ -376,9 +394,15 @@ class ChatStorage(BaseStorage[Chat]):
         except Exception as e:
             logger.debug("Bead fallback cleanup failed for %s: %s", chat_id, e)
         chat_file = self._chat_file(chat_id)
-        if not chat_file.exists():
+        existed = chat_file.exists()
+        chat_file.unlink(missing_ok=True)
+        try:
+            from app.utils.tool_result_store import delete_owner
+            delete_owner(chat_id)
+        except Exception:
+            logger.warning("Retained-result cleanup failed after chat deletion", exc_info=True)
+        if not existed:
             return False
-        chat_file.unlink()
         self._remove_orphaned_bindings(chat_id)
         # Drop from the cross-project chat index.  Stale entries would
         # self-heal on next lookup, but eager removal saves a failed

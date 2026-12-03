@@ -139,11 +139,15 @@ class StructuredSink:
             if call.get("args") is None and isinstance(chunk.get("args"), dict):
                 call["args"] = chunk.get("args")
             call["ok"] = ok
-            call["result"] = _preview(result)
+            from app.utils.retained_result_presentation import base_name, READER_TOOL
+            call["result"] = result if base_name(call.get("tool") or "") == READER_TOOL else _preview(result)
+            if chunk.get("retained_result"):
+                call["retained_result"] = chunk["retained_result"]
             if call.get("started_at"):
                 call["duration_ms"] = int((self._clock() - call["started_at"]) * 1000)
             self._emit({"type": "tool_result", "id": tid, "tool": call["tool"], "ok": ok,
-                        "result": call["result"], "duration_ms": call.get("duration_ms")})
+                        "result": call["result"], "duration_ms": call.get("duration_ms"),
+                        **({"retained_result": call["retained_result"]} if call.get("retained_result") else {})})
 
     async def consume(self, stream, rewind: Optional[Callable[[str], Any]] = None) -> str:
         """Drain one model turn's chunk stream; returns the accumulated text.

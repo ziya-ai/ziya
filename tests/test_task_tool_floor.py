@@ -261,3 +261,29 @@ class TestPromptDescribesEffectiveSet:
         for name in enforced:
             assert name in text, f"{name} enforced but absent from prompt"
         assert "unrelated" not in text
+
+
+def test_retained_result_reader_is_on_the_floor_and_reaches_the_capture_gate(monkeypatch):
+    from types import SimpleNamespace
+    from app.utils.task_tool_floor import (
+        ALWAYS_AVAILABLE_TOOLS, always_available_tools, filter_tools_by_scope)
+    from app.utils import retained_result_presentation as rp
+    from app.mcp import builtin_tools, permissions
+    assert "tool_result_read" in ALWAYS_AVAILABLE_TOOLS
+    registered = [SimpleNamespace(name=n) for n in
+                  ("file_read", "mcp_run_shell_command", "tool_result_read")]
+    kept = filter_tools_by_scope(registered, ["file_read"])
+    assert [t.name for t in kept] == ["file_read", "tool_result_read"]
+    # Oversized results are retained only when the reader is among the tools
+    # the task was actually given, which is this filtered list.
+    monkeypatch.setattr(builtin_tools, "is_builtin_category_enabled", lambda c: True)
+    monkeypatch.setattr(permissions, "get_permissions_manager",
+                        lambda: SimpleNamespace(get_permissions=lambda: {}))
+    assert rp.reader_available(kept)
+    assert not rp.reader_available(kept[:1])
+    # Category off: the reader is not registered, so the floor (which the
+    # task prompt lists to the model) must not name it.
+    monkeypatch.setattr(builtin_tools, "is_builtin_category_enabled",
+                        lambda c: c != "chat_history")
+    floor = always_available_tools()
+    assert "tool_result_read" not in floor and "emit_artifact" in floor

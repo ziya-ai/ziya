@@ -668,20 +668,35 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         if isinstance(result_text, str):
             result_text = await _maybe_extract_fetched_pdf(result_text, ctx.args)
 
-        # Sanitize text results for context efficiency
+        # Retain normalized processed TEXT before a presentation cap. This is
+        # after private show_document display extraction and signature checking;
+        # it is not a promise to preserve the original MCP wire response.
+        _retained_result = None
         if isinstance(result_text, str):
-            from app.utils.tool_result_sanitizer import sanitize_for_context
-            result_text = sanitize_for_context(result_text, tool_name=ctx.actual_tool_name, args=ctx.args)
+            from app.utils.retained_result_presentation import prepare_text, text_result
+            if text_result(result):
+                result_text, _retained_result = await asyncio.to_thread(
+                    prepare_text, result_text, tool_name=ctx.actual_tool_name, args=ctx.args,
+                    project_root=ctx.project_root, conversation_id=ctx.conversation_id,
+                    tool_use_id=ctx.tool_id, tools=ctx.all_tools)
+            else:
+                from app.utils.tool_result_sanitizer import sanitize_for_context
+                result_text = sanitize_for_context(result_text, tool_name=ctx.actual_tool_name, args=ctx.args)
 
         # Lifecycle hooks (app/utils/lifecycle_hooks.py): ``post_tool`` for
         # every call and ``post_apply`` for a successful ``file_write``.
         # Awaited hooks append their exit status and output to the text the
         # model sees; a hook failure never fails the tool call.
         from app.utils.lifecycle_hooks import after_tool as _hooks_after_tool
-        result_text = await _hooks_after_tool(
+        hook_text = await _hooks_after_tool(
             ctx.actual_tool_name, ctx.args, result, result_text,
             project_root=ctx.project_root,
         )
+        # Hooks still run, but their commentary cannot corrupt a bounded JSON
+        # retrieval page or change its offset/reconstruction contract.
+        from app.utils.retained_result_presentation import base_name, READER_TOOL
+        if base_name(ctx.actual_tool_name) != READER_TOOL:
+            result_text = hook_text
 
         yield {
             'type': '_tool_result',
@@ -708,6 +723,9 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                 _display_str = result_text
             if isinstance(_document_display, str):
                 _display_str = _document_display
+            elif _retained_result and isinstance(_display_str, str):
+                from app.utils.retained_result_presentation import display_text
+                _display_str = display_text(_display_str, _retained_result)
 
             yield {
                 'type': 'tool_display',
@@ -720,6 +738,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                 'verification_error': verification_error,
                 'timestamp': f"{int((time.time() - ctx.iteration_start_time) * 1000)}ms",
                 'is_internal': ctx.actual_tool_name in ctx.internal_tool_names,
+                **({'retained_result': _retained_result} if _retained_result and _document_display is None else {}),
                 **({'image_data': _image_data_uri} if isinstance(result_text, list) and _image_data_uri else {}),
             }
         else:

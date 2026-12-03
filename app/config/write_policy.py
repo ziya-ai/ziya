@@ -41,7 +41,8 @@ _INSTALL_EXTENSIONS_DIR = os.path.realpath(os.path.join(_INSTALL_APP_ROOT, "exte
 # Entries are project-relative, except ``~/.ziya/`` which means the Ziya
 # home (ZIYA_HOME when set).  A constant rather than a policy key so no
 # user or project override can remove an entry.
-SERVER_ONLY_PATHS = (".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/")
+SERVER_ONLY_PATHS = (".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/",
+                     "~/.ziya/tool_results/")
 SERVER_ONLY_REASON = (
     "holds records only the Ziya server writes (server_only_paths); "
     "no write policy setting makes it writable by tools."

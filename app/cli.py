@@ -307,6 +307,12 @@ def save_session(cli: 'CLI', name: Optional[str] = None, *, cleanup: bool = True
         'history': cli.history
     }
     
+    source_owner = getattr(cli, "conversation_id", None)
+    if source_owner and source_owner != f"cli_{session_id}":
+        from app.utils.tool_result_store import inherit
+        session_data["_retainedResultsInheritance"] = inherit(
+            source_owner, f"cli_{session_id}", session_data["history"], seal=True)
+
     with open(session_file, 'w') as f:
         json.dump(session_data, f, indent=2)
 
@@ -490,6 +496,11 @@ def cleanup_old_sessions(keep_count: int = 10):
     for old_session in unnamed[keep_count:]:
         _remove_session_beads(old_session)
         old_session.unlink()
+        try:
+            from app.utils.tool_result_store import delete_owner
+            delete_owner(f"cli_{old_session.stem}", preserve_moved=False)
+        except Exception:
+            logger.warning("Retained-result session cleanup failed", exc_info=True)
 
     # Sweep fallback bead files orphaned by other paths (crashed sessions,
     # ephemeral web chats that never synced).  Cheap, but once per process
@@ -1554,6 +1565,7 @@ class CLI:
         # Reset cancellation flag
         self._cancellation_requested = False
         self._partial_response = ""  # Reset per-request accumulator
+        self._retained_tool_history = []  # Receipts only, never private display bodies.
 
         # Track partial response for cancellation scenarios
         partial_response = ""
@@ -1568,18 +1580,20 @@ class CLI:
             print("\n\033[33mOperation cancelled.\033[0m")
             response = self._partial_response or partial_response
             self.history.append({'type': 'human', 'content': question})
-            if response:
-                self.history.append({'type': 'ai', 'content': response})
+            history_text = response + "".join(self._retained_tool_history)
+            if history_text:
+                self.history.append({'type': 'ai', 'content': history_text})
             return response
         except Exception as e:  # Intentionally broad: must preserve partial response on any failure
             error_str = str(e)
             
             # Preserve partial response that was already streamed to the user
             partial = self._partial_response or partial_response
-            if partial:
+            history_text = partial + "".join(self._retained_tool_history)
+            if history_text:
                 print(f"\n\033[33m⚠ Response was truncated due to an error ({len(partial)} chars preserved).\033[0m", file=sys.stderr)
                 self.history.append({'type': 'human', 'content': question})
-                self.history.append({'type': 'ai', 'content': partial})
+                self.history.append({'type': 'ai', 'content': history_text})
             
             # Extract traceback info for better error reporting
             tb = traceback.extract_tb(sys.exc_info()[2])
@@ -1603,11 +1617,9 @@ class CLI:
         
         # Update history
         self.history.append({'type': 'human', 'content': question})
-        if response:  # Empty string is falsy, so this works correctly
-            # Diff processing now happens in _run_with_tools_and_validate
-            pass
-            
-            self.history.append({'type': 'ai', 'content': response})
+        history_text = response + "".join(self._retained_tool_history)
+        if history_text:
+            self.history.append({'type': 'ai', 'content': history_text})
         
         return response
     
@@ -2065,6 +2077,23 @@ class CLI:
         # --output-format json|stream-json: chunks go to the structured sink
         # (app/utils/cli_structured_output.py) instead of the terminal
         # renderer, so stdout carries only JSON.
+        # Observe the same event stream in terminal and structured modes.
+        # ask() saves these inert receipt blocks alongside prose; its returned
+        # answer remains prose-only, so diff validation/JSON answers do not drift.
+        source = stream_generator
+
+        async def remember_receipts():
+            from app.utils.retained_result_presentation import cli_receipt_block
+            async for event in source:
+                if event.get('type') == 'tool_display':
+                    block = cli_receipt_block(event)
+                    if block:
+                        if not hasattr(self, '_retained_tool_history'):
+                            self._retained_tool_history = []
+                        self._retained_tool_history.append(block)
+                yield event
+
+        stream_generator = remember_receipts()
         sink = getattr(self, '_structured_sink', None)
         if sink is not None:
             text = await sink.consume(stream_generator, rewind=self._handle_rewind_marker)

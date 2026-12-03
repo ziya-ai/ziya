@@ -315,6 +315,10 @@ class DirectMCPTool(BaseTool):
         
         logger.debug(f"🔧 Result after execution: type={type(result)}, value={str(result)[:200]}")
         
+        from app.utils.retained_result_presentation import prepare_raw_text_result
+        prepared = prepare_raw_text_result(result, tool_name=self.tool_instance.name, args=kwargs)
+        if prepared is not None:
+            return prepared[0]
         # Format the result
         if isinstance(result, dict):
             logger.debug(f"🔧 Result is dict, keys: {result.keys()}")
@@ -354,7 +358,11 @@ class DirectMCPTool(BaseTool):
             kwargs = coerce_json_string_args(self.tool_instance, kwargs)
             # Execute the tool
             result = await self.tool_instance.execute(**kwargs)
-            
+            from app.utils.retained_result_presentation import prepare_raw_text_result
+            prepared = await asyncio.to_thread(
+                prepare_raw_text_result, result, tool_name=self.tool_instance.name, args=kwargs)
+            if prepared is not None:
+                return prepared[0]
             # Format the result
             if isinstance(result, dict):
                 if result.get("error"):
@@ -538,7 +546,13 @@ class SecureMCPTool(BaseTool):
                 return f"❌ **MCP Server Error**: {mcp_tool_name}\n\n{result.get('message', 'Unknown error')}"
             
             # Format the result
-            formatted_result = self._format_result(result, execution_time, max_output_size)
+            from app.utils.retained_result_presentation import prepare_raw_text_result
+            prepared = await asyncio.to_thread(
+                prepare_raw_text_result, result, tool_name=mcp_tool_name,
+                args=tool_input, tool_use_id=execution_id,
+                presentation_limit=max_output_size)
+            formatted_result = (prepared[0] if prepared is not None else
+                                self._format_result(result, execution_time, max_output_size))
             
             # Complete execution
             registry.complete_execution(execution_id, formatted_result)
@@ -548,7 +562,8 @@ class SecureMCPTool(BaseTool):
             logger.info(f"🔐 SECURE_TOOL: Executed {mcp_tool_name} with secure verification")
             
             # Return formatted result with marker
-            return f"{marker}{formatted_result}"
+            from app.utils.retained_result_presentation import base_name, READER_TOOL
+            return formatted_result if base_name(mcp_tool_name) == READER_TOOL else f"{marker}{formatted_result}"
             
         except Exception as e:  # Intentionally broad: wraps entire secure tool execution lifecycle
             # Handle any other errors

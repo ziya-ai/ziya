@@ -39,6 +39,7 @@ _LOW_TRUST_TOOLS = {
     # Terminal output captured from a (possibly remote, possibly
     # compromised) host: third-party content, not the user's own words.
     "shadow_read",
+    "tool_result_read",  # Retention never upgrades external text to local trust.
     "ReadInternalWebsites",
     "InternalSearch",
     "InternalCodeSearch",

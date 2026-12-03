@@ -55,13 +55,20 @@ def _base_tool_name(tool_name: str) -> str:
 
 
 def sanitize_for_context(result_text: str, tool_name: str = '', args: dict | None = None) -> str:
+    """Legacy presentation entry; shared normalization stays independently usable."""
+    if not result_text or _base_tool_name(tool_name) == 'tool_result_read':
+        return result_text  # Producer bounds the serialized page; do not transform it.
+    return _cap_size(normalize_for_context(result_text, tool_name, args), tool_name)
+
+
+def normalize_for_context(result_text: str, tool_name: str = '', args: dict | None = None) -> str:
     """Sanitize a tool result for inclusion in conversation context.
 
     Applies in order:
     1. Plugin filters (site-specific, e.g. Quip sectionId stripping)
     2. Base64 blob replacement (general-purpose; skipped for the
        command-output tools in ``_VERBATIM_OUTPUT_TOOLS``)
-    3. Hard size cap
+    Size capping is separate so retained text is normalized exactly once.
 
     Args:
         result_text: Raw tool result text.
@@ -83,8 +90,7 @@ def sanitize_for_context(result_text: str, tool_name: str = '', args: dict | Non
     if _base_tool_name(tool_name) not in _VERBATIM_OUTPUT_TOOLS:
         text = _replace_base64_blobs(text, tool_name)
 
-    # Phase 3: Hard size cap
-    text = _cap_size(text, tool_name)
+    # Size presentation follows normalization at the consumer boundary.
 
     stripped = original_len - len(text)
     if stripped > 1000:

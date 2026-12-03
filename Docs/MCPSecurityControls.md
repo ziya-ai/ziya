@@ -104,11 +104,66 @@ Every quarantine, approval and automatic approval is written to `~/.ziya/audit/s
 
 **Version pinning** is not offered. Most servers are started through a launcher that updates them (`npx -y`, `uvx`, a toolbox shim), which Ziya does not control.
 
+### Retained oversized text
+
+Oversized text results keep the configured live model budget and a conversation-scoped
+`tool_result_read` receipt. Display/saved previews use a separate bounded projection;
+medium results remain complete in live context when the receipt fits. The retained source is processed text after existing
+site filters and binary normalization, not original wire bytes; upstream MCP
+validation limits still apply. Reader pages use character offsets with explicit
+`next_offset` and `eof`, including for single-line JSON. Pages remain untrusted
+and are not normalized or retained again.
+
+Receipts survive saved server/browser tool blocks and CLI session history.
+`show_document` user-only bodies and image/resource results are not captured.
+Retention requires an available reader and verified encrypted storage; otherwise
+no handle is claimed. A result that fits the live budget is then passed through
+unchanged; one that is cut says it was not retained and gives its total size.
+Task cards with a tool allowlist are always given the reader, so their oversized
+results are retained the same way.
+The reader is part of the **chat_history** category; disabling it stops new
+capture. Existing conversation-data retention and deletion policy still apply.
+
 ### 5. Result Integrity
 
 **Module:** `app/mcp/signing.py`
 
 All MCP tool results are signed with HMAC-SHA256 using a per-session secret generated at startup. This prevents model hallucination of tool results — unsigned or incorrectly signed results are rejected.
+
+### Retained-text storage and lifecycle
+
+Oversized normalized text can be retained as immutable encrypted sidecars under
+`~/.ziya/tool_results/`. Retention refuses to write unless `conversation_data`
+ALE is enabled and its ciphertext decrypts correctly before any temporary file
+is created. There is no plaintext fallback. The directory is server-only.
+
+`tool_result_read` pages by character offset in the current server conversation
+scope, returning `next_offset`, `eof`, `total_chars` and `sha256` outside the text.
+Its serialized response is bounded, including JSON escaping. A handle alone
+does not directly authorize another conversation to read it. Client-supplied
+lineage and copied handles are continuity metadata, not an authentication
+boundary against the local user or a caller able to forge chat records.
+Forks clone only handles
+actually copied into the new transcript; handoffs snapshot existing results.
+Copies preserve original creation/expiry, survive source deletion, and do not
+grant access to later source results. Global chats and project moves keep their
+conversation identity. CLI/task owners without a Chat also require their original
+project scope. Chat/project/run deletion and the periodic sweep remove retained
+text; policy expiry is checked on every read and reads never renew it. Deleting
+a run refuses its results at once and removes the run's own copies; copies a
+conversation holds are removed by the next sweep. A deleted conversation that
+is synced back under the same id can retain new results; what was deleted
+stays deleted. With no retention policy (for example
+`ZIYA_RETENTION_OVERRIDE_DAYS=0`) retained text never expires: it is removed
+only with its conversation, run or project. The sweep also removes empty owner
+directories and deletion markers more than a day old. If keys
+are unavailable, reads fail closed and cleanup retries ciphertext on a later
+sweep rather than deleting unreadable data. Project deletion records an opaque
+deletion cutoff so ciphertext can be removed once keys return. Inheritance
+failure does not block chat creation: `_retainedResultsInheritance` records
+an unavailable status on the new chat/session instead. Filesystem failures during
+deletion cleanup are logged without breaking the primary deletion; physical
+removal is not guaranteed while that storage is unavailable.
 
 ### 6. Execution Tracking
 

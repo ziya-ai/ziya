@@ -213,7 +213,12 @@ def render_tool_block(start: Dict[str, Any], result: Dict[str, Any], content_so_
             body = json.dumps(body, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
             body = str(body)
-    if bare == "run_shell_command" and args.get("command"):
+    retained = result.get("retained_result")
+    if isinstance(retained, dict):
+        from app.utils.retained_result_presentation import receipt_line
+        notice = receipt_line(retained)
+        body = notice + (body[len(notice):] if body.startswith(notice) else body)
+    if bare == "run_shell_command" and args.get("command") and not retained:
         cmd = str(args["command"])
         header = f"Shell: {cmd[:47] + '...' if len(cmd) > 50 else cmd}"
         if not body.startswith("$ "):

@@ -3,6 +3,7 @@ Direct Anthropic API wrapper using the native anthropic Python SDK.
 Supports streaming, native tool calling, and multi-modal content.
 """
 
+import asyncio
 import json
 import os
 from typing import List, Dict, Optional, AsyncIterator, Any
@@ -245,16 +246,27 @@ class DirectAnthropicModel:
 
                     yield {"type": "tool_start", "tool_name": display_name, "tool_id": tu["id"], "input": args}
 
+                    receipt = None
                     try:
                         result = await self.mcp_manager.call_tool(display_name, args)
-                        if isinstance(result, dict):
+                        from app.utils.retained_result_presentation import prepare_raw_text_result
+                        prepared = await asyncio.to_thread(
+                            prepare_raw_text_result, result, tool_name=display_name,
+                            args=args, project_root=self._project_root,
+                            tool_use_id=tu["id"], tools=tools)
+                        if prepared is not None:
+                            result_text, receipt = prepared
+                        elif isinstance(result, dict):
                             result_text = json.dumps(result)
                         else:
                             result_text = str(result) if result else "Tool executed successfully"
                     except Exception as e:
                         result_text = f"Error: {e}"
 
-                    yield {"type": "tool_display", "tool_name": display_name, "tool_id": tu["id"], "result": result_text}
+                    from app.utils.retained_result_presentation import display_text
+                    yield {"type": "tool_display", "tool_name": display_name, "tool_id": tu["id"],
+                           "result": display_text(result_text, receipt) if receipt else result_text,
+                           **({"retained_result": receipt} if receipt else {})}
 
                     tool_results.append({
                         "type": "tool_result",

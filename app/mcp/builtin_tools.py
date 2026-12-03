@@ -360,8 +360,9 @@ def get_chat_history_tools() -> List[Type[BaseMCPTool]]:
             HandoffReadTool, HandoffWriteTool
         )
         from app.mcp.tools.tributary_tools import RecallTributaryTool
+        from app.mcp.tools.tool_result_tools import ToolResultReadTool
         return [ChatSearchTool, ChatReadTool, ChatListTool,
-                HandoffReadTool, HandoffWriteTool, RecallTributaryTool]
+                HandoffReadTool, HandoffWriteTool, RecallTributaryTool, ToolResultReadTool]
     except ImportError as e:
         logger.warning(f"Could not import chat history tools: {e}")
         return []

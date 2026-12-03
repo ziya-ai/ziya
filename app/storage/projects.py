@@ -270,7 +270,28 @@ class ProjectStorage(BaseStorage[Project]):
             self._index_remove(project.path)
 
         import shutil
+        # Result copies in other chats survive; moved/global owners keep
+        # their same-ID store. Capture IDs before deleting the project tree.
+        chat_ids = [p.stem for p in (project_dir / "chats").glob("*.json")
+                    if not p.name.startswith("_") and not p.name.endswith(".bindings.json")]
+        run_ids = [p.stem for p in (project_dir / "task_runs").glob("*.json")]
         shutil.rmtree(project_dir)
+        from app.utils.tool_result_store import cleanup, delete_owner
+        for run_id in run_ids:
+            try:
+                cleanup(run_id=run_id)
+            except Exception:
+                logger.warning("Retained-result run cleanup failed", exc_info=True)
+        for chat_id in chat_ids:
+            try:
+                delete_owner(chat_id)
+            except Exception:
+                logger.warning("Retained-result chat cleanup failed", exc_info=True)
+        if project and project.path:
+            try:
+                cleanup(project_root=project.path)
+            except Exception:
+                logger.warning("Retained-result project cleanup failed", exc_info=True)
         return True
     
     def touch(self, project_id: str) -> None:

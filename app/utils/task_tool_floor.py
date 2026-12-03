@@ -60,6 +60,11 @@ ALWAYS_AVAILABLE_TOOLS: frozenset = frozenset({
     "bead_create",
     "bead_complete",
     "bead_status",
+    # Paging retained tool text back (app/utils/tool_result_store.py).  An
+    # oversized result is retained only when this reader is offered, so a
+    # scope that left it out turned retention off for the whole task.
+    # Read-only, and limited to results the task's own run produced.
+    "tool_result_read",
 })
 
 
@@ -81,6 +86,14 @@ def always_available_tools() -> Set[str]:
             floor -= set(optional_features.RENDER_TOOLS)
     except ImportError:
         pass
+    # The reader is registered only while the chat_history category is on;
+    # naming it in the floor when it is off is the same failure as above.
+    try:
+        from app.mcp.builtin_tools import is_builtin_category_enabled
+        if not is_builtin_category_enabled("chat_history"):
+            floor.discard("tool_result_read")
+    except Exception:  # noqa: BLE001 -- the floor must stay computable
+        floor.discard("tool_result_read")
     return floor
 
 

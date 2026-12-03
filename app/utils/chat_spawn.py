@@ -487,6 +487,9 @@ def _write_children(project_id: str, children: List[Dict[str, Any]]) -> None:
     storage = ChatStorage(get_project_dir(project_id))
     with chat_record_lock(storage):
         for child in children:
+            if child.get("lineageKind") == "handoff":
+                from app.utils.tool_result_store import inherit
+                child["_retainedResultsInheritance"] = inherit(child.get("branchedFrom"), child["id"], None, handoff=True, seal=True)
             storage._write_json(storage._chat_file(child["id"]), child)
     # The tree's peer-file index exists from the first spawn, so what the
     # parent writes afterwards reaches its children (app/utils/peer_files.py).

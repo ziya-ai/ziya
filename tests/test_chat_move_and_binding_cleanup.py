@@ -207,3 +207,17 @@ def test_purge_expired_removes_bindings(env):
     assert storage.purge_expired() == 1
     assert not (src_dir / "chats" / f"{chat_id}.json").exists()
     assert not (src_dir / "chats" / f"{chat_id}.bindings.json").exists()
+
+
+def test_purge_expired_skips_an_unparseable_chat(env):
+    _client, chat_id, _card, _run = env
+    src_dir = get_project_dir(SRC)
+    storage = ChatStorage(src_dir)
+    raw = storage._read_json(storage._chat_file(chat_id))
+    # A fractional timestamp fails Chat validation (lastActiveAt is an int).
+    storage._write_json(storage._chat_file("malformed"),
+                        dict(raw, id="malformed", lastActiveAt=raw["lastActiveAt"] + 0.5))
+    storage._is_chat_expired = lambda _chat: True  # type: ignore[method-assign]
+    assert storage.purge_expired() == 1  # the sweep still reached the valid chat
+    assert not (src_dir / "chats" / f"{chat_id}.json").exists()
+    assert (src_dir / "chats" / "malformed.json").exists()

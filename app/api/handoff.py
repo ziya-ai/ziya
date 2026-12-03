@@ -250,6 +250,8 @@ def commit_handoff(project_id: str, chat_id: str, body: CommitBody):
     }
     if src.get("modelPreference"):
         child["modelPreference"] = src["modelPreference"]
+    from app.utils.tool_result_store import inherit
+    child["_retainedResultsInheritance"] = inherit(chat_id, child_id, None, handoff=True, seal=True)
     storage._write_json(storage._chat_file(child_id), child)
     try:
         from app.storage import chat_index

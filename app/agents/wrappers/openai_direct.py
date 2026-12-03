@@ -334,8 +334,17 @@ class DirectOpenAIModel:
                     except ImportError:
                         logger.warning("Tool signing module not available, proceeding without verification")
 
-                    tool_result_str = self._extract_text_from_mcp_result(tool_result_obj)
-                    yield {"type": "tool_display", "tool_name": internal_name, "result": tool_result_str}
+                    from app.utils.retained_result_presentation import prepare_raw_text_result
+                    prepared = await asyncio.to_thread(
+                        prepare_raw_text_result, tool_result_obj, tool_name=internal_name,
+                        args=tool_args, project_root=self._project_root,
+                        tool_use_id=call_id, tools=tools)
+                    tool_result_str, receipt = (prepared if prepared is not None else
+                                               (self._extract_text_from_mcp_result(tool_result_obj), None))
+                    from app.utils.retained_result_presentation import display_text
+                    yield {"type": "tool_display", "tool_name": internal_name, "tool_id": call_id,
+                           "result": display_text(tool_result_str, receipt) if receipt else tool_result_str,
+                           **({"retained_result": receipt} if receipt else {})}
                     history.append({"role": "tool", "tool_call_id": call_id, "content": tool_result_str})
 
                 except Exception as e:

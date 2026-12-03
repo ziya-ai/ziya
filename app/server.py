@@ -1250,6 +1250,14 @@ async def _periodic_memory_cleanup():
             except (ImportError, RuntimeError) as e:
                 logger.debug(f"Delegate plan cleanup skipped: {e}")
 
+            # Retained tool text expires from creation, not last access.
+            # Disk/decryption work must not hold the event loop.
+            try:
+                from app.utils.tool_result_store import cleanup as cleanup_tool_results
+                await asyncio.to_thread(cleanup_tool_results)
+            except Exception:
+                logger.warning("Retained-result sweep failed", exc_info=True)
+
             # Force prompt cache cleanup
             try:
                 from app.utils.prompt_cache import get_prompt_cache

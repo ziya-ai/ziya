@@ -46,6 +46,8 @@ export interface ToolPart {
   syntax?: string;
   /** Base64 data URI for an inline rendered image (diagram_render). */
   imageData?: string;
+  /** Server-issued receipt, kept independently of output formatting. */
+  retainedResult?: { handle: string; total_chars: number; sha256: string; notice: string };
 }
 
 export type MessagePart = TextPart | ToolPart;
@@ -73,6 +75,7 @@ export function toolPartFromEvent(
     verificationError: event.verification_error,
     syntax: event.syntax,
     imageData: event.image_data,
+    retainedResult: event.retained_result,
   };
 }
 
@@ -201,6 +204,31 @@ export function renderToolPart(part: ToolPart, contentSoFar: string): RenderedTo
     const lead = !contentSoFar.endsWith('\n\n') ? '\n\n' : '\n';
     return {
       display: `${lead}${'`'.repeat(4)}tool:${toolName}|${header}|markdown\n${part.result}\n${'`'.repeat(4)}\n\n`,
+      toolName, displayHeader: header as string, isShellCommandTool,
+    };
+  }
+
+  // Keep display separate from the live model projection. Bypass JSON
+  // pretty-printing, hierarchy extraction and shell-echo insertion: each can
+  // change the stored page or push its receipt beyond the saved-body cap.
+  if (typeof part.result === 'string' && (part.retainedResult || actualToolName === 'tool_result_read')) {
+    const notice = part.retainedResult?.notice || '';
+    const fullBody = notice && !part.result.startsWith(notice) ? notice + part.result : part.result;
+    const suffix = '\n[Display truncated; read retained text with the receipt above.]';
+    const body = part.retainedResult && fullBody.length > 10000
+      ? fullBody.slice(0, 10000 - suffix.length) + suffix : fullBody;
+    const header = isVerified ? `🔐 ${displayHeader}` : displayHeader;
+    const longest = Math.max(3, ...Array.from(body.matchAll(/^(`+)/gm), m => m[1].length));
+    const fence = '`'.repeat(Math.max(4, longest + 1));
+    const lead = !contentSoFar.endsWith('\n\n') ? '\n\n' : '\n';
+    // The hint the server's saved copy uses (render_tool_block), so a large
+    // file read keeps its highlighting.  A diff stays plain text: the diff
+    // view has not been checked against the receipt line that leads the
+    // body.  A reader page is a JSON envelope and is shown as it arrived.
+    const syntax = part.retainedResult && part.syntax && part.syntax !== 'diff'
+      ? part.syntax.split('|')[0] : 'text';
+    return {
+      display: `${lead}${fence}tool:${toolName}|${header}|${syntax}\n${body}\n${fence}\n\n`,
       toolName, displayHeader: header as string, isShellCommandTool,
     };
   }

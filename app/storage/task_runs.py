@@ -1213,6 +1213,11 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return False
         run_file.unlink()
         try:
+            from app.utils.tool_result_store import cleanup
+            cleanup(run_id=run_id)
+        except Exception:
+            logger.warning("Retained-result cleanup failed after run deletion", exc_info=True)
+        try:
             self._lock_file(run_id).unlink()
         except OSError:
             pass

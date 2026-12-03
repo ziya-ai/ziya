@@ -470,8 +470,10 @@ class TestRegistration:
         names = {cls().name for cls in bt.get_builtin_tools_for_category("chat_history")}
         # The handoff-draft pair lives in this category too (the one write:
         # it touches only the current chat's own handoffDraft field).
+        # tool_result_read pages retained tool text for this conversation.
         assert names == {"chat_search", "chat_read", "chat_list",
-                         "handoff_read", "handoff_write", "recall_tributary"}
+                         "handoff_read", "handoff_write", "recall_tributary",
+                         "tool_result_read"}
 
     def test_results_are_medium_trust(self):
         from app.mcp.tool_result_demarcation import classify_trust

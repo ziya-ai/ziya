@@ -49,7 +49,8 @@ DENIED = [".ziya/ledger/obs.jsonl", ".ziya/jobs/j1/manifest.json", ".ziya/ledger
 
 
 def test_listed_entries():
-    assert set(SERVER_ONLY_PATHS) == {".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/"}
+    assert set(SERVER_ONLY_PATHS) == {
+        ".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/", "~/.ziya/tool_results/"}
 
 
 class TestManager:
@@ -71,6 +72,17 @@ class TestManager:
         pm._policy["safe_write_paths"].append(home + "/")
         assert pm.is_write_allowed(os.path.join(home, "other.json"), root)
         assert not pm.is_write_allowed(target, root)
+
+    def test_user_level_tool_results_refused(self, pm, root, home):
+        # Retained tool text (app/utils/tool_result_store.py): encrypted
+        # sidecars a tool must not be able to forge or replace.
+        target = os.path.join(home, "tool_results", "owner", "tr-" + "0" * 32 + ".json")
+        assert WritePolicyManager.is_server_only_path(target, root)
+        pm._policy["safe_write_paths"].append(home + "/")
+        assert pm.is_write_allowed(os.path.join(home, "tool_results_notes.md"), root)
+        assert not pm.is_write_allowed(target, root)
+        ok, reason = pm.is_direct_write_allowed(target, root)
+        assert not ok and "server" in reason.lower()
 
     def test_traversal_and_case_variants_refused(self, pm, root):
         assert not pm.is_write_allowed(".ziya/x/../ledger/a", root)
