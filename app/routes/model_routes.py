@@ -5,7 +5,6 @@ Extracted from server.py during Phase 3 refactoring.
 Contains all /api/* model configuration endpoints.
 """
 import asyncio
-import gc
 import json
 import os
 import logging
@@ -416,13 +415,15 @@ async def set_model(request: SetModelRequest):
 async def _set_model_locked(request: SetModelRequest):
     """Offload the synchronous model-change body to a worker thread.
 
-    The reinitialization work below (gc.collect, ModelManager.initialize_model
+    The reinitialization work below (ModelManager.initialize_model
     with force_reinit, agent chain/executor recreation) is CPU-bound and had
     been running directly on the event loop. A concurrent folder scan -- itself
     offloaded to a worker thread by commit a491a51 but still GIL-bound -- would
     then starve this event-loop-bound handler, so a model change appeared to
     hang until the scan finished. Running the body as a peer worker thread lets
     the two contend for the GIL cooperatively instead of blocking the loop.
+    None of it may force a collection: gc.collect() holds the GIL for the
+    whole pass, so it freezes the loop from a worker thread as well.
     Caller must hold _model_mutation_lock (still held across the offload).
     """
     return await asyncio.to_thread(_set_model_sync, request)
@@ -432,9 +433,6 @@ def _set_model_sync(request: SetModelRequest):
     """Synchronous body of set_model; caller must hold _model_mutation_lock."""
     
     try:
-        # Force garbage collection at the start
-        gc.collect()
-        
         model_id = request.model_id
         logger.info(f"Received model change request: {model_id}")
 
@@ -699,9 +697,6 @@ def _set_model_sync(request: SetModelRequest):
 
             # Invalidate config cache so next /api/config poll picks up new model
             invalidate_config_cache()
-
-            # Force garbage collection after successful model change
-            gc.collect()
 
             # Return success response
             return {

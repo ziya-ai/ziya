@@ -1183,8 +1183,6 @@ async def _initialize_mcp_background():
             secure_pool = get_secure_pool()
             secure_pool.set_server_configs(mcp_manager.server_configs)
 
-            import gc; gc.collect()
-
             _mcp_ready = True
             logger.info(f"🔧 MCP ready: {connected_servers} servers, {total_tools} tools")
             _check_and_print_completion_banner()

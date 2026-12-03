@@ -5,7 +5,6 @@ import time
 import hashlib
 import botocore
 import boto3
-import gc
 from pathlib import Path
 from langchain_aws import ChatBedrock
 from langchain_core.language_models import BaseChatModel
@@ -72,9 +71,6 @@ class ModelManager:
         This is used when switching models to ensure a clean initialization.
         """
         import sys
-        
-        # Force garbage collection before resetting state
-        gc.collect()
         
         logger.info("Resetting ModelManager state")
         
@@ -590,9 +586,6 @@ class ModelManager:
             BaseChatModel: The initialized model
         """
         
-        # Force garbage collection before initialization
-        gc.collect()
-        
         # Check if we're in a child process and should skip initialization
         if os.environ.get("UVICORN_NO_MODEL_INIT") == "true" and not force_reinit:
             # This is a child process and we should skip initialization
@@ -862,9 +855,6 @@ class ModelManager:
             ChatBedrock: The initialized Bedrock model
         """
         from app.utils.aws_utils import ThrottleSafeBedrock, check_aws_credentials, create_fresh_boto3_session
-        
-        # Force garbage collection before creating new boto3 clients
-        gc.collect()
         
         logger.info("Initializing Bedrock model")
         
@@ -1221,9 +1211,6 @@ class ModelManager:
         # Import the direct Google wrapper
         from app.agents.wrappers.google_direct import DirectGoogleModel
             
-        # Force garbage collection before creating new model
-        gc.collect()
-        
         logger.info("Initializing Google model with direct API")
         
         # Load environment variables from .env file specifically for Google models
@@ -1298,7 +1285,6 @@ class ModelManager:
         """
         from app.agents.wrappers.openai_direct import DirectOpenAIModel
 
-        gc.collect()
         logger.info("Initializing OpenAI model with direct API")
 
         # Load .env if present
@@ -1368,7 +1354,6 @@ class ModelManager:
         """
         from app.agents.wrappers.openai_direct import DirectOpenAIModel
 
-        gc.collect()
         logger.info("Initializing z.ai model with OpenAI-compatible API")
 
         # Load .env if present
@@ -1442,7 +1427,6 @@ class ModelManager:
         """
         from app.agents.wrappers.openai_direct import DirectOpenAIModel
 
-        gc.collect()
         logger.info("Initializing Meta model with OpenAI-compatible API")
 
         # Load .env if present
@@ -1505,8 +1489,6 @@ class ModelManager:
         from app.agents.wrappers.openai_direct import DirectOpenAIModel
         from app.utils.local_models import local_endpoint_base_url, local_endpoint_api_key
 
-        gc.collect()
-
         model_id = model_config.get("model_id")
         temperature = model_config.get("temperature", 0.3)
         max_output_tokens = model_config.get("max_output_tokens", 4096)
@@ -1550,7 +1532,6 @@ class ModelManager:
     def _initialize_anthropic_model(cls, model_config: Dict[str, Any]):
         """Initialize an Anthropic model with the direct anthropic SDK."""
         from app.agents.wrappers.anthropic_direct import DirectAnthropicModel
-        gc.collect()
         logger.info("Initializing Anthropic model with direct API")
 
         model_id = model_config.get("model_id")
@@ -1624,9 +1605,6 @@ class ModelManager:
         Returns:
             BaseChatModel: Model with stop sequences configured
         """
-        # Force garbage collection before getting model
-        gc.collect()
-        
         # Initialize model if needed
         model = cls.initialize_model()
         
