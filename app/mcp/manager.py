@@ -2381,7 +2381,35 @@ class MCPManager:
             return arguments
 
     async def _get_or_create_workspace_client(self, server_name: str, workspace_path: str, session_id: Optional[str] = None) -> Optional[MCPClient]:
-        """Get or create an MCP client instance for a specific workspace."""
+        """Get or create an MCP client instance for a specific workspace.
+
+        One creation at a time per instance.  The lookup and the
+        registration are separated by ``await client.connect()``, so two
+        calls for the same instance that arrived together (a parallel tool
+        group on a conversation with no live instance) each started a
+        subprocess and the later registration replaced the earlier one.
+        The replaced client was still connected but no longer in
+        ``workspace_scoped_clients``, so the reaper never saw it and its
+        subprocess lived until the server exited.
+        """
+        key = (server_name, os.path.abspath(workspace_path), session_id)
+        # Created here, not in __init__: tests build the manager via __new__.
+        locks = self.__dict__.setdefault("_workspace_create_locks", {})
+        entry = locks.setdefault(key, [asyncio.Lock(), 0])
+        entry[1] += 1
+        try:
+            async with entry[0]:
+                return await self._get_or_create_workspace_client_unlocked(
+                    server_name, workspace_path, session_id)
+        finally:
+            # Dropped with its last waiter, so the table does not grow by
+            # one lock per conversation.
+            entry[1] -= 1
+            if entry[1] == 0:
+                locks.pop(key, None)
+
+    async def _get_or_create_workspace_client_unlocked(self, server_name: str, workspace_path: str, session_id: Optional[str] = None) -> Optional[MCPClient]:
+        """Body of _get_or_create_workspace_client; the caller holds the instance's creation lock."""
         workspace_path = os.path.abspath(workspace_path)
         # Per-session key: two conversations on the same workspace get separate subprocesses
         # so a long command in one session does not block another session.
