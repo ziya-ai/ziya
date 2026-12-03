@@ -542,6 +542,17 @@ export function formatMCPOutput(
     fadeLastLine?: boolean;
   } = {}
 ): FormattedOutput {
+  // Missing output is not proof that the tool succeeded or failed.
+  // Guard before plugins and per-tool formatters dereference the payload.
+  if (result == null) {
+    return {
+      content: 'Tool result unavailable; execution outcome unknown.',
+      type: 'error',
+      showInput: false,
+      collapsed: false,
+    };
+  }
+
   const { maxLength = 5000, showInput = false, compact = false, defaultCollapsed = true, fadeLastLine = false } = options;
 
   // Create a generic tool summary from input parameters

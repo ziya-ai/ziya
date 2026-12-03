@@ -245,7 +245,8 @@ export function renderToolPart(part: ToolPart, contentSoFar: string): RenderedTo
   }
 
   // For shell commands, add command as first line if not present
-  if (actualToolName === 'run_shell_command' && storedInput?.command && !displayContent.startsWith('$ ')) {
+  if (actualToolName === 'run_shell_command' && storedInput?.command
+      && typeof displayContent === 'string' && !displayContent.startsWith('$ ')) {
     displayContent = `$ ${stripRedundantCdForDisplay(storedInput.command)}\n${displayContent}`;
   }
 
