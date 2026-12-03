@@ -11,6 +11,7 @@ import { messageLocator, ownerProjectId, rewindMessages, patchMessage } from '..
 import { DocumentChip } from './FileChip';
 import { persistAttachments } from '../utils/attachmentStore';
 import { contentWithDocuments } from '../utils/messageBody';
+import { readUnknownFileAsText } from '../utils/textSniff';
 import {
     EditOutlined, CheckOutlined, CloseOutlined, SaveOutlined,
     PictureOutlined, PaperClipOutlined, DeleteOutlined
@@ -264,6 +265,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
         const imageFiles: File[] = [];
         const textFiles: File[] = [];
         const documentFiles: File[] = [];
+        const unknownFiles: File[] = [];
         const unsupported: string[] = [];
 
         for (const file of Array.from(files)) {
@@ -271,7 +273,7 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
             if (file.type.startsWith('image/')) imageFiles.push(file);
             else if (isTextFile(file)) textFiles.push(file);
             else if (docExts.has(ext)) documentFiles.push(file);
-            else unsupported.push(file.name);
+            else unknownFiles.push(file);
         }
 
         if (imageFiles.length > 0) {
@@ -292,6 +294,24 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
                 addDocument(file.name, content);
             } catch {
                 message.error(`Failed to read ${file.name}`);
+            }
+        }
+
+        // Last resort for a name no rule above recognised (no extension, or
+        // an extension on no list): attach it when its content is text only.
+        for (const file of unknownFiles) {
+            try {
+                const verdict = await readUnknownFileAsText(file, MAX_TEXT_SIZE);
+                if (verdict.kind === 'text') {
+                    addDocument(file.name, verdict.text);
+                } else if (verdict.kind === 'too_large') {
+                    message.warning(`${file.name} is too large (${(file.size / 1024 / 1024).toFixed(1)} MB, limit 5 MB)`);
+                } else {
+                    unsupported.push(file.name);
+                }
+            } catch {
+                // Unreadable: a folder that reports a size, a file that has gone.
+                unsupported.push(file.name);
             }
         }
 

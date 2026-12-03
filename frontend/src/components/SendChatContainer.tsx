@@ -17,6 +17,7 @@ import { ImageAttachment, DocumentAttachment } from '../utils/types';
 import { DocumentChip } from './FileChip';
 import { persistAttachments } from '../utils/attachmentStore';
 import { contentWithDocuments } from '../utils/messageBody';
+import { readUnknownFileAsText } from '../utils/textSniff';
 import ShadowSessionChip, { useAttachedShadowSessions } from './ShadowSessionChip';
 import WriteGrantsChip from './WriteGrantsChip';
 import { useTheme } from '../context/ThemeContext';
@@ -763,6 +764,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
     const imageFiles: File[] = [];
     const textFiles: File[] = [];
     const documentFiles: File[] = [];
+    const unknownFiles: File[] = [];
     const unsupported: string[] = [];
 
     for (let i = 0; i < files.length; i++) {
@@ -781,7 +783,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
       } else if (isDocumentFile(file)) {
         documentFiles.push(file);
       } else {
-        unsupported.push(file.name);
+        unknownFiles.push(file);
       }
     }
 
@@ -796,32 +798,51 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
       }
     }
 
+    const MAX_TEXT_SIZE = 5 * 1024 * 1024; // 5 MB
+    const warnTooLarge = (file: File) =>
+      message.warning(`${file.name} is too large (${(file.size / 1024 / 1024).toFixed(1)} MB, limit 5 MB)`);
+    const attachText = (file: File, content: string) => {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const doc: DocumentAttachment = {
+        id: uuidv4(),
+        filename: file.name,
+        text: content,
+        type: ext || 'txt',
+        chars: content.length,
+      };
+      // Skip duplicates (same filename and content length)
+      const isDupe = attachedDocuments.some(d => d.filename === file.name && d.chars === content.length);
+      if (isDupe) {
+        message.info(`${file.name} is already attached`);
+        return;
+      }
+      setAttachedDocuments(prev => [...prev, doc]);
+    };
+
     // Handle text/code files as document chips
     for (const file of textFiles) {
-      const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const MAX_TEXT_SIZE = 5 * 1024 * 1024; // 5 MB
       if (file.size > MAX_TEXT_SIZE) {
-        message.warning(`${file.name} is too large (${(file.size / 1024 / 1024).toFixed(1)} MB, limit 5 MB)`);
+        warnTooLarge(file);
         continue;
       }
       try {
-        const content = await file.text();
-        const doc: DocumentAttachment = {
-          id: uuidv4(),
-          filename: file.name,
-          text: content,
-          type: ext || 'txt',
-          chars: content.length,
-        };
-        // Skip duplicates (same filename and content length)
-        const isDupe = attachedDocuments.some(d => d.filename === file.name && d.chars === content.length);
-        if (isDupe) {
-          message.info(`${file.name} is already attached`);
-          continue;
-        }
-        setAttachedDocuments(prev => [...prev, doc]);
+        attachText(file, await file.text());
       } catch (err) {
         message.error(`Failed to read ${file.name}`);
+      }
+    }
+
+    // Last resort for a name no rule above recognised (no extension, or an
+    // extension on no list): attach it when its content is text only.
+    for (const file of unknownFiles) {
+      try {
+        const verdict = await readUnknownFileAsText(file, MAX_TEXT_SIZE);
+        if (verdict.kind === 'text') attachText(file, verdict.text);
+        else if (verdict.kind === 'too_large') warnTooLarge(file);
+        else unsupported.push(file.name);
+      } catch {
+        // Unreadable: a folder that reports a size, a file that has gone.
+        unsupported.push(file.name);
       }
     }
 

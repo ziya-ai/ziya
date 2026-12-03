@@ -281,6 +281,7 @@ How task-card work is fired on a timer, tracked through its states, observed liv
 | Feature | Detail |
 |---|---|
 | **Image input** | Drag/drop, paste from clipboard, or image button; supported on Claude 3.x/4.x, Nova Pro/Lite/Premier, Gemini |
+| **Text & code file attachments** | Drop or pick a text file to attach it as a document chip (5 MB limit). Recognised by MIME type, extension or well-known name (`Makefile`, `.gitignore`). A file with no extension or an unlisted one (`LICENSE`, `run.out`) is attached when its whole content is valid UTF-8 text with no binary control bytes, and reported as unsupported otherwise; UTF-16 files are not accepted |
 | **Plain-text paste** | Pasting from web pages forces plain text — strips rich HTML (styled spans, tables, inline CSS) that bloats token counts and loses whitespace |
 | **PDF input** | Native reading via a `pdfplumber`→`pypdf` dual-backend text extractor; scanned/image-only PDFs fall back to rendered page images, and very large PDFs divert to the on-demand RAG path rather than loading in full (`pdf-text-extraction`) | <!-- cap: pdf-text-extraction -->
 | **Word (DOCX) input** | Native reading (DOCX only; a legacy binary `.doc` is accepted but not parsed) | <!-- cap: docx-extraction -->
