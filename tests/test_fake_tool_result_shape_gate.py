@@ -56,8 +56,10 @@ class TestResultShapeEscalates:
                                "{'success': True, 'message': 'Memory proposed for review (17 pending).', "
                                "'proposal_id': 'prop_5dc1b430'}"))
         rec = next(e for e in events if e.get("type") == "hallucination_recovery")
-        assert rec["reason"] == "fabricated_tool_result"
-        assert "mcp_memory_propose" in rec["pattern"]
+        # The fence gate reports a fabricated tool fence under its own
+        # reason; "fabricated_tool_result" is Layer C's, for an untagged dict.
+        assert rec["reason"] == "fabricated_tool_result_fence"
+        assert rec["pattern"].startswith("fake_fence:memory_propose:")
 
     def test_json_shaped_result_also_caught(self):
         body = '{"success": true, "message": "Created a.py (842 bytes)", "path": "a.py", "bytes_written": 842}'
