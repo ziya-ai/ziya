@@ -48,6 +48,7 @@ jest.mock('../../context/ThemeContext', () => ({
 }));
 jest.mock('../../context/ProjectContext', () => ({
   useProject: () => ({ currentProject: { id: 'p', name: 'p', path: '/p' } }),
+  useProjectOptional: () => ({ currentProject: { id: 'p', name: 'p', path: '/p' } }),
 }));
 jest.mock('../../context/FolderContext', () => ({
   useFolderContext: () => ({ checkedKeys: [], addFilesToContext: async () => [] }),

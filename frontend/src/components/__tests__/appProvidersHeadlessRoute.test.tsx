@@ -56,6 +56,14 @@ jest.mock('../ZiyaLinkNavigator', () => ({
     default: () => <div data-testid="ziya-link-navigator" />,
 }));
 
+// AppProviders also mounts ConversationSelectionSync inside FolderProvider.
+// It reads Folder / ActiveChat / Project / Config, which the stubs above do
+// not provide; its own behaviour is covered by selectionCarryOwnership.test.tsx.
+jest.mock('../ConversationSelectionSync', () => ({
+    __esModule: true,
+    ConversationSelectionSync: () => <div data-testid="conversation-selection-sync" />,
+}));
+
 import { AppProviders, isHeadlessDiagramPath } from '../AppProviders';
 
 const CHAT_PROVIDERS = [
@@ -78,6 +86,7 @@ describe('AppProviders — headless diagram route', () => {
         // The link navigator needs the chat-side contexts; it must not be
         // mounted where they are absent.
         expect(screen.queryByTestId('ziya-link-navigator')).toBeNull();
+        expect(screen.queryByTestId('conversation-selection-sync')).toBeNull();
     });
 
     it('mounts the ziya:// link navigator inside the chat provider', () => {
