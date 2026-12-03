@@ -22,7 +22,9 @@ absent -- so reading the real deck, read-only, is the point.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,14 +72,62 @@ def _yaml_sweep() -> Optional[SweepSource]:
     return SweepSource(kind="yaml", text=_flatten(prompt), steps=steps)
 
 
+@contextlib.contextmanager
+def deck_plugins():
+    """Load the plugins the operator's deck needs, for one read only.
+
+    The deck may be encrypted, and the key comes from a plugin, so reading
+    it means ``app.plugins.initialize()``.  That registers providers for
+    the life of the process.  With ``ZIYA_LOAD_INTERNAL_PLUGINS`` set (a
+    shell started by an enterprise server exports it) one of them is an
+    encryption provider, and every test that ran afterwards wrote its
+    fixture records encrypted: tests that read a chat file as text then
+    failed with UnicodeDecodeError, some 300 of them, depending on where
+    the shuffle put the first deck read.
+
+    Loading them also edits the environment: on the machine this was found
+    on, six provider API keys appeared in ``os.environ`` for the rest of
+    the session.
+
+    So: snapshot every provider registry and the environment, initialize,
+    and on exit put both and the initialized flags back and drop the
+    singletons that were built from the providers.  What was read stays
+    usable; it is plain data by then.
+    """
+    import app.plugins as plugins
+    registries = {name: (value, value.copy()) for name, value in vars(plugins).items()
+                  if name.startswith('_') and not name.startswith('__')
+                  and isinstance(value, (list, dict))}
+    flags = (plugins._initialized, plugins._shell_config_initialized)
+    environ = dict(os.environ)
+    try:
+        plugins.initialize()
+        yield
+    finally:
+        for name, (registry, saved) in registries.items():
+            registry.clear()
+            if isinstance(registry, dict):
+                registry.update(saved)
+            else:
+                registry.extend(saved)
+            setattr(plugins, name, registry)
+        plugins._initialized, plugins._shell_config_initialized = flags
+        os.environ.clear()
+        os.environ.update(environ)
+        # Built from the providers above; the next use rebuilds them.
+        import app.utils.encryption as encryption
+        import app.plugins.data_retention as data_retention
+        encryption._encryptor = None
+        data_retention._enforcer = None
+
+
 def _card_sweep() -> Optional[SweepSource]:
     global last_error
     try:
         logging.disable(logging.CRITICAL)
-        from app.plugins import initialize
-        initialize()  # the deck may be encrypted; plugins register the key
         from app.cli_card_runner import resolve_card
-        card, _pid = resolve_card(str(REPO_ROOT), "sweep")
+        with deck_plugins():
+            card, _pid = resolve_card(str(REPO_ROOT), "sweep")
     except Exception as exc:  # noqa: BLE001 -- no deck, unreadable store
         last_error = f"{type(exc).__name__}: {exc}"
         return None

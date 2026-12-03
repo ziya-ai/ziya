@@ -16,10 +16,12 @@ from tests.test_gather_contract_seam import _run, _Fake
 
 @pytest.fixture(scope="module")
 def blocks():
-    from app.plugins import initialize
     from app.cli_card_runner import resolve_card
-    initialize()
-    card, _ = resolve_card(str(Path(__file__).resolve().parents[1]), "sweep")
+    from tests.sweep_task_source import deck_plugins
+    # Plugins only for the read: left registered, they turn on encryption at
+    # rest for every later test in the session (see deck_plugins).
+    with deck_plugins():
+        card, _ = resolve_card(str(Path(__file__).resolve().parents[1]), "sweep")
     if card is None:
         pytest.skip("operator-local sweep card absent")
     found = {}
