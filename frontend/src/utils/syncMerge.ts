@@ -13,6 +13,7 @@
 
 import { isPushMintedId, messageFingerprint } from './messageFingerprint';
 import { mergeTitle } from './conversationTitle';
+import { reuseEqualMessages } from './messageReuse';
 
 /** Server chat summary as returned by syncApi.listChats(projectId, false). */
 export interface ServerChatSummary {
@@ -937,7 +938,12 @@ export function applyHydratedChat(local: any, full: any, projectId: string): any
     const fullDisplayMode = full.displayMode;
     const displayMode = fullDisplayMode === 'raw' || fullDisplayMode === 'pretty'
         ? fullDisplayMode : local.displayMode;
-    const messages = hydrationWouldDropMessages(local, full) ? local.messages : (full.messages ?? local.messages);
+    // An adopted list keeps the message objects this tab already holds
+    // wherever they are equal (utils/messageReuse.ts), so the old list and
+    // the new one share their text instead of each holding a copy.
+    const messages = hydrationWouldDropMessages(local, full)
+        ? local.messages
+        : reuseEqualMessages(local.messages, full.messages ?? local.messages);
     return {
         ...local,
         ...full,

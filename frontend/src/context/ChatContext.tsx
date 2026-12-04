@@ -39,7 +39,8 @@ import { useProject, readLastProjectId } from './ProjectContext';
 import { projectSync } from '../utils/projectSync';
 import { isInstanceHalted, onInstanceHalt } from '../utils/instanceIdentity';
 import { selectDirtyConversations, flushPendingDirtyOnPagehide } from '../utils/pagehideFlush';
-import { registerFlightGauge } from '../utils/flightRecorder';
+import { registerFlightGauge, bumpSetTransitions } from '../utils/flightRecorder';
+import { reuseEqualMessages } from '../utils/messageReuse';
 import {
     ACTIVE_CHAT_TURNS_EVENT, CHAT_TURN_ORPHANED_EVENT, ownedStreamIds,
 } from '../utils/chatTurnReattach';
@@ -4520,6 +4521,10 @@ export function ChatProvider({ children }: ChatProviderProps) {
             }
             merged.set(remoteConv.id, {
                 ...remoteConv,
+                // The record was re-read from IndexedDB, so every message in
+                // it is a new object with new strings.  Keep the ones this
+                // tab already holds wherever they are equal.
+                messages: reuseEqualMessages(localConv?.messages, remoteConv.messages),
                 isActive: localConv?.isActive ?? true // Preserve active status
             });
         });
