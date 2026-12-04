@@ -21,6 +21,11 @@ This module is the bookkeeping between the two sides:
   ``begin_turn``, called when the next turn starts, appends a note to the
   incoming user message listing every result the model has not been shown,
   and the diffs of its last response that have no apply recorded.
+* A handoff (``hand_off``, called by the handoff commit and by the automatic
+  handoff) moves where a conversation's applies are reported.  Results its
+  model has not been shown are copied to the continuation, later ones are
+  recorded there, and a hold in the source ends without resuming its model.
+  A turn that begins in the source afterwards takes its applies back.
 
 Pure bookkeeping, in memory, no I/O.  Lost on restart, which is harmless:
 a restart also ends the held turn.
@@ -41,6 +46,8 @@ _seq = 0
 _results: Dict[str, List[Dict[str, Any]]] = {}
 # conversation -> ledger seq when its latest turn started (begin_turn).
 _turn_start: Dict[str, int] = {}
+# handed-off conversation -> the continuation its applies are reported to.
+_handed_off: Dict[str, str] = {}
 
 _FENCE_RE = re.compile(r"```diff[^\n]*\n(.*?)```", re.DOTALL)
 
@@ -51,6 +58,7 @@ def reset_for_tests() -> None:
         _seq = 0
         _results.clear()
         _turn_start.clear()
+        _handed_off.clear()
 
 
 # ── expected set ──────────────────────────────────────────────────────────
@@ -432,12 +440,16 @@ def record(conversation_id: str, path: str, result: Dict[str, Any], *,
            diff: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Append one apply outcome.  ``diff`` is the text that was applied; its
     ``diff_key`` ties the result to the fence it came from rather than to
-    any diff for the same file.  Never raises."""
+    any diff for the same file.  A result for a conversation that has been
+    handed off is recorded for its continuation, with ``origin`` naming the
+    conversation the Apply button was in.  Never raises."""
     global _seq
     if not conversation_id or not path or not isinstance(result, dict):
         return None
     path = str(path).strip()
     with _lock:
+        origin = conversation_id
+        conversation_id = _target(conversation_id)
         lst = _results.setdefault(conversation_id, [])
         _seq += 1
         hs = _hunk_statuses(result)
@@ -451,6 +463,8 @@ def record(conversation_id: str, path: str, result: Dict[str, Any], *,
             "message": str(result.get("message") or result.get("error") or "")[:200],
             "request_id": request_id, "at": time.time(),
         }
+        if origin != conversation_id:
+            entry["origin"] = origin
         lst.append(entry)
         if len(lst) > MAX_RESULTS_PER_CONVERSATION:
             del lst[: len(lst) - MAX_RESULTS_PER_CONVERSATION]
@@ -465,6 +479,65 @@ def results_since(conversation_id: str, seq: int) -> List[Dict[str, Any]]:
 def current_seq() -> int:
     with _lock:
         return _seq
+
+
+# ── after a handoff ───────────────────────────────────────────────────────
+
+def _target(conversation_id: str) -> str:
+    """``conversation_id``, or the continuation its applies go to now.
+    Caller holds ``_lock``."""
+    seen = set()
+    while conversation_id in _handed_off and conversation_id not in seen:
+        seen.add(conversation_id)
+        conversation_id = _handed_off[conversation_id]
+    return conversation_id
+
+
+def hand_off(old_id: Optional[str], new_id: Optional[str]) -> int:
+    """``old_id`` was handed off to ``new_id``: the work goes on there, so
+    that is where applies of ``old_id``'s diffs are reported from now on.
+
+    Results ``old_id``'s model was never shown are copied to ``new_id``
+    (the handoff document was written without them) and reach its model
+    with the next turn's note; ``record`` puts later ones there directly.
+    Both carry ``origin``.  ``old_id`` keeps its own entries, so its diff
+    validation still sees them and a turn begun there later is told too.
+    Returns how many were copied.  Calling it again for the same pair does
+    nothing."""
+    global _seq
+    if not old_id or not new_id or old_id == new_id:
+        return 0
+    with _lock:
+        if _handed_off.get(old_id) == new_id:
+            return 0
+        _handed_off[old_id] = new_id
+        carried = [r for r in _results.get(old_id, []) if not r.get("reported")]
+        if not carried:
+            return 0
+        lst = _results.setdefault(_target(new_id), [])
+        for r in carried:
+            _seq += 1
+            lst.append({**r, "seq": _seq, "origin": r.get("origin") or old_id})
+        if len(lst) > MAX_RESULTS_PER_CONVERSATION:
+            del lst[: len(lst) - MAX_RESULTS_PER_CONVERSATION]
+        return len(carried)
+
+
+def undo_hand_off(old_id: Optional[str], new_id: Optional[str]) -> None:
+    """The continuation was not started after all: ``old_id`` is where its
+    applies are reported again and what was copied to ``new_id`` is dropped."""
+    with _lock:
+        if old_id and _handed_off.get(old_id) == new_id:
+            del _handed_off[old_id]
+            _results.pop(new_id, None)
+
+
+def handed_off_to(conversation_id: Optional[str]) -> Optional[str]:
+    """The continuation ``conversation_id``'s applies are reported to, or
+    None while it is its own.  A hold asks this: a held turn whose
+    conversation was handed off stops waiting."""
+    with _lock:
+        return _handed_off.get(conversation_id or "")
 
 
 # ── matching ──────────────────────────────────────────────────────────────
@@ -497,7 +570,9 @@ def outcomes(expected: List[Dict[str, Any]], results: List[Dict[str, Any]],
     fence) still counts, so a hold cannot
     be left waiting on a normalisation mismatch.  A result whose key is in
     ``foreign`` (a diff from an earlier response) never counts: applying an
-    old diff for the file says nothing about this one."""
+    old diff for the file says nothing about this one.  Nor does a result
+    carried over from a conversation this one continues (``origin``), unless
+    its key is one of the expected ones."""
     foreign = foreign or set()
     out: List[Dict[str, Any]] = []
     for e in expected:
@@ -515,7 +590,7 @@ def outcomes(expected: List[Dict[str, Any]], results: List[Dict[str, Any]],
             if len(hits) >= n:
                 break
             k = r.get("key")
-            if r["seq"] in used or k in keys or k in foreign:
+            if r["seq"] in used or k in keys or k in foreign or r.get("origin"):
                 continue
             hits.append(r)
             used.add(r["seq"])
@@ -606,7 +681,8 @@ def settled_parts(conversation_id: Optional[str], text: str) -> Dict[tuple, str]
                 if hit is not None:
                     status[i] = hit["status"]
             if start is not None:
-                loose = [r for r in same if r["seq"] > start and r.get("key") not in known]
+                loose = [r for r in same if r["seq"] > start and r.get("key") not in known
+                         and not r.get("origin")]
                 for i in range(len(fences)):
                     if status[i] is None and loose:
                         status[i] = loose.pop(0)["status"]
@@ -729,11 +805,14 @@ def _format_between_turns(new: List[Dict[str, Any]], unapplied: List[Dict[str, A
     ages = ages or {}
     width = max(len(p) for p in [r["path"] for r in new] + [o["path"] for o in unapplied])
     lines = ["[Diff apply status since your last turn; a system note, not typed by the user]"]
-    older = False
+    older = carried = False
     for r in new:
         back = ages.get(r.get("key") or "", 1)
         origin = ""
-        if back > 1:
+        if r.get("origin") and (r.get("key") or "") not in ages:
+            carried = True
+            origin = "  [a diff from the conversation this one continues]"
+        elif back > 1:
             older = True
             origin = f"  [a diff from {back} responses back]"
         lines.append(f"  {r['path']:<{width}}  {r['status']:<8} {_result_tail(r)}".rstrip() + origin)
@@ -743,6 +822,10 @@ def _format_between_turns(new: List[Dict[str, Any]], unapplied: List[Dict[str, A
     if older:
         lines.append('"from N responses back": an older diff of yours for that file was '
                      "applied, not the one in your last response.")
+    if carried:
+        lines.append('"from the conversation this one continues": the diff was written there '
+                     "and applied after its model last saw the file, so the handoff document "
+                     "may not mention it. Re-read the file before relying on its contents.")
     if unapplied:
         lines.append('"no apply recorded": the Apply button was not used for that diff from '
                      "your last response. The file may have been changed another way; "
@@ -764,6 +847,9 @@ def begin_turn(conversation_id: str, conversation: List[Dict[str, Any]]) -> Opti
     if not conversation_id:
         return None
     with _lock:
+        # A turn here after a handoff: the work goes on here as well, and
+        # applies made in this conversation are its own again.
+        _handed_off.pop(conversation_id, None)
         known = conversation_id in _turn_start
         prev_start = _turn_start.get(conversation_id, 0)
         _turn_start[conversation_id] = _seq

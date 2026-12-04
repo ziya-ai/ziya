@@ -159,7 +159,17 @@ def _resolve_chat_for_request(_kwargs: Dict[str, Any]) -> Dict[str, Any]:
             "_version": now,
         }
         try:
-            storage._write_json(chat_file, chat_data)
+            # Under the record lock, and only if it is still absent: a sync
+            # or a tool call running beside this one may have created the
+            # record since the lookup above, and this empty one would
+            # replace what that writer stored.
+            from app.utils.chat_message_ops import chat_record_lock
+            with chat_record_lock(storage):
+                existing = storage._read_json(chat_file)
+                if existing:
+                    chat_data = existing
+                else:
+                    storage._write_json(chat_file, chat_data)
             logger.info(f"context tools: auto-vivified chat record "
                         f"{conversation_id[:8]} in project {project.name}")
             # ChatStorage.create() also registers new chats in the
@@ -287,10 +297,6 @@ class ContextAddFileTool(BaseMCPTool):
             # Absolute path under safe-write prefix; keep original string.
             rel_path = path_str
 
-        chat_data = ctx["chat_data"]
-        additional = list(chat_data.get("additionalFiles") or [])
-        owned = list(chat_data.get(_OWNERSHIP_FIELD) or [])
-
         # Per-file token limit, enforced BEFORE persisting.  Files pinned
         # here are re-read into the prompt on every subsequent turn (see
         # build_messages_for_streaming), so an oversized file added once
@@ -330,7 +336,38 @@ class ContextAddFileTool(BaseMCPTool):
                 ),
             }
 
-        if rel_path in additional:
+        # The record is changed as it is on disk now, under the record lock.
+        # ctx["chat_data"] was read when this call started; writing that copy
+        # back undid whatever another writer had stored since (a message
+        # posted to this conversation, a file a write in the same turn
+        # added).  edit_record also moves _version past the copy a sibling
+        # tab holds, so that copy does not replace this on the next sync.
+        from app.utils.chat_context_files import clear_context_exclusion
+        from app.utils.chat_message_ops import edit_record
+        already: list = []
+
+        def _add(record: Dict[str, Any]) -> bool:
+            additional = list(record.get("additionalFiles") or [])
+            if rel_path in additional:
+                already.append(rel_path)
+                return False
+            owned = list(record.get(_OWNERSHIP_FIELD) or [])
+            additional.append(rel_path)
+            if rel_path not in owned:
+                owned.append(rel_path)
+            record["additionalFiles"] = additional
+            record[_OWNERSHIP_FIELD] = owned
+            # Adding a file back ends an earlier context_remove_file of it.
+            clear_context_exclusion(record, rel_path)
+            return True
+
+        try:
+            saved = edit_record(ctx["storage"], ctx["chat_file"], _add)
+        except Exception as e:
+            logger.error(f"context_add_file: persist failed: {e}")
+            return {"error": True,
+                    "message": f"Could not persist context update: {e}"}
+        if already:
             return {
                 "success": True,
                 "already_in_context": True,
@@ -338,29 +375,10 @@ class ContextAddFileTool(BaseMCPTool):
                 "message": (f"File '{rel_path}' is already in the "
                             f"conversation context."),
             }
-
-        additional.append(rel_path)
-        if rel_path not in owned:
-            owned.append(rel_path)
-        chat_data["additionalFiles"] = additional
-        chat_data[_OWNERSHIP_FIELD] = owned
-        # Adding a file back ends an earlier context_remove_file of it.
-        from app.utils.chat_context_files import clear_context_exclusion
-        clear_context_exclusion(chat_data, rel_path)
-
-        # Bump version so a sibling tab's stale chat copy doesn't
-        # clobber this on the next sync.
-        import time as _time
-        _now_ms = int(_time.time() * 1000)
-        chat_data["lastActiveAt"] = _now_ms
-        chat_data["_version"] = _now_ms
-
-        try:
-            ctx["storage"]._write_json(ctx["chat_file"], chat_data)
-        except Exception as e:
-            logger.error(f"context_add_file: persist failed: {e}")
+        if saved is None:
             return {"error": True,
-                    "message": f"Could not persist context update: {e}"}
+                    "message": ("Could not persist context update: the "
+                                "conversation's record no longer exists.")}
 
         # Ephemeral content injection — read the file and include its
         # text in the result so the model can use it this turn.
@@ -470,28 +488,30 @@ class ContextRemoveFileTool(BaseMCPTool):
         )
         from app.utils.chat_spawn import turn_files
 
-        chat_data = ctx["chat_data"]
-        # The record's files and the window's selection for this turn.
-        removed = remove_from_context(
-            chat_data, turn_files(ctx["chat_id"]),
-            removal_candidates(path_str, ctx["project_root"]))
+        from app.utils.chat_message_ops import edit_record
+
+        # The record's files and the window's selection for this turn,
+        # applied to the record as it is on disk now (see context_add_file).
+        selection = turn_files(ctx["chat_id"])
+        candidates = removal_candidates(path_str, ctx["project_root"])
+        outcome: Dict[str, Any] = {}
+
+        def _remove(record: Dict[str, Any]) -> bool:
+            outcome["removed"] = remove_from_context(record, selection, candidates)
+            return outcome["removed"] is not None
+
+        try:
+            edit_record(ctx["storage"], ctx["chat_file"], _remove)
+        except Exception as e:
+            logger.error(f"context_remove_file: persist failed: {e}")
+            return {"error": True,
+                    "message": f"Could not persist context update: {e}"}
+        removed = outcome.get("removed")
         if removed is None:
             return {"error": True,
                     "message": (f"File '{path_str}' is not in the "
                                 f"conversation context.")}
         match = removed["path"]
-
-        import time as _time
-        _now_ms = int(_time.time() * 1000)
-        chat_data["lastActiveAt"] = _now_ms
-        chat_data["_version"] = _now_ms
-
-        try:
-            ctx["storage"]._write_json(ctx["chat_file"], chat_data)
-        except Exception as e:
-            logger.error(f"context_remove_file: persist failed: {e}")
-            return {"error": True,
-                    "message": f"Could not persist context update: {e}"}
 
         return {
             "success": True,

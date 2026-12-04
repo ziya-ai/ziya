@@ -31,6 +31,9 @@ export interface SlowSample { t: number; h: number; dom: number; g: Record<strin
 export interface FlightRecord {
     v: 1; tabId: string; started: number; beat: number; ended: boolean;
     path: string; limit: number; fine: FineSample[];
+    /** Browser and main bundle of THIS session.  Kept with the trail because
+     *  the page that reports a death may be running a different build. */
+    ua?: string; build?: string;
 }
 export interface DeathReport {
     tabId: string; started: number; lastBeat: number; detectedAt: number;
@@ -38,6 +41,8 @@ export interface DeathReport {
     kind: 'TAB_DISCARDED' | 'RENDERER_DEATH';
     verdict: string; heapMB: number; limitMB: number; heapPct: number;
     growthMBPerMin: number; fine: FineSample[]; slow: SlowSample[];
+    /** Of the session that stopped, not of the page reporting it. */
+    userAgent: string; build: string;
 }
 
 export const FINE_MS = 5000;
@@ -72,7 +77,28 @@ export function registerFlightGauge(name: string, read: () => GaugeValues): () =
 export function readFlightGauges(): Record<string, GaugeValues> {
     const g: Record<string, GaugeValues> = {};
     gauges.forEach((read, name) => { try { g[name] = read(); } catch { /* a gauge must not stop the recorder */ } });
+    if (counters.size > 0) {
+        const events: GaugeValues = {};
+        counters.forEach((n, name) => { events[name] = n; });
+        g.events = events;
+    }
     return g;
+}
+
+const counters = new Map<string, number>();
+
+/** Count one occurrence of a named event (a stream starting, a full cache
+ *  rebuild).  The totals since page load are sampled once a minute with the
+ *  gauges, under `events`, so a report shows how often each happened while
+ *  the heap grew.  Costs one Map write; safe to call from hot paths. */
+export function bumpFlightCounter(name: string): void {
+    counters.set(name, (counters.get(name) || 0) + 1);
+}
+
+/** Count the ids that entered (`<name>Start`) or left (`<name>End`) a set. */
+export function bumpSetTransitions(name: string, prev: ReadonlySet<string>, next: ReadonlySet<string>): void {
+    next.forEach(id => { if (!prev.has(id)) bumpFlightCounter(`${name}Start`); });
+    prev.forEach(id => { if (!next.has(id)) bumpFlightCounter(`${name}End`); });
 }
 
 const parse = <T,>(raw: string | null): T | null => {
@@ -113,6 +139,7 @@ export function classifyDeath(
         tabId: rec.tabId, started: rec.started, lastBeat: rec.beat, detectedAt: ctx.now,
         sameTab: ctx.sameTab, discarded: ctx.discarded, navType: ctx.navType, path: rec.path,
         kind, verdict, heapMB, limitMB, heapPct, growthMBPerMin, fine, slow,
+        userAgent: rec.ua || '', build: rec.build || '',
     };
 }
 
@@ -120,6 +147,7 @@ export function formatDeathReport(r: DeathReport): string {
     const lines = [
         `session ${hhmmss(r.started)} -> ${hhmmss(r.lastBeat)} UTC (${Math.round((r.lastBeat - r.started) / 60000)} min), tab ${r.tabId}, ${r.path}`,
         `heap ${r.heapMB}/${r.limitMB} MB (${r.heapPct}%), growth ${r.growthMBPerMin} MB/min, nav=${r.navType || '?'}, sameTab=${r.sameTab}`,
+        `build ${r.build || '?'}, ${r.userAgent || 'user agent not recorded'}`,
     ];
     const a = r.slow[0];
     const b = r.slow[r.slow.length - 1];
@@ -248,8 +276,28 @@ async function enabledByServer(): Promise<boolean> {
     } catch { return true; }
 }
 
+/** File name of the main bundle this page loaded, e.g. main.5680bc76.js. */
+export function currentBuild(): string {
+    try {
+        for (const s of Array.from(document.scripts)) {
+            const m = /\/(main\.[0-9a-f]+\.js)(?:[?#]|$)/.exec(s.src || '');
+            if (m) return m[1];
+        }
+    } catch { /* no document */ }
+    return '';
+}
+
 const newTabId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 let started = false;
+let clientReporter: ((body: Record<string, unknown>) => void) | null = null;
+
+/** Add one record for this tab to the server's client report file
+ *  (~/.ziya/state/client_crashes.jsonl).  Does nothing until the recorder
+ *  is running, so nothing is sent on the headless export routes or when the
+ *  server has ZIYA_FLIGHT_RECORDER off. */
+export function reportClientEvent(body: Record<string, unknown>): void {
+    clientReporter?.(body);
+}
 
 /** Start recording.  Idempotent; a no-op on the headless export routes and
  *  when the server has ZIYA_FLIGHT_RECORDER off. */
@@ -288,6 +336,7 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
     const rec: FlightRecord = {
         v: 1, tabId, started: t0, beat: t0, ended: false,
         path: window.location.pathname + window.location.search, limit: heapNow().limit, fine: [],
+        ua: (navigator.userAgent || '').slice(0, 300), build: currentBuild(),
     };
     const slow: SlowSample[] = [];
     let persistOk = true;
@@ -332,16 +381,15 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
     });
     (window as any).flightStatus = () => ({ tabId, persistOk, record: rec, slow, gauges: readFlightGauges() });
     // Freezes the page recovers from leave no death to report; see freezeWatch.ts.
-    startFreezeWatch({
-        tabId, path: rec.path,
-        report: body => {
-            try {
-                void fetch('/api/debug/client-death', {
-                    method: 'POST', keepalive: true,
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body),
-                }).catch(() => { /* server down: the local copy stands */ });
-            } catch { /* non-fatal */ }
-        },
-    });
+    const report = (body: Record<string, unknown>) => {
+        try {
+            void fetch('/api/debug/client-death', {
+                method: 'POST', keepalive: true,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...body, userAgent: rec.ua, build: rec.build }),
+            }).catch(() => { /* server down: the local copy stands */ });
+        } catch { /* non-fatal */ }
+    };
+    startFreezeWatch({ tabId, path: rec.path, report });
+    clientReporter = body => report({ tabId, path: rec.path, ...body });
 }

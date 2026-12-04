@@ -3,8 +3,10 @@
  *
  * Resume: remove the chosen files, mute the chosen turns, then resend the
  * question through the existing context-error retry path (which also
- * removes this card's message).  Hand off: remove the chosen files and
- * open the Hand off drawer.  With a holdId the turn is still open
+ * removes this card's message).  Hand off: remove the chosen files,
+ * record the question that did not fit (utils/handoffResubmit.ts; the
+ * drawer sends it as the continuation's first message) and open the Hand
+ * off drawer.  With a holdId the turn is still open
  * (utils/contextRecoveryHold.ts): the same changes are made here and the
  * answer is posted to the held turn, which applies them and goes on.
  */
@@ -16,6 +18,7 @@ import { useConversationList } from '../context/ConversationListContext';
 import { ownerProjectId } from '../api/conversationSyncApi';
 import { AUTO_CONTEXT_CHANGED, clearAutoContext } from '../utils/autoAddedContext';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
+import { clearPendingQuery, rememberPendingQuery } from '../utils/handoffResubmit';
 import type { Message } from '../utils/types';
 import {
     RecoveryChoices, RecoveryRecord, messageIndicesForTurns, option,
@@ -77,6 +80,8 @@ const ContextRecoveryCard: React.FC<Props> = ({ record, holdId, conversationId, 
                     removeAutoFiles: c.removeAutoFiles,
                 });
             }
+            // Answered here: a handoff opened earlier must not send it too.
+            clearPendingQuery(conversationId);
             await removeFiles(c);
             const { indices } = messageIndicesForTurns(messages, record, c.muteTurns);
             indices.filter(i => !messages[i]?.muted).forEach(i => toggleMessageMute(conversationId, i));
@@ -89,6 +94,9 @@ const ContextRecoveryCard: React.FC<Props> = ({ record, holdId, conversationId, 
     };
 
     const handoff = async (c: RecoveryChoices) => {
+        // The question that did not fit goes with the handoff: the drawer
+        // sends it as the continuation's first message when it commits.
+        rememberPendingQuery(conversationId, messages);
         if (holdId) {
             try { await answerRecoveryHold(holdId, { action: 'handoff' }); } catch { /* already closed */ }
         }

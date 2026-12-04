@@ -5721,6 +5721,11 @@ Please retry the tool call with valid JSON. Ensure:
                                 and _apply_ledger.wait_state(
                                     conversation_id, _dw_expected, _dw_since, _dw_foreign)["complete"]):
                             _dw_expected = []
+                        # A conversation that has been handed off does not
+                        # wait either: its applies are reported to the
+                        # continuation (apply_ledger.hand_off).
+                        if _dw_expected and _apply_ledger.handed_off_to(conversation_id):
+                            _dw_expected = []
                         # A server-started turn with no browser attached does
                         # not wait: the diffs stay for whoever opens it.
                         if _dw_expected:
@@ -5729,6 +5734,7 @@ Please retry the tool call with valid JSON. Ensure:
                                 _dw_expected = []
                         if _dw_expected:
                             _dw_outcome = None
+                            _dw_end = 'cancelled'
                             _dw_last = None
                             _dw_chip = {}
                             _dw_state = {}
@@ -5761,15 +5767,22 @@ Please retry the tool call with valid JSON. Ensure:
                                     break
                                 if not _dw_relay.has_viewer(conversation_id):
                                     break
+                                # Handed off while waiting: the turn ends here
+                                # and the model is not resumed in a conversation
+                                # the user has left.  What is applied from now
+                                # on is reported to the continuation.
+                                if _apply_ledger.handed_off_to(conversation_id):
+                                    _dw_end = 'handed_off'
+                                    break
                                 # Keeps the SSE connection observably alive so a
                                 # closed browser tab tears the generator down.
                                 if time.time() - _dw_beat > 15:
                                     _dw_beat = time.time()
                                     yield {'type': 'heartbeat', 'heartbeat': True}
                                 await asyncio.sleep(0.5)
-                            logger.info("⧗ DIFF_WAIT: ended (%s)", _dw_outcome or 'cancelled')
+                            logger.info("⧗ DIFF_WAIT: ended (%s)", _dw_outcome or _dw_end)
                             yield {'type': 'diff_wait', 'state': 'done',
-                                   'outcome': _dw_outcome or 'cancelled',
+                                   'outcome': _dw_outcome or _dw_end,
                                    'segment_id': _dw_segment, **_dw_chip}
                             if _dw_outcome:
                                 # Handed to the model below (or with the feedback that

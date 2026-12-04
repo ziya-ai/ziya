@@ -10,6 +10,10 @@ stopped without a clean ``pagehide``.  The report is also posted here so
 it lands in a file tools and people can read without the browser console:
 
     ~/.ziya/state/client_crashes.jsonl   (one JSON object per line)
+
+The same file takes the two reports a living page makes: ``UI_FREEZE``
+(freezeWatch.ts) and ``APPLY_SLOW`` (applyTiming.ts, an Apply request that
+took seconds, with where it waited).
 """
 import json
 import time
@@ -27,7 +31,10 @@ KEEP_LINES_ON_TRIM = 200
 _SCALAR_KEYS = (
     "tabId", "started", "lastBeat", "detectedAt", "sameTab", "discarded",
     "navType", "kind", "verdict", "heapMB", "limitMB", "heapPct",
-    "growthMBPerMin", "path", "userAgent",
+    "growthMBPerMin", "path", "userAgent", "build",
+    # kind "APPLY_SLOW", from frontend/src/utils/applyTiming.ts: the file and
+    # where the request spent its time, in milliseconds.
+    "file", "totalMs", "queuedMs", "serverMs", "handlerMs", "applyMs", "recordMs",
 )
 _LIST_KEYS = ("fine", "slow")
 
@@ -89,11 +96,15 @@ def record_client_death(report: Dict[str, Any]) -> Dict[str, Any]:
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, default=str) + "\n")
     _trim(path)
-    logger.warning(
-        "🧨 CLIENT_DEATH: tab %s %s (heap %s/%s MB) -> %s",
-        rec.get("tabId"), rec.get("verdict"), rec.get("heapMB"),
-        rec.get("limitMB"), path,
-    )
+    if rec.get("kind") == "APPLY_SLOW":
+        logger.warning("⏱️  SLOW_APPLY: %s (tab %s) -> %s",
+                       rec.get("verdict"), rec.get("tabId"), path)
+    else:
+        logger.warning(
+            "🧨 CLIENT_DEATH: tab %s %s (heap %s/%s MB) -> %s",
+            rec.get("tabId"), rec.get("verdict"), rec.get("heapMB"),
+            rec.get("limitMB"), path,
+        )
     return rec
 
 

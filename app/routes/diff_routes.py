@@ -28,6 +28,29 @@ from app.utils.conversation_exporter import export_conversation_for_paste
 
 router = APIRouter(tags=["diff"])
 
+# An Apply handled slower than this is named in the server log.
+SLOW_APPLY_LOG_SECONDS = 5.0
+
+
+def _apply_timing_headers(path: str, started: float, apply_s: float,
+                          record_s: float) -> Dict[str, str]:
+    """``Server-Timing`` for an Apply response: the whole handler, the diff
+    pipeline, and the bookkeeping after the write (auto-context and the
+    apply ledger, which wait on the project's chat-record lock).
+
+    The browser pairs it with its own timing of the request to say where a
+    slow Apply waited (frontend/src/utils/applyTiming.ts).  A slow handler
+    is also logged here: the browser that sent it may be gone by the time
+    it answers.
+    """
+    handler_s = time.monotonic() - started
+    if handler_s >= SLOW_APPLY_LOG_SECONDS:
+        logger.warning(
+            "⏱️  SLOW_APPLY: %s handled in %.1fs (applying the diff %.1fs, "
+            "recording the write %.1fs)", path, handler_s, apply_s, record_s)
+    return {"Server-Timing": "handler;dur=%.0f, apply;dur=%.0f, record;dur=%.0f" % (
+        handler_s * 1000, apply_s * 1000, record_s * 1000)}
+
 class ApplyChangesRequest(BaseModel):
     diff: str
     filePath: str = Field(..., description="Path to the file being modified")
@@ -50,6 +73,7 @@ class ApplyChangesRequest(BaseModel):
 
 @router.post('/api/apply-changes')
 async def apply_changes(request: Request):
+    _started = time.monotonic()
     try:
         # Parse body manually to debug
         body = await request.json()
@@ -154,10 +178,12 @@ async def apply_changes(request: Request):
         # Pass the route-resolved user_codebase_dir explicitly so the pipeline writes
         # to the active project root (request body projectRoot) rather than re-deriving
         # it from the ContextVar / env, which can point at the server's launch tree.
+        _t_apply = time.monotonic()
         result = await run_in_threadpool(
             apply_diff_pipeline, validated.diff, file_path, request_id,
             user_codebase_dir=user_codebase_dir,
         )
+        _t_record = time.monotonic()
 
         # Tell the conversation it wrote this file: small files join its
         # context, large ones are tracked (design/auto-context-tiers.md).
@@ -174,11 +200,17 @@ async def apply_changes(request: Request):
         # every diffed file has a result; record this one.
         if _conversation_id and isinstance(result, dict):
             try:
-                from app.utils import apply_ledger
+                from app.utils import apply_handoff, apply_ledger
+                # After a restart the ledger no longer knows this
+                # conversation was handed off; the records do.
+                await run_in_threadpool(apply_handoff.restore, _conversation_id)
                 apply_ledger.record(_conversation_id, raw_path, result, request_id=request_id,
                                     diff=target_diff)
             except Exception as _al_err:  # noqa: BLE001
                 logger.warning(f"apply ledger update failed: {_al_err}")
+
+        _timing = _apply_timing_headers(
+            raw_path, _started, _t_record - _t_apply, time.monotonic() - _t_record)
 
         # Check the result status and return appropriate response
         status_code = 200 # Default to OK
@@ -194,7 +226,7 @@ async def apply_changes(request: Request):
         elif result.get('status') == 'partial':
             status_code = 207 # Multi-Status
  
-        return JSONResponse(content=result, status_code=status_code)
+        return JSONResponse(content=result, status_code=status_code, headers=_timing)
 
     except Exception as e:
         error_msg = str(e)

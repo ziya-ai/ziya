@@ -750,6 +750,11 @@ async def hand_off(conversation_id: str, reason: str, *, progressed: bool = True
         logger.warning(f"⛓ AUTO_HANDOFF: {conversation_id[:8]} not handed off: {e}")
         return None
     known = _snapshot_ids.pop(child["id"], set())
+    # Before the continuation's turn starts, so its first prompt carries the
+    # applies the source's model was never shown; an Apply click in the
+    # source from here on is reported to the continuation.
+    from app.utils import apply_ledger
+    apply_ledger.hand_off(conversation_id, child["id"])
     try:
         await (start_turn or _default_start)(
             child["id"],
@@ -758,6 +763,7 @@ async def hand_off(conversation_id: str, reason: str, *, progressed: bool = True
     except Exception as exc:  # noqa: BLE001 -- the source carries on as it was
         logger.warning(f"⛓ AUTO_HANDOFF: could not start the continuation of "
                        f"{conversation_id[:8]}: {exc!r}")
+        apply_ledger.undo_hand_off(conversation_id, child["id"])
         await asyncio.to_thread(_discard, project_id, child["id"])
         return None
     # No await between the continuation's turn starting and the joins moving

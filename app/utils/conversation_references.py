@@ -190,12 +190,24 @@ def get_references(chat_data: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, A
     return refs if isinstance(refs, dict) else {}
 
 
-def _save(storage, chat_file, chat: Dict[str, Any], refs: Dict[str, Any]) -> None:
-    now = int(time.time() * 1000)
-    chat[REFERENCES_FIELD] = refs
-    chat["lastActiveAt"] = now
-    chat["_version"] = now
-    storage._write_json(chat_file, chat)
+def _edit(storage, chat_file, change) -> Optional[bool]:
+    """Apply ``change(chat, refs)`` to the record as it is on disk now, under
+    the record lock, and store ``refs`` when it returns true.
+
+    The callers used to change the copy they had opened and write all of it
+    back: a message posted meanwhile was erased, and so was a reference
+    another writer added.  True when written, False when ``change``
+    declined, None when the record is gone.
+    """
+    from app.utils.chat_message_ops import edit_record
+
+    def edit(chat: Dict[str, Any]) -> bool:
+        refs = dict(get_references(chat))
+        if not change(chat, refs):
+            return False
+        chat[REFERENCES_FIELD] = refs
+        return True
+    return edit_record(storage, chat_file, edit)
 
 
 def _file_hash(locator: str, project_root: Optional[str]) -> Optional[str]:
@@ -266,33 +278,43 @@ def record_turn(conversation_id: Optional[str], project_root: Optional[str],
         opened = _open_chat(conversation_id, project_root)
         if opened is None:
             return None
-        storage, chat_file, chat = opened
-        refs = dict(get_references(chat))
-        new = read = cited = 0
-        for p in pickups:
-            before = len(refs)
-            ref = _upsert(refs, p["kind"], p["locator"], "picked_up", turn)
-            new += len(refs) - before
-            _add_use(ref, "read", turn, tool=p.get("tool"))
-            read += 1
-            if ref["kind"] in ("file", "pdf"):
-                ref["last_read_hash"] = _file_hash(ref["locator"], project_root)
+        storage, chat_file, _chat = opened
         text = assistant_text or ""
-        if text:
-            for ref in refs.values():
-                if _cited_in(text, ref):
-                    _add_use(ref, "cited", turn)
-                    cited += 1
-        # Staleness for the context budget: a context file a tool read, or
-        # that the reply names, was used this turn.
-        from app.utils.context_budget import touch_from_turn
-        touched = touch_from_turn(chat, pickups, text, turn)
-        if not (pickups or cited or touched):
+        # Hashed before the record lock is taken: a file a tool read can be large.
+        hashes = {p["locator"]: _file_hash(p["locator"], project_root)
+                  for p in pickups if p["kind"] in ("file", "pdf")}
+        counts = {"picked_up": 0, "read": 0, "cited": 0}
+
+        def change(chat: Dict[str, Any], refs: Dict[str, Any]) -> bool:
+            new = read = cited = 0
+            for p in pickups:
+                before = len(refs)
+                ref = _upsert(refs, p["kind"], p["locator"], "picked_up", turn)
+                new += len(refs) - before
+                _add_use(ref, "read", turn, tool=p.get("tool"))
+                read += 1
+                if ref["kind"] in ("file", "pdf"):
+                    ref["last_read_hash"] = hashes.get(p["locator"])
+            if text:
+                for ref in refs.values():
+                    if _cited_in(text, ref):
+                        _add_use(ref, "cited", turn)
+                        cited += 1
+            # Staleness for the context budget: a context file a tool read,
+            # or that the reply names, was used this turn.
+            from app.utils.context_budget import touch_from_turn
+            touched = touch_from_turn(chat, pickups, text, turn)
+            counts.update(picked_up=new, read=read, cited=cited)
+            return bool(pickups or cited or touched)
+
+        saved = _edit(storage, chat_file, change)
+        if saved is None:
+            return None
+        if not saved:
             return {"picked_up": 0, "read": 0, "cited": 0}
-        _save(storage, chat_file, chat, refs)
         logger.info(f"📎 REFERENCES: turn {turn} of {conversation_id[:8]}: "
-                    f"{new} new, {read} read, {cited} cited")
-        return {"picked_up": new, "read": read, "cited": cited}
+                    f"{counts['picked_up']} new, {counts['read']} read, {counts['cited']} cited")
+        return counts
     except Exception as e:
         logger.warning(f"conversation_references: record_turn failed (non-fatal): {e}")
         return None
@@ -319,13 +341,17 @@ def pin_reference(conversation_id: Optional[str], project_root: Optional[str],
         opened = _open_chat(conversation_id, project_root)
         if opened is None:
             return None
-        storage, chat_file, chat = opened
-        if turn is None:
-            turn = current_turn(chat)
-        refs = dict(get_references(chat))
-        ref = _upsert(refs, kind, norm, "pinned", turn, title=title)
-        _save(storage, chat_file, chat, refs)
-        return dict(ref)
+        storage, chat_file, _chat = opened
+        out: Dict[str, Any] = {}
+
+        def change(chat: Dict[str, Any], refs: Dict[str, Any]) -> bool:
+            at = current_turn(chat) if turn is None else turn
+            out["ref"] = dict(_upsert(refs, kind, norm, "pinned", at, title=title))
+            return True
+
+        if not _edit(storage, chat_file, change):
+            return None
+        return out["ref"]
     except Exception as e:
         logger.warning(f"conversation_references: pin failed (non-fatal): {e}")
         return None
@@ -340,16 +366,22 @@ def promote_reference(conversation_id: Optional[str], project_root: Optional[str
         opened = _open_chat(conversation_id, project_root)
         if opened is None:
             return None
-        storage, chat_file, chat = opened
-        refs = dict(get_references(chat))
-        ref = refs.get(ref_id)
-        if ref is None:
-            return None
-        if ref.get("provenance") != "pinned":
-            ref["provenance"] = "pinned"
-            ref["pinned_turn"] = current_turn(chat)
-            _save(storage, chat_file, chat, refs)
-        return dict(ref)
+        storage, chat_file, _chat = opened
+        out: Dict[str, Any] = {}
+
+        def change(chat: Dict[str, Any], refs: Dict[str, Any]) -> bool:
+            ref = refs.get(ref_id)
+            if ref is None:
+                return False
+            pinned = ref.get("provenance") == "pinned"
+            if not pinned:
+                ref["provenance"] = "pinned"
+                ref["pinned_turn"] = current_turn(chat)
+            out["ref"] = dict(ref)
+            return not pinned
+
+        _edit(storage, chat_file, change)
+        return out.get("ref")
     except Exception as e:
         logger.warning(f"conversation_references: promote failed (non-fatal): {e}")
         return None
@@ -364,12 +396,9 @@ def unpin_reference(conversation_id: Optional[str], project_root: Optional[str],
         opened = _open_chat(conversation_id, project_root)
         if opened is None:
             return False
-        storage, chat_file, chat = opened
-        refs = dict(get_references(chat))
-        if refs.pop(ref_id, None) is None:
-            return False
-        _save(storage, chat_file, chat, refs)
-        return True
+        storage, chat_file, _chat = opened
+        return bool(_edit(storage, chat_file,
+                          lambda chat, refs: refs.pop(ref_id, None) is not None))
     except Exception as e:
         logger.warning(f"conversation_references: unpin failed (non-fatal): {e}")
         return False

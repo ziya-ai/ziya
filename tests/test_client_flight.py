@@ -49,6 +49,39 @@ def test_unknown_fields_are_dropped_and_non_object_rejected(home):
         client_flight.record_client_death(["not", "a", "dict"])  # type: ignore[arg-type]
 
 
+def test_build_and_user_agent_are_stored(home):
+    """The page names the bundle and browser of the session that died."""
+    rec = client_flight.record_client_death(
+        _report(build="main.5680bc76.js", userAgent="TestBrowser/1.0"))
+    assert (rec["build"], rec["userAgent"]) == ("main.5680bc76.js", "TestBrowser/1.0")
+    got = client_flight.read_client_deaths(limit=1)[0]
+    assert (got["build"], got["userAgent"]) == ("main.5680bc76.js", "TestBrowser/1.0")
+    # A page that predates the fields is stored with them empty, not refused.
+    assert client_flight.record_client_death(_report())["build"] is None
+
+
+def test_a_slow_apply_report_keeps_its_timing_and_is_named_in_the_log(home, monkeypatch):
+    """kind APPLY_SLOW (frontend/src/utils/applyTiming.ts): where an Apply
+    request that took seconds spent its time."""
+    lines = []
+    monkeypatch.setattr(client_flight.logger, "warning",
+                        lambda msg, *args, **kw: lines.append(msg % args if args else str(msg)))
+    timing = {"file": "app/x.py", "totalMs": 360050, "queuedMs": 360000, "serverMs": 40,
+              "handlerMs": 30, "applyMs": 20, "recordMs": None}
+    client_flight.record_client_death(_report(
+        kind="APPLY_SLOW", verdict="Apply to app/x.py took 360.1 s: 360.0 s waiting in the browser",
+        **timing))
+    got = client_flight.read_client_deaths(limit=1)[0]
+    assert got["kind"] == "APPLY_SLOW"
+    assert {k: got[k] for k in timing} == timing
+    assert len(lines) == 1
+    assert lines[0].startswith("⏱️  SLOW_APPLY: Apply to app/x.py took 360.1 s")
+    assert "CLIENT_DEATH" not in lines[0]
+    # A page that died is still logged as one.
+    client_flight.record_client_death(_report())
+    assert "CLIENT_DEATH" in lines[1] and "SLOW_APPLY" not in lines[1]
+
+
 def test_oversized_report_keeps_the_newest_samples(home):
     fine = [{"t": i, "h": i, "pad": "x" * 200} for i in range(2000)]
     rec = client_flight.record_client_death(_report(fine=fine))

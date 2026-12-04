@@ -338,6 +338,35 @@ class ChatStorage(BaseStorage[Chat]):
             logger.debug("chat_index.on_chat_written failed: %s", e)
         return chat
 
+    def _edit_chat(self, chat_id: str, edit, touch: bool = True) -> Optional[Chat]:
+        """Apply ``edit(raw)`` to a chat record under the record lock and
+        return the chat as written; None when it does not exist or expired.
+
+        The record is read, changed and written while the lock is held, as
+        the stored dict.  ``touch``, ``update`` and ``add_message`` used to
+        write back a copy read before the change, outside the lock: a
+        message another writer appended in between was erased, and a writer
+        already inside its own read-modify-write erased this one.
+        """
+        from app.utils.chat_message_ops import edit_record
+        seen: dict = {}
+
+        def apply(raw: dict) -> bool:
+            if self.enforcer.is_expired((raw.get("lastActiveAt") or 0) / 1000.0,
+                                        "conversation_data"):
+                seen["expired"] = True
+                return False
+            edit(raw)
+            seen["raw"] = raw
+            return True
+
+        if not edit_record(self, self._chat_file(chat_id), apply, touch=touch):
+            if seen.get("expired"):
+                logger.info(f"Chat {chat_id} expired per retention policy, removing")
+                self.delete(chat_id)
+            return None
+        return Chat(**seen["raw"])
+
     def touch(self, chat_id: str) -> Optional[Chat]:
         """Bump ``lastActiveAt`` without touching any other field.
 
@@ -349,21 +378,11 @@ class ChatStorage(BaseStorage[Chat]):
         as the mute endpoint in app/api/chats.py).  Returns None if
         the chat doesn't exist, matching ``update``/``add_message``.
         """
-        chat = self.get(chat_id)
-        if not chat:
-            return None
-        chat.lastActiveAt = int(time.time() * 1000)
-        d = chat.model_dump()
-        d["_version"] = chat.lastActiveAt
-        self._write_json(self._chat_file(chat_id), d)
-        return chat
+        return self._edit_chat(chat_id, lambda raw: None)
     
     def update(self, chat_id: str, data: ChatUpdate) -> Optional[Chat]:
-        chat = self.get(chat_id)
-        if not chat:
-            return None
-        
         update_dict = data.model_dump(exclude_unset=True)
+        changes: dict = {}
         for key, value in update_dict.items():
             # CWE-20: this closes the actual exploitable gap — ChatUpdate
             # carried extra="allow" (fixed separately in app/models/chat.py)
@@ -376,12 +395,8 @@ class ChatStorage(BaseStorage[Chat]):
             # fields is the actual fix; removing extra="allow" is belt-and-
             # suspenders against the model changing again in the future.
             if key in type(data).model_fields:
-                setattr(chat, key, value)
-        chat.lastActiveAt = int(time.time() * 1000)
-        d = chat.model_dump()
-        d["_version"] = int(time.time() * 1000)
-        self._write_json(self._chat_file(chat_id), d)
-        return chat
+                changes[key] = value
+        return self._edit_chat(chat_id, lambda raw: raw.update(changes))
 
     def delete(self, chat_id: str) -> bool:
         # Retire any standalone fallback bead file for this conversation so
@@ -484,27 +499,25 @@ class ChatStorage(BaseStorage[Chat]):
     
     def add_message(self, chat_id: str, message: Message) -> Optional[Chat]:
         """Add a message to a chat."""
-        chat = self.get(chat_id)
-        if not chat:
-            return None
-        
-        chat.messages.append(message)
-        chat.lastActiveAt = int(time.time() * 1000)
-        d = chat.model_dump()
-        d["_version"] = int(time.time() * 1000)
-        self._write_json(self._chat_file(chat_id), d)
-        return chat
+        def edit(raw: dict) -> None:
+            messages = raw.get("messages")
+            if not isinstance(messages, list):
+                messages = raw["messages"] = []
+            messages.append(message.model_dump())
+        return self._edit_chat(chat_id, edit)
     
     def remove_context_from_all_chats(self, context_id: str) -> None:
         """Remove a context from all chats that reference it."""
-        for chat in self.list():
-            if context_id in chat.contextIds:
-                chat.contextIds.remove(context_id)
-                self._write_json(self._chat_file(chat.id), chat.model_dump())
+        self._drop_from_all_chats("contextIds", context_id)
     
     def remove_skill_from_all_chats(self, skill_id: str) -> None:
         """Remove a skill from all chats that reference it."""
+        self._drop_from_all_chats("skillIds", skill_id)
+
+    def _drop_from_all_chats(self, field: str, value: str) -> None:
+        def edit(raw: dict) -> None:
+            raw[field] = [v for v in (raw.get(field) or []) if v != value]
         for chat in self.list():
-            if skill_id in chat.skillIds:
-                chat.skillIds.remove(skill_id)
-                self._write_json(self._chat_file(chat.id), chat.model_dump())
+            if value in getattr(chat, field):
+                # Not activity in the chat: it keeps its place in the list.
+                self._edit_chat(chat.id, edit, touch=False)

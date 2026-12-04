@@ -23,6 +23,7 @@ import { finalTurnStatus, streamEndReasonOf } from '../utils/unreadOutcome';
 import { announceStreamBroken } from '../utils/streamBreakRecovery';
 import { announceTurnFailed, isTransientTurnError } from '../utils/turnAutoResume';
 import { attachViaMux, trackDedicatedStream } from '../utils/chatTurnMux';
+import { fetchApplyTimed } from '../utils/applyTiming';
 import { announceReferencesChanged } from './referencesApi';
 import { isModelMemoryError, renderModelMemoryErrorBanner } from '../utils/modelMemoryErrorBanner';
 import { recoveryMessageContent, stashRecovery, takeRecovery } from '../utils/contextRecovery';
@@ -3440,7 +3441,9 @@ export async function applyDiff(
             lastLine: cleanDiff.split('\n').slice(-1)[0]
         });
 
-        const response = await fetch('/api/apply-changes', {
+        // fetch(), plus a report of where the time went when it takes
+        // seconds (utils/applyTiming.ts).
+        const response = await fetchApplyTimed('/api/apply-changes', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -3457,7 +3460,7 @@ export async function applyDiff(
                 // context, or track it if it is too large (auto_context.py).
                 conversation_id: conversationId || undefined
             }),
-        });
+        }, filePath.trim());
 
         console.log('Apply changes response:', {
             status: response.status,

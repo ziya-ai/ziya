@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -77,6 +78,9 @@ class MessageOpError(ValueError):
 
 # ── locking ───────────────────────────────────────────────────────────────
 
+# Lock files this thread holds (see chat_record_lock).
+_held = threading.local()
+
 @contextmanager
 def chat_record_lock(storage: Any) -> Iterator[None]:
     """Exclusive lock spanning a read-modify-write of chat records.
@@ -88,15 +92,28 @@ def chat_record_lock(storage: Any) -> Iterator[None]:
     conversation behind.  flock is per open file description, so this also
     serializes threads within one process (each call opens its own fd).  Two
     servers sharing ``~/.ziya`` is a supported mode, which is why this is a
-    file lock and not a threading lock.  Never nest it on one thread.
+    file lock and not a threading lock.  Taking it again on a thread that
+    already holds it raises RuntimeError.
     """
     lock_path = storage.chats_dir / ".messages.lock"
+    key = str(lock_path)
+    held = getattr(_held, "paths", None)
+    if held is None:
+        held = _held.paths = set()
+    if key in held:
+        # A second flock on a new descriptor waits for the first, which this
+        # thread holds: it would wait on itself for ever, with every other
+        # writer of the project queued behind it.
+        raise RuntimeError(
+            f"chat_record_lock for {lock_path.parent} is already held by this thread")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "w") as fh:
         lock_exclusive(fh)
+        held.add(key)
         try:
             yield
         finally:
+            held.discard(key)
             unlock(fh)
 
 
@@ -148,6 +165,40 @@ def save_changed_fields(storage: Any, chat_file: Any, record: Dict[str, Any],
         if "lastActiveAt" in changed:
             current["lastActiveAt"] = max(changed["lastActiveAt"] or 0, active)
         storage._write_json(chat_file, current)
+    return True
+
+
+def edit_record(storage: Any, chat_file: Any, edit: Any, *, touch: bool = True) -> Optional[bool]:
+    """Change one chat record under the record lock.
+
+    The record is read, ``edit(record)`` is called on it, and it is written
+    back when ``edit`` returns true, all while the lock is held.  This is
+    for every writer that changes part of a record: one that reads the
+    record, works out its change and then writes its own copy back erases
+    what another writer stored in between (a message a child posted, a file
+    added to the same list), and is itself erased by a writer already inside
+    its read-modify-write.  ``edit`` should be quick: every other writer of
+    the project's records waits for it.
+
+    ``_version`` is moved past its current value, so a browser copy from
+    before the change does not replace it on the next sync.  ``lastActiveAt``
+    is moved forward too unless ``touch`` is false (a change that is not
+    activity in the conversation, which should not re-sort the sidebar).
+
+    Returns True when written, False when ``edit`` declined, None when the
+    record does not exist; it is never created here.
+    """
+    with chat_record_lock(storage):
+        record = storage._read_json(chat_file)
+        if not isinstance(record, dict) or not record:
+            return None
+        if not edit(record):
+            return False
+        now = int(time.time() * 1000)
+        record["_version"] = max(now, int(record.get("_version") or 0) + 1)
+        if touch:
+            record["lastActiveAt"] = max(now, int(record.get("lastActiveAt") or 0))
+        storage._write_json(chat_file, record)
     return True
 
 

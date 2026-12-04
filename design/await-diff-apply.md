@@ -82,6 +82,42 @@ user message: every apply result the model has not been shown, and each
 diff of its last response with no apply recorded since that turn began.
 Results a hold reported are marked (`mark_state_reported`) and not repeated.
 
+## After a handoff
+
+Reported 2026-12-03: a server-started turn was parked in the hold, the
+conversation was handed off from the drawer, and seven hours later its
+diffs were applied in the source.  The hold completed there and the model
+resumed in the conversation the user had left ("All diffs applied,
+continuing", then an 88,000-character verification run), while the
+continuation's model was never told.  Without a held turn the apply was
+recorded for the source, where no turn was going to start.
+
+A handoff now moves where a conversation's applies are reported.
+`apply_ledger.hand_off(source, continuation)` is called by the commit route
+(`app/api/handoff.py`) and by the automatic handoff
+(`auto_handoff.hand_off`, before the continuation's turn starts, undone if
+it cannot start):
+
+| | What happens |
+|---|---|
+| A turn held in the source | The hold ends at the next poll (`diff_wait` `done`, outcome `handed_off`) and the turn ends with no model call.  A response that finishes after the handoff does not start a hold. |
+| Results the source's model was not shown | Copied to the continuation with `origin`.  The source keeps its entries, for its diff validation and for a turn begun there later. |
+| An Apply click in the source afterwards | `record` stores it for the continuation, following a chain of handoffs, with `origin`. |
+| The continuation's next turn | `begin_turn` lists them as "a diff from the conversation this one continues" and tells the model the handoff document may not mention them. |
+| The continuation's own hold and validation | A carried result counts only when its content key is one the continuation expects.  The loose same-path match ignores it, so an apply of the source's diff cannot end a wait for a different diff of the same file. |
+| The file an apply wrote | Attributed to the source, as before (`record_conversation_write`): it joins the source's context.  The continuation sees it as a peer file (`app/utils/peer_files.py`); the commit route creates the tree's index so that holds for a source that never spawned anything. |
+| A turn begun in the source | The source is in use again: `begin_turn` drops the redirect and its applies are its own.  A background turn (the handoff draft) does not call `begin_turn` and changes nothing. |
+
+The ledger is in memory.  After a restart `/api/apply-changes` calls
+`apply_handoff.restore`, which reads the chat records once for a
+conversation the process knows nothing about and follows `handedOffTo`
+unless the source has a user message newer than the continuation.
+
+Not covered: the continuation is told when its next turn starts, not
+during a turn that is already running.  A result a hold reported to the
+source's model just before an automatic handoff cut the turn is not
+carried; the handoff document is expected to hold it.
+
 ## Which diff an apply belongs to
 
 Each apply is recorded with `diff_key`: a hash of the diff's added and
@@ -261,3 +297,10 @@ the held response from the relayed live text.
 - The ledger is in memory.  Applies made just before a server restart are
   not reported to the next turn, and the first turn after a restart cannot
   say which diffs have no apply recorded.
+- A held turn does not keep the server from restarting into a newer version
+  (`app/utils/update_watch.py`, 2026-12-03).  The relay marks a turn as
+  parked from its `diff_wait` frames (`waiting` sets the mark, `done`
+  clears it) and `restart_blocking_conversation_ids` leaves it out.  The
+  restart ends the hold, with the ledger loss described above.  With
+  auto-restart on, the start of a hold and each apply in it count as
+  activity for the two-minute quiet period.

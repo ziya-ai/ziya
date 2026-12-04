@@ -335,6 +335,15 @@ which spender dominates for them.
      the file choices to this conversation and opens the drawer, so the
      source does not keep the files it drops; the inline strip for a
      recovery that worked is still the one-line notice.
+   - Hand off carries the question (2026-12-02). The card records the
+     source's last question (`utils/handoffResubmit.ts`: newest unmuted
+     human message that is not tool feedback) and the drawer's commit
+     sends it as the continuation's first message, unless the drawer's
+     box is unchecked. Kept in memory by source conversation, so it
+     survives the drawer being closed and reopened from the token bar
+     (the usual path when a drafter conversation writes the draft); the
+     card's button records it again after a reload. Dropped on
+     `retryContextError`, on a held turn's resume, and on a newer question.
    - A turn number is mapped to messages only when the client counts the
      same number of turns as the record (`turnCount`), else by the turn's
      opening text; a turn that cannot be placed is shown disabled.

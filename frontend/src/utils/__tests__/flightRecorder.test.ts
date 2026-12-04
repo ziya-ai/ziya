@@ -71,6 +71,16 @@ describe('classifyDeath', () => {
         expect(text).toContain('dom nodes: 2000 -> 90000');
         expect(text).toContain('runs.textMB: 1 -> 640');
     });
+
+    it('names the browser and bundle of the session that died', () => {
+        const r = classifyDeath(rec({ ua: 'TestBrowser/1.0', build: 'main.aaaa1111.js' }), [], ctx);
+        expect([r.userAgent, r.build]).toEqual(['TestBrowser/1.0', 'main.aaaa1111.js']);
+        expect(formatDeathReport(r)).toContain('build main.aaaa1111.js, TestBrowser/1.0');
+        // A trail written by a build that predates these fields still reports.
+        const old = classifyDeath(rec(), [], ctx);
+        expect([old.userAgent, old.build]).toEqual(['', '']);
+        expect(formatDeathReport(old)).toContain('build ?, user agent not recorded');
+    });
 });
 
 describe('scanForDeaths', () => {
@@ -200,6 +210,52 @@ describe('two page loads against the same storage', () => {
             window.history.pushState({}, '', '/');
         }
     });
+
+    // jsdom does not fetch a script element's src, so this only names a bundle.
+    const setBundle = (name: string | null) => {
+        document.querySelectorAll('script[data-test-bundle]').forEach(s => s.remove());
+        if (!name) return;
+        const s = document.createElement('script');
+        s.setAttribute('data-test-bundle', '1');
+        s.setAttribute('src', `/static/js/${name}`);
+        document.head.appendChild(s);
+    };
+
+    it('reports the dead session\'s bundle and browser, not the reporting page\'s', async () => {
+        jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('TestBrowser/9.9');
+        try {
+            setBundle('main.aaaa1111.js');
+            await load();
+            jest.advanceTimersByTime(PERSIST_EVERY * FINE_MS);
+            jest.clearAllTimers();                 // the renderer is gone
+            setBundle('main.bbbb2222.js');         // the reload picks up a newer build
+            await load();
+            const body = JSON.parse(deathPosts()[0][1].body);
+            expect(body.build).toBe('main.aaaa1111.js');
+            expect(body.userAgent).toBe('TestBrowser/9.9');
+            expect(crashLog()[0].stack).toContain('build main.aaaa1111.js, TestBrowser/9.9');
+        } finally {
+            setBundle(null);
+        }
+    });
+
+    it('samples event counters with the gauges and shows them in the report', async () => {
+        const first = await load();
+        expect(first.readFlightGauges().events).toBeUndefined();   // nothing counted, no key
+        first.bumpFlightCounter('shellFullScan');
+        first.bumpSetTransitions('stream', new Set(), new Set(['a', 'b']));
+        jest.advanceTimersByTime(3 * FINE_MS);                     // first minute-ring sample
+        first.bumpSetTransitions('stream', new Set(['a', 'b']), new Set(['b', 'c']));
+        jest.advanceTimersByTime(SLOW_MS);
+        expect(first.readFlightGauges().events).toEqual({ shellFullScan: 1, streamStart: 3, streamEnd: 1 });
+
+        jest.clearAllTimers();
+        await load();
+        const stack = crashLog()[0].stack;
+        expect(stack).toContain('events.streamStart: 2 -> 3');
+        expect(stack).toContain('events.streamEnd: - -> 1');
+        expect(JSON.parse(deathPosts()[0][1].body).slow[0].g.events.shellFullScan).toBe(1);
+    });
 });
 
 describe('write rate, ring size and the off switch', () => {
@@ -314,5 +370,23 @@ describe('wiring', () => {
         const routes = fs.readFileSync(path.resolve(SRC, '..', '..', 'app', 'routes', 'debug_routes.py'), 'utf8');
         expect(routes).toContain("'/api/debug/client-death'");
         expect(read('utils/flightRecorder.ts')).toContain("'/api/debug/client-death'");
+    });
+
+    it('counts stream starts/ends and shell-cache rebuilds where they happen', () => {
+        expect(read('context/ChatContext.tsx'))
+            .toMatch(/bumpSetTransitions\('stream',\s*flightStreamIdsRef\.current,\s*streamingConversations\)/);
+        const db = read('utils/db.ts');
+        for (const name of ['shellFullScan', 'shellLsSeed', 'shellLsWriteFail']) {
+            expect(db).toContain(`bumpFlightCounter('${name}')`);
+        }
+    });
+
+    it('the server keeps the build and user agent, and freeze reports send them too', () => {
+        const py = fs.readFileSync(path.resolve(SRC, '..', '..', 'app', 'utils', 'client_flight.py'), 'utf8');
+        const keys = /_SCALAR_KEYS = \(([\s\S]*?)\)/.exec(py)![1];
+        expect(keys).toContain('"userAgent"');
+        expect(keys).toContain('"build"');
+        // Freeze reports are posted from the same module to the same sink.
+        expect(read('utils/flightRecorder.ts')).toMatch(/\.\.\.body,\s*userAgent: rec\.ua,\s*build: rec\.build/);
     });
 });

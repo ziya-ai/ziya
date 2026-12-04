@@ -179,69 +179,90 @@ def record_conversation_write(
             return None
         storage, chat_file, chat = opened
 
-        additional: List[str] = list(chat.get("additionalFiles") or [])
-        auto: List[str] = list(chat.get(AUTO_OWNER_FIELD) or [])
-        tracked: Dict[str, Any] = dict(chat.get(TRACKED_FIELD) or {})
         tokens, limit = _tokens_and_limit(abs_path, project_root)
         now = int(time.time() * 1000)
         # The other conversations in this one's tree see the file as a peer
         # file (app/utils/peer_files.py), whatever tier it lands in here.
         from app.utils import peer_files
         peer_files.record_write(storage, chat, rel, tokens, abs_path, now)
+        # A file over the per-file limit can be large, so it is hashed before
+        # the record lock is taken.  One that is tracked only because the
+        # budget is spent is under that limit and is hashed inside.
+        over_limit = limit > 0 and tokens > limit
+        written_hash = _sha256_of(abs_path) if over_limit else None
+        from app.utils.chat_message_ops import edit_record
+        from app.utils.context_budget import touch
+        from app.utils.conversation_references import current_turn
+        outcome: Dict[str, str] = {}
 
-        if rel in additional:
-            # Already in context under some owner; the existing file-state
-            # machinery tracks its changes.  Never change ownership here.
-            if rel not in tracked:
-                return {"path": rel, "tier": "already_in_context", "tokens": tokens}
-            tracked.pop(rel, None)   # inconsistent record; context wins
-            tier = "already_in_context"
-        elif ((limit <= 0 or tokens <= limit)
-              and not _over_budget(auto, additional, tokens, project_root)):
-            # tokens == 0 means "unknown size": never block on it, matching
-            # exceeds_auto_add_limit and the frontend filter.
-            additional.append(rel)
-            if rel not in auto:
-                auto.append(rel)
-            tracked.pop(rel, None)   # promoted from tracked, if it was
-            tier = "included"
-        else:
-            prev = tracked.get(rel) or {}
-            tracked[rel] = {
-                "path": rel,
-                "source": source,
-                "tokens": tokens,
-                "token_limit": limit,
-                # "size": over the per-file limit.  "budget": it fits, but
-                # the conversation's automatic files already use the
-                # aggregate budget.
-                "reason": "size" if (limit > 0 and tokens > limit) else "budget",
-                # the baseline is the content before this conversation FIRST
-                # wrote the file; later writes keep it
-                "baseline_hash": (prev["baseline_hash"] if "baseline_hash" in prev
-                                  else sha256_text(pre_content)),
-                "written_hash": _sha256_of(abs_path),
-                "first_written_at": prev.get("first_written_at", now),
-                "last_written_at": now,
-                "write_count": int(prev.get("write_count", 0)) + 1,
-            }
-            tier = "tracked"
+        def _record(record: Dict[str, Any]) -> bool:
+            # Applied to the record as it is on disk now, under the record
+            # lock.  ``chat`` above was read before the file was measured;
+            # writing that copy back undid whatever another writer had
+            # stored since (a message, a file another write in this turn
+            # added to the same lists).
+            additional: List[str] = list(record.get("additionalFiles") or [])
+            auto: List[str] = list(record.get(AUTO_OWNER_FIELD) or [])
+            tracked: Dict[str, Any] = dict(record.get(TRACKED_FIELD) or {})
+            if rel in additional:
+                # Already in context under some owner; the existing file-state
+                # machinery tracks its changes.  Never change ownership here.
+                if rel not in tracked:
+                    outcome["tier"] = "already_in_context"
+                    return False
+                tracked.pop(rel, None)   # inconsistent record; context wins
+                tier = "already_in_context"
+            elif ((limit <= 0 or tokens <= limit)
+                  and not _over_budget(auto, additional, tokens, project_root)):
+                # tokens == 0 means "unknown size": never block on it, matching
+                # exceeds_auto_add_limit and the frontend filter.
+                additional.append(rel)
+                if rel not in auto:
+                    auto.append(rel)
+                tracked.pop(rel, None)   # promoted from tracked, if it was
+                tier = "included"
+            else:
+                prev = tracked.get(rel) or {}
+                tracked[rel] = {
+                    "path": rel,
+                    "source": source,
+                    "tokens": tokens,
+                    "token_limit": limit,
+                    # "size": over the per-file limit.  "budget": it fits, but
+                    # the conversation's automatic files already use the
+                    # aggregate budget.
+                    "reason": "size" if over_limit else "budget",
+                    # the baseline is the content before this conversation
+                    # FIRST wrote the file; later writes keep it
+                    "baseline_hash": (prev["baseline_hash"] if "baseline_hash" in prev
+                                      else sha256_text(pre_content)),
+                    "written_hash": written_hash if over_limit else _sha256_of(abs_path),
+                    "first_written_at": prev.get("first_written_at", now),
+                    "last_written_at": now,
+                    "write_count": int(prev.get("write_count", 0)) + 1,
+                }
+                tier = "tracked"
 
-        chat["additionalFiles"] = additional
-        chat[AUTO_OWNER_FIELD] = auto
-        chat[TRACKED_FIELD] = tracked
-        # A write is a use: it resets the file's staleness for the context
-        # budget (app/utils/context_budget.py).
-        if rel in additional:
-            from app.utils.context_budget import touch
-            from app.utils.conversation_references import current_turn
-            touch(chat, [rel], current_turn(chat))
-        # Same stale-copy guard as context_add_file.
-        chat["lastActiveAt"] = now
-        chat["_version"] = now
-        storage._write_json(chat_file, chat)
-        logger.info(f"📎 AUTO_CONTEXT: {source} wrote {rel} (~{tokens} tokens, "
-                    f"limit {limit}) -> {tier} for {conversation_id[:8]}")
+            record["additionalFiles"] = additional
+            record[AUTO_OWNER_FIELD] = auto
+            record[TRACKED_FIELD] = tracked
+            # A write is a use: it resets the file's staleness for the
+            # context budget (app/utils/context_budget.py).
+            if rel in additional:
+                touch(record, [rel], current_turn(record))
+            outcome["tier"] = tier
+            return True
+
+        # edit_record moves _version on: the stale-copy guard context_add_file has.
+        saved = edit_record(storage, chat_file, _record)
+        if saved is None:
+            logger.debug(f"auto_context: the record of {conversation_id[:8]} is gone; "
+                         f"write to {rel} not recorded")
+            return None
+        tier = outcome["tier"]
+        if saved:
+            logger.info(f"📎 AUTO_CONTEXT: {source} wrote {rel} (~{tokens} tokens, "
+                        f"limit {limit}) -> {tier} for {conversation_id[:8]}")
         return {"path": rel, "tier": tier, "tokens": tokens}
     except Exception as e:
         logger.warning(f"auto_context: recording write to {abs_path} failed (non-fatal): {e}")
@@ -308,26 +329,34 @@ def clear_auto_added(conversation_id: Optional[str],
         opened = _open_chat(conversation_id, project_root)
         if opened is None:
             return None
-        storage, chat_file, chat = opened
-        model_owned = set(chat.get(MODEL_OWNER_FIELD) or [])
-        # A path tagged with both owners stays: the model asked for it.
-        removed = [p for p in _auto_in_context(chat) if p not in model_owned]
-        if not removed and not chat.get(AUTO_OWNER_FIELD):
-            return {"removed": [], "tokens": 0}
+        storage, chat_file, _chat = opened
         from app.utils import chat_context_files as ccf
+        from app.utils.chat_message_ops import edit_record
+        removed: List[str] = []
+
+        def _clear(record: Dict[str, Any]) -> bool:
+            # On the record as it is on disk now, under the record lock.
+            model_owned = set(record.get(MODEL_OWNER_FIELD) or [])
+            # A path tagged with both owners stays: the model asked for it.
+            removed[:] = [p for p in _auto_in_context(record) if p not in model_owned]
+            if not removed and not record.get(AUTO_OWNER_FIELD):
+                return False
+            drop = set(removed)
+            record["additionalFiles"] = [p for p in (record.get("additionalFiles") or [])
+                                         if p not in drop]
+            record[AUTO_OWNER_FIELD] = []
+            return True
+
+        saved = edit_record(storage, chat_file, _clear)
+        if saved is None:
+            return None
+        if not saved:
+            return {"removed": [], "tokens": 0}
         tokens = sum(ccf.estimate_file_tokens(os.path.join(project_root, p))
                      for p in removed)
-        drop = set(removed)
-        chat["additionalFiles"] = [p for p in (chat.get("additionalFiles") or [])
-                                   if p not in drop]
-        chat[AUTO_OWNER_FIELD] = []
-        now = int(time.time() * 1000)
-        chat["lastActiveAt"] = now
-        chat["_version"] = now
-        storage._write_json(chat_file, chat)
         logger.info(f"📎 AUTO_CONTEXT: cleared {len(removed)} auto-added file(s) "
                     f"(~{tokens} tokens) from {conversation_id[:8]}")
-        return {"removed": removed, "tokens": tokens}
+        return {"removed": list(removed), "tokens": tokens}
     except Exception as e:
         logger.warning(f"auto_context: clearing auto-added files failed: {e}")
         return None

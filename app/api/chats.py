@@ -44,7 +44,7 @@ from ..storage.global_items import collect_global_chats, collect_global_chat_sum
 from ..storage.groups import ChatGroupStorage
 from ..utils.paths import get_ziya_home, get_project_dir
 from ..utils.chat_message_ops import (
-    MessageOpError, TOMBSTONE_FIELD, chat_record_lock, merge_messages,
+    MessageOpError, TOMBSTONE_FIELD, chat_record_lock, edit_record, merge_messages,
     rewind as _op_rewind, delete_message as _op_delete, patch_message as _op_patch,
 )
 from ..utils.chat_title import merge_title
@@ -985,23 +985,27 @@ def set_chat_global(project_id: str, chat_id: str, body: dict):
     """
     is_global = bool(body.get("isGlobal", False))
     storage = get_chat_storage(project_id)
-    raw = storage._read_json(storage._chat_file(chat_id))
-    if not raw:
+    from ..utils.project_change_note import build_project_change_message
+    project = ProjectStorage(get_ziya_home()).get(project_id)
+    written: dict = {}
+
+    def _flip(raw: dict) -> bool:
+        # Record a real flip in the transcript; a repeat of the same value
+        # (including the move path clearing an already-cleared flag) adds nothing.
+        if bool(raw.get("isGlobal")) != is_global:
+            raw.setdefault("messages", []).append(build_project_change_message(
+                "global_on" if is_global else "global_off", project))
+        raw["isGlobal"] = is_global
+        written["raw"] = raw
+        return True
+
+    # Read, flipped and written under the record lock, so a message posted
+    # meanwhile is kept.  edit_record moves _version and lastActiveAt on, so
+    # the next sync wins over any in-flight bulk-sync that doesn't carry the
+    # new flag.
+    if edit_record(storage, storage._chat_file(chat_id), _flip) is None:
         raise HTTPException(status_code=404, detail="Chat not found")
-    # Record a real flip in the transcript; a repeat of the same value
-    # (including the move path clearing an already-cleared flag) adds nothing.
-    if bool(raw.get("isGlobal")) != is_global:
-        from ..utils.project_change_note import build_project_change_message
-        raw.setdefault("messages", []).append(build_project_change_message(
-            "global_on" if is_global else "global_off",
-            ProjectStorage(get_ziya_home()).get(project_id)))
-    raw["isGlobal"] = is_global
-    # Bump _version and lastActiveAt so the next sync wins over any
-    # in-flight bulk-sync that doesn't carry the new flag.
-    now_ms = int(time.time() * 1000)
-    raw["_version"] = now_ms
-    raw["lastActiveAt"] = now_ms
-    storage._write_json(storage._chat_file(chat_id), raw)
+    raw = written["raw"]
     logger.info(f"set_chat_global[{project_id[:8]}] {chat_id[:8]} -> {is_global}")
     # Invalidate both summary caches keyed by this file's path.  The
     # ChatStorage.list_summaries cache lives in app/storage/chats.py;

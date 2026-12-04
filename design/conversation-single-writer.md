@@ -573,7 +573,9 @@ So the explicit endpoints are a prerequisite of id-merge, not a follow-up:
 call them, and bulk-sync can merge by id with no shrink path at all.
 - `ChatStorage.add_message` is a read-modify-write with no lock. Two servers
   share `~/.ziya` (a supported mode), so appends need the same file lock the
-  task-run store uses, or they can interleave.
+  task-run store uses, or they can interleave.  (Done 2026-12-03:
+  `touch`, `update` and `add_message` go through
+  `chat_message_ops.edit_record`, under `chats/.messages.lock`.)
 
 ### Where this sits in the phases
 

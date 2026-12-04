@@ -72,10 +72,26 @@ def _resolve_source(project_id: str, chat_id: str):
     return storage, home_pid, raw
 
 
-def _save(storage, project_id: str, raw: dict, now: int) -> None:
-    raw["lastActiveAt"] = now
-    raw["_version"] = now
-    storage._write_json(storage._chat_file(raw["id"]), raw)
+def _save(storage, project_id: str, raw: dict, fields: tuple) -> None:
+    """Store ``fields`` of ``raw`` (set, or removed when absent) on the
+    record as it is on disk now, under the record lock.
+
+    ``raw`` was read when the request arrived.  Writing all of it back
+    erased what a turn running in the conversation had stored since: a
+    message, or the draft the model had just updated with handoff_write.
+    """
+    from app.utils.chat_message_ops import edit_record
+
+    def edit(current: dict) -> bool:
+        for name in fields:
+            if name in raw:
+                current[name] = raw[name]
+            else:
+                current.pop(name, None)
+        return True
+
+    if edit_record(storage, storage._chat_file(raw["id"]), edit) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
     try:
         from app.storage import chat_index
         chat_index.on_chat_written(raw["id"], project_id)
@@ -153,7 +169,7 @@ def edit_draft(project_id: str, chat_id: str, body: DocumentBody):
     text = (body.document or "").strip()
     if not text:
         raw.pop(DRAFT_FIELD, None)
-        _save(storage, project_id, raw, now)
+        _save(storage, project_id, raw, (DRAFT_FIELD,))
         return {"ok": True, "draft": None, "cleared": True}
     existing = raw.get(DRAFT_FIELD) if isinstance(raw.get(DRAFT_FIELD), dict) else {}
     messages = raw.get("messages") or []
@@ -165,7 +181,7 @@ def edit_draft(project_id: str, chat_id: str, body: DocumentBody):
         "editedAt": now,
         "sourceMessageCount": len(messages) if isinstance(messages, list) else 0,
     }
-    _save(storage, project_id, raw, now)
+    _save(storage, project_id, raw, (DRAFT_FIELD,))
     return {"ok": True, "draft": raw[DRAFT_FIELD]}
 
 
@@ -185,7 +201,7 @@ def edit_inherited(project_id: str, chat_id: str, body: DocumentBody):
                             detail="A continuation's handoff document cannot be empty")
     now = int(time.time() * 1000)
     raw[HANDOFF_FIELD] = {**existing, "document": text, "editedAt": now}
-    _save(storage, project_id, raw, now)
+    _save(storage, project_id, raw, (HANDOFF_FIELD,))
     return {"ok": True, "handoff": raw[HANDOFF_FIELD]}
 
 
@@ -279,13 +295,18 @@ def commit_handoff(project_id: str, chat_id: str, body: CommitBody):
         src[DRAFT_FIELD] = {**draft, "document": document, "editedAt": now,
                             "updatedAt": now, "generatedAt": draft.get("generatedAt") or now,
                             "sourceMessageCount": src_count}
-    _save(storage, project_id, src, now)
+    _save(storage, project_id, src, ("handedOffTo", DRAFT_FIELD))
     # A source that holds a place in a supervised spawn tree (a parent
     # waiting on reporting children, or such a child): the continuation
     # takes that place on the next supervisor pass; ask for one now rather
     # than at the next sweep (design/spawn-supervisor.md, "Replace").
     from app.utils import spawn_supervisor
     spawn_supervisor.on_handoff_committed(chat_id)
+    # Applies of this conversation's diffs are reported to the continuation
+    # from here on, and a turn held here for them stops waiting
+    # (design/await-diff-apply.md, "After a handoff").
+    from app.utils import apply_ledger
+    apply_ledger.hand_off(chat_id, child_id)
 
     logger.info(f"⇢ handoff: {chat_id[:8]} ({src_count} msgs) → {child_id[:8]} "
                 f"'{child['title']}' ({len(document)} chars)")

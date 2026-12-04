@@ -7,6 +7,7 @@ import { message } from 'antd';
 import { performEmergencyRecovery } from './emergencyRecovery';
 import { scopedName, whenInstanceKnown } from './instanceIdentity';
 import { shouldPreserveExistingMessages } from './syncMerge';
+import { bumpFlightCounter } from './flightRecorder';
 
 declare global {
     interface IDBDatabase { }
@@ -181,6 +182,7 @@ class ConversationDB implements DB {
             localStorage.setItem(this.shellCacheLSKey, JSON.stringify(payload));
         } catch {
             // localStorage may be full or blocked — not fatal.
+            bumpFlightCounter('shellLsWriteFail');
         }
     }
 
@@ -1406,6 +1408,7 @@ class ConversationDB implements DB {
         // The full scan below is the correct source in that case, and it
         // clears the dirty set, so this costs one scan rather than one per call.
         if (this.shellCacheDirtyIds.size === 0 && this._seedShellCacheFromLS()) {
+            bumpFlightCounter('shellLsSeed');
             return Array.from(this.shellCache!.values()).map(c => ({ ...c }));
         }
 
@@ -1444,6 +1447,8 @@ class ConversationDB implements DB {
         const shells = navigator.locks
             ? await navigator.locks.request(LOCK.read, { mode: 'shared' }, () => readFn())
             : await readFn();
+        // Every record's message bodies were cloned to build this list.
+        bumpFlightCounter('shellFullScan');
         this.shellCache = new Map(shells.map(s => [s.id, s]));
         this.shellCacheTs = Date.now();
         for (const id of dirtyBeforeScan) this.shellCacheDirtyIds.delete(id);

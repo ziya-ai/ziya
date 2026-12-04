@@ -5813,6 +5813,15 @@ export function ChatProvider({ children }: ChatProviderProps) {
         };
     }), []);
 
+    // Flight-recorder counters: streams starting and ending in this tab.
+    // Heap that is never returned has been seen to arrive at these moments
+    // while every gauge above stayed flat (death reports of 2026-12-02).
+    const flightStreamIdsRef = useRef<Set<string>>(new Set());
+    useEffect(() => {
+        bumpSetTransitions('stream', flightStreamIdsRef.current, streamingConversations);
+        flightStreamIdsRef.current = new Set(streamingConversations);
+    }, [streamingConversations]);
+
     // Temporary debug command
     useEffect(() => {
         // Enhanced debug helper to diagnose history corruption.  These print

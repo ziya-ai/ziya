@@ -11,10 +11,14 @@
  * the user edits the same record here.  "Open threads" is read-only — it
  * is the shared bead tree, which the continuation shares rather than
  * copies, so it is never baked into the document.
+ *
+ * A handoff started from the context recovery card carries the question
+ * that did not fit (utils/handoffResubmit.ts): commit sends it as the
+ * continuation's first message instead of leaving an idle composer.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Alert, Button, Drawer, Input, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Drawer, Input, Select, Space, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useConversationList } from '../context/ConversationListContext';
 import { useTheme } from '../context/ThemeContext';
@@ -24,6 +28,7 @@ import { useHandoffDraftRequest } from '../hooks/useHandoffDraftRequest';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { isContextOverflowError } from '../utils/handoffDrafter';
 import { foldedSendRatio } from '../utils/handoffPressure';
+import { clearPendingQuery, continuationFirstTurn, pendingQueryFor } from '../utils/handoffResubmit';
 import { useDiffWait } from '../utils/diffWaitStore';
 import {
   DRAFT_TIER_LABELS, DRAFT_TIER_ORDER, fetchModelTiers, readDraftTier, writeDraftTier,
@@ -55,6 +60,8 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   const [doc, setDoc] = useState('');
   const [workingSet, setWorkingSet] = useState<string[]>([]);
   const [busy, setBusy] = useState<'save' | 'commit' | null>(null);
+  // Whether commit sends the question the source never answered (below).
+  const [sendPending, setSendPending] = useState(true);
   // Which model writes the draft: a portable tier (default `medium`, the
   // standard model) or the conversation's own pin.  Remembered per browser.
   const [draftTier, setDraftTier] = useState<DraftTierChoice>(() => readDraftTier());
@@ -87,6 +94,10 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   const sourceProjectRef = useRef<string | null>(null);
   sourceProjectRef.current =
     (conversations.find(c => c.id === conversationId) as any)?.projectId ?? null;
+  // The question the context recovery card recorded for this source, while
+  // it is still the source's last one.
+  const sourceMessages = (conversations.find(c => c.id === conversationId) as any)?.messages;
+  const pendingQuery = pendingQueryFor(conversationId, sourceMessages);
 
   const reload = useCallback(async (id: string) => {
     setLoading(true);
@@ -105,6 +116,7 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
   }, []);
 
   useEffect(() => {
+    setSendPending(true);
     if (conversationId) reload(conversationId);
     else { setState(null); setDoc(''); }
   }, [conversationId, reload]);
@@ -289,9 +301,35 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
         _timestamp: now,
         handoffNotice: { kind: 'handed_off', targetId: res.handedOffTo },
       }, conversationId, conversationId !== currentConversationId);
-      message.success(`Continuing in "${child.title}" — the original stays intact`);
+      // Read again, not from the last render: the question may have been
+      // sent again in the source since the drawer drew itself.
+      const resend = sendPending ? pendingQueryFor(conversationId, sourceMessages) : null;
+      message.success(`Continuing in "${child.title}" — the original stays intact`
+        + (resend ? '; sending your question there' : ''));
       onClose();
       loadConversation(res.handedOffTo);
+      // Sent or declined, it is not offered by a later handoff of this source.
+      clearPendingQuery(conversationId);
+      if (resend) {
+        // As a typed message is sent (SendChatContainer): the transcript
+        // keeps the typed text, the model gets the attachments in front of
+        // it.  The file selection is this tab's, which the recovery card has
+        // already trimmed.
+        const { userMessage, question } = continuationFirstTurn(resend, Date.now());
+        addMessageToConversation(userMessage, res.handedOffTo);
+        addStreamingConversation(res.handedOffTo);
+        void send({
+          messages: [{ ...userMessage, content: question }],
+          question,
+          conversationId: res.handedOffTo,
+          images: userMessage.images,
+          isStreamingToCurrentConversation: true,
+          includeReasoning: true,
+        }).catch(err => {
+          console.error('Handoff: sending the pending question to the continuation failed:', err);
+          removeStreamingConversation(res.handedOffTo);
+        });
+      }
     } catch (e: any) {
       message.error(e?.message || 'Could not create continuation');
     } finally {
@@ -339,7 +377,7 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
             </Button>
             <Tooltip title={!doc.trim() ? 'Write or request a draft first' : undefined}>
               <Button type="primary" onClick={commit} disabled={!doc.trim()} loading={busy === 'commit'}>
-                Create continuation ⇢
+                {pendingQuery && sendPending ? 'Create continuation and send ⇢' : 'Create continuation ⇢'}
               </Button>
             </Tooltip>
           </Space>
@@ -458,6 +496,21 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
           </Space>
         </div>
       </Section>
+
+      {pendingQuery && (
+        <Section label="First message" hint="the question this conversation did not answer">
+          <Checkbox checked={sendPending} onChange={e => setSendPending(e.target.checked)}>
+            Send it in the continuation as soon as it is created
+          </Checkbox>
+          <div data-testid="handoff-pending-query" title={pendingQuery.content}
+            style={{
+              fontSize: 12, color: muted, marginTop: 4,
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            }}>
+            {pendingQuery.content.trim() || 'attachments only'}
+          </div>
+        </Section>
+      )}
 
       {state?.predecessors?.length ? (
         <Section label="Earlier segments">
