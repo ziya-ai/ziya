@@ -91,10 +91,14 @@ class BeadCreateTool(BaseMCPTool):
             from app.models.bead import Bead
             from app.storage.beads import (
                 load_bead_tree, save_bead_tree, get_conversation_message_count,
+                owner_ids, _get_conversation_id,
             )
 
             tree = load_bead_tree(conversation_id=conversation_id)
-            active = tree.active_bead
+            # The tree may be shared with a parent, siblings and children
+            # (they all write their lineage root's record).  "The current
+            # bead" is this conversation's own, never one of theirs.
+            active = tree.active_bead_for(owner_ids(conversation_id))
             parent_id = active.id if active else None
 
             # If creating an active bead, park the current one
@@ -125,6 +129,7 @@ class BeadCreateTool(BaseMCPTool):
                 status=status,
                 context_hint=context_hint,
                 message_index=seam_index,
+                owner_conversation_id=_get_conversation_id(conversation_id),
             )
             tree.beads.append(new_bead)
             save_bead_tree(tree, conversation_id=conversation_id)
@@ -218,9 +223,10 @@ class BeadCompleteTool(BaseMCPTool):
             return _EPHEMERAL_SKIP
 
         try:
-            from app.storage.beads import load_bead_tree, save_bead_tree
+            from app.storage.beads import load_bead_tree, owner_ids, save_bead_tree
 
             tree = load_bead_tree(conversation_id=conversation_id)
+            owners = owner_ids(conversation_id)
             if bead_id:
                 # Exact id, then unique-prefix, so the 8-char id shown by
                 # bead_status is a usable completion key (see _resolve_bead_by_id).
@@ -228,8 +234,22 @@ class BeadCompleteTool(BaseMCPTool):
                 if err is not None:
                     return err
             else:
-                target = tree.active_bead
+                target = tree.active_bead_for(owners)
                 if not target:
+                    # Another conversation's thread is closed by naming it,
+                    # never by a call that names nothing.
+                    others = tree.active_beads_of_others(owners)
+                    if others:
+                        ids = ", ".join(b.id for b in others[:10])
+                        return {
+                            "ok": False, "error": True,
+                            "message": (
+                                f"This conversation has no active bead. "
+                                f"{len(others)} active bead(s) belong to other "
+                                f"conversations that share this tree; pass "
+                                f"bead_id to complete one of them: {ids}"
+                            ),
+                        }
                     # An all-parked tree is a normal state (every thread set
                     # aside).  Completing one IS supported — via bead_id — so
                     # name the candidates instead of dead-ending the caller.
@@ -270,7 +290,7 @@ class BeadCompleteTool(BaseMCPTool):
                     logger.debug(f"📿 origin resolve failed (non-fatal): {e}")
 
             save_bead_tree(tree, conversation_id=conversation_id)
-            active = tree.active_bead
+            active = tree.active_bead_for(owners)
             return {
                 "ok": True,
                 "completed": target.id,
@@ -315,7 +335,10 @@ class BeadStatusTool(BaseMCPTool):
             if not tree.beads:
                 return {"ok": True, "tree": "empty", "message": "No beads tracked yet."}
 
-            active = tree.active_bead
+            from app.storage.beads import owner_ids
+            owners = owner_ids(kwargs.get("conversation_id"))
+            active = tree.active_bead_for(owners)
+            others = tree.active_beads_of_others(owners)
             lines = []
 
             # Show active path
@@ -334,6 +357,14 @@ class BeadStatusTool(BaseMCPTool):
                     hint = f" — {b.context_hint}" if b.context_hint else ""
                     lines.append(f"  ⏸ [{b.id[:8]}] {b.content}{hint}")
 
+            if others:
+                lines.append(
+                    f"\nACTIVE IN OTHER CONVERSATIONS of this tree ({len(others)}; "
+                    "theirs, completed only by bead_id):")
+                for b in others:
+                    lines.append(f"  ▶ [{b.id[:8]}] {b.content} "
+                                 f"(conversation {b.owner_conversation_id[:8]})")
+
             # Summary
             # The active count was hardcoded to 1, so an all-parked tree
             # reported "1 active" and sent callers to complete an active
@@ -343,6 +374,7 @@ class BeadStatusTool(BaseMCPTool):
                 f"\nSummary: {len(tree.beads)} total, "
                 f"{1 if active else 0} active, {len(parked)} parked, "
                 f"{len(completed)} completed"
+                + (f", {len(others)} active in other conversations" if others else "")
             )
             if active is None and parked:
                 lines.append(

@@ -31,7 +31,7 @@ class ForkBeadRequest(BaseModel):
 def get_beads(project_id: str, chat_id: str, request: Request):
     """Return the bead tree for a conversation."""
     from app.storage.chats import ChatStorage
-    from app.storage.beads import load_bead_tree
+    from app.storage.beads import load_bead_tree, owner_ids
     from app.utils.paths import get_project_dir
 
     project_dir = get_project_dir(project_id)
@@ -41,7 +41,7 @@ def get_beads(project_id: str, chat_id: str, request: Request):
     if not tree.beads:
         return {"beads": [], "active_id": None, "parked_count": 0}
 
-    active = tree.active_bead
+    active = tree.active_bead_for(owner_ids(chat_id, chat_storage=storage))
     return {
         "beads": [b.model_dump() for b in tree.beads],
         "active_id": active.id if active else None,
@@ -59,7 +59,7 @@ def resume_bead(project_id: str, chat_id: str, body: ResumeBeadRequest, request:
     the switch.
     """
     from app.storage.chats import ChatStorage
-    from app.storage.beads import load_bead_tree, save_bead_tree
+    from app.storage.beads import load_bead_tree, owner_ids, save_bead_tree
     from app.utils.paths import get_project_dir
 
     project_dir = get_project_dir(project_id)
@@ -72,12 +72,17 @@ def resume_bead(project_id: str, chat_id: str, body: ResumeBeadRequest, request:
     if target.status not in ("parked", "completed"):
         raise HTTPException(status_code=400, detail=f"Cannot resume bead with status '{target.status}'")
 
-    # Park the current active bead
+    # Park this conversation's current active bead.  The tree may be shared
+    # with other conversations; what they are working on stays active.
+    owners = owner_ids(chat_id, chat_storage=storage)
     for b in tree.beads:
-        if b.status == "active" and b.id != body.bead_id:
+        if (b.status == "active" and b.id != body.bead_id
+                and (b.owner_conversation_id is None or b.owner_conversation_id in owners)):
             b.status = "parked"
 
     target.status = "active"
+    # The conversation that takes a thread up owns it from here.
+    target.owner_conversation_id = chat_id
     save_bead_tree(tree, chat_storage=storage, conversation_id=chat_id)
 
     # Build a context summary for the frontend to inject as a user message

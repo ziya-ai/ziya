@@ -16,9 +16,9 @@ Design:
 """
 import time
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class Bead(BaseModel):
@@ -54,12 +54,27 @@ class Bead(BaseModel):
         None,
         description="Bead id in the origin conversation this descends from",
     )
+    # A fork, a spawned child and a handoff continuation keep their beads on
+    # their lineage root's record, so one tree holds the threads of several
+    # conversations.  The owner is the conversation that created the bead
+    # (or last took it up from the bead chip).  None on beads written before
+    # the field existed and in a branch's inherited copy: such a bead is
+    # anyone's.
+    owner_conversation_id: Optional[str] = Field(
+        None,
+        description="Conversation that created this bead (None if unknown)",
+    )
 
 
 class BeadTree(BaseModel):
     """The full bead tree for a conversation, plus helpers."""
 
     beads: List[Bead] = Field(default_factory=list)
+    # The beads as storage.beads.load_bead_tree read them, by id.  A save
+    # writes what differs from this onto the record as it is then, so two
+    # conversations editing one tree keep each other's beads.  None on a
+    # tree that was not loaded: it is written as given.
+    _baseline: Optional[Dict[str, Dict[str, Any]]] = PrivateAttr(default=None)
 
     @property
     def active_bead(self) -> Optional[Bead]:
@@ -69,6 +84,30 @@ class BeadTree(BaseModel):
             return None
         # If multiple are active (shouldn't happen), pick most recent
         return max(active, key=lambda b: b.created_at)
+
+    def active_bead_for(self, owners) -> Optional[Bead]:
+        """The active bead a conversation may act on without naming it.
+
+        ``owners`` is the set of conversation ids the caller answers for:
+        itself and the segments it continues (storage.beads.owner_ids).  Its
+        own beads and beads with no owner qualify; another conversation's
+        active bead is reached by id only.  With no owners (a caller with no
+        conversation id) this is the tree-wide ``active_bead``.
+        """
+        if not owners:
+            return self.active_bead
+        mine = [b for b in self.beads if b.status == "active"
+                and (b.owner_conversation_id is None or b.owner_conversation_id in owners)]
+        return max(mine, key=lambda b: b.created_at) if mine else None
+
+    def active_beads_of_others(self, owners) -> List[Bead]:
+        """Active beads that belong to conversations ``owners`` does not
+        answer for."""
+        if not owners:
+            return []
+        return [b for b in self.beads if b.status == "active"
+                and b.owner_conversation_id is not None
+                and b.owner_conversation_id not in owners]
 
     @property
     def parked_beads(self) -> List[Bead]:

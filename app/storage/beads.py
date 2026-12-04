@@ -90,6 +90,64 @@ def _get_conversation_id(conversation_id: Optional[str] = None) -> Optional[str]
         return None
 
 
+# (chats directory, conversation id) -> the conversation it continues, or
+# None.  Lineage fields are written when a record is created and not changed
+# afterwards, so an answer read once stands for the life of the process.
+_continues: Dict[tuple, Optional[str]] = {}
+_MAX_CONTINUATION_DEPTH = 50
+
+
+def _continued_segment(chat_storage, conversation_id: str) -> Optional[str]:
+    """The conversation ``conversation_id`` continues by handoff, if any.
+
+    A chat_spawn child started from a handoff document carries the same
+    ``lineageKind`` and ``branchedFrom`` as a continuation, but it is its
+    parent's child: there ``spawnedBy`` names the same conversation.  A
+    continuation of a spawned child keeps the ``spawnedBy`` of the segment
+    it continues, which is a different conversation from that segment.
+    """
+    key = (str(getattr(chat_storage, "chats_dir", "")), conversation_id)
+    if key in _continues:
+        return _continues[key]
+    raw = chat_storage._read_json(chat_storage._chat_file(conversation_id))
+    if not isinstance(raw, dict):
+        return None                      # not on disk yet: ask again next time
+    prev = raw.get("branchedFrom")
+    if (raw.get("lineageKind") != "handoff" or not isinstance(prev, str) or not prev
+            or prev == raw.get("spawnedBy")):
+        prev = None
+    _continues[key] = prev
+    return prev
+
+
+def owner_ids(conversation_id: Optional[str] = None, chat_storage=None) -> frozenset:
+    """The conversations ``conversation_id`` answers for in a shared bead
+    tree: itself and every segment it continues by handoff.
+
+    This is what "the current thread" is measured against
+    (``BeadTree.active_bead_for``).  A sibling, a parent or a child is not
+    in the set, so their active beads are theirs.  Empty when there is no
+    conversation id.  Never raises.
+    """
+    conversation_id = _get_conversation_id(conversation_id)
+    if not conversation_id:
+        return frozenset()
+    ids = [conversation_id]
+    try:
+        if chat_storage is None:
+            chat_storage, conversation_id = _resolve_chat_storage(conversation_id)
+        current = conversation_id
+        while len(ids) <= _MAX_CONTINUATION_DEPTH:
+            prev = _continued_segment(chat_storage, current)
+            if not prev or prev in ids:
+                break
+            ids.append(prev)
+            current = prev
+    except Exception as e:  # noqa: BLE001 -- unresolvable chat: the caller alone
+        logger.debug(f"📿 owner lookup stopped at {ids[-1][:8]}: {e}")
+    return frozenset(ids)
+
+
 # Bead statuses that count as "open" for the sidebar indicator: threads
 # waiting for the user to come back to them — parked only.  An active bead is
 # just "the current thread" (every live tree has one), so counting it lit the
@@ -330,10 +388,50 @@ def _parse_beads(raw_beads) -> List[Bead]:
     return beads
 
 
+def _loaded(beads: List[Bead]) -> BeadTree:
+    """A tree that remembers what was read, for ``save_bead_tree``'s merge."""
+    tree = BeadTree(beads=beads)
+    tree._baseline = {b.id: b.model_dump() for b in beads}
+    return tree
+
+
+def _merge_beads(current: Any, mine: List[dict],
+                 baseline: Optional[Dict[str, dict]]) -> List[dict]:
+    """The bead list to write: ``current`` (the record as it is now) with
+    what this caller changed since it read ``baseline``.
+
+    A bead the caller added is appended; one it changed takes the caller's
+    version; one it left alone keeps the record's, which another
+    conversation may have changed meanwhile; one it removed is removed; one
+    another conversation added is kept.  With no baseline (a tree that was
+    not loaded) or nothing on the record, the caller's list is written as
+    given.
+    """
+    if baseline is None or not isinstance(current, list) or not current:
+        return mine
+    by_id = {b["id"]: b for b in mine}
+    out: List[dict] = []
+    seen = set()
+    for cur in current:
+        bid = cur.get("id") if isinstance(cur, dict) else None
+        if bid is None:
+            out.append(cur)
+            continue
+        seen.add(bid)
+        if bid in by_id:
+            out.append(cur if by_id[bid] == baseline.get(bid) else by_id[bid])
+        elif bid not in baseline:
+            out.append(cur)
+    out.extend(b for b in mine if b["id"] not in seen)
+    return out
+
+
 def load_bead_tree(chat_storage=None, conversation_id: str = None) -> BeadTree:
     """Load the bead tree for the current (or specified) conversation.
 
-    Returns an empty BeadTree if no beads exist yet.
+    Returns an empty BeadTree if no beads exist yet.  The tree remembers
+    what was read, so saving it back writes only what the caller changed
+    (see ``_merge_beads``).
     """
     conversation_id = _get_conversation_id(conversation_id)
     if not conversation_id:
@@ -354,7 +452,7 @@ def load_bead_tree(chat_storage=None, conversation_id: str = None) -> BeadTree:
         if chat_storage else (conversation_id, None)
     )
     if not chat:
-        return BeadTree(beads=_parse_beads(_load_fallback(bead_id)))
+        return _loaded(_parse_beads(_load_fallback(bead_id)))
 
     # Read raw _beads from the chat's extra fields
     raw_beads = None
@@ -367,9 +465,9 @@ def load_bead_tree(chat_storage=None, conversation_id: str = None) -> BeadTree:
     if not raw_beads or not isinstance(raw_beads, list):
         # Chat exists but carries no beads yet — a fallback file may hold
         # beads written before the chat first synced to disk.
-        return BeadTree(beads=_parse_beads(_load_fallback(bead_id)))
+        return _loaded(_parse_beads(_load_fallback(bead_id)))
 
-    return BeadTree(beads=_parse_beads(raw_beads))
+    return _loaded(_parse_beads(raw_beads))
 
 
 def save_bead_tree(tree: BeadTree, chat_storage=None, conversation_id: str = None) -> None:
@@ -400,7 +498,9 @@ def save_bead_tree(tree: BeadTree, chat_storage=None, conversation_id: str = Non
     from app.utils.chat_message_ops import chat_record_lock
 
     # Resolution above may have read a snapshot before a post or sync.
-    # Re-read under the shared record lock and change only bead state.
+    # Re-read under the shared record lock and change only bead state, and
+    # of the bead state only what this caller changed since it loaded the
+    # tree: a fork, a child and their root all write this one list.
     # Raw dict access also preserves underscore fields without pydantic's
     # private-attribute handling dropping them.
     with chat_record_lock(chat_storage):
@@ -410,13 +510,17 @@ def save_bead_tree(tree: BeadTree, chat_storage=None, conversation_id: str = Non
             # Never recreate a vanished/unreadable chat from the old snapshot.
             _save_fallback(bead_id, bead_dicts)
             return
-        d[_BEADS_FIELD] = bead_dicts
+        d[_BEADS_FIELD] = _merge_beads(
+            d.get(_BEADS_FIELD), bead_dicts, getattr(tree, "_baseline", None))
         d["_version"] = max(
             int(time.time() * 1000), int(d.get("_version") or 0) + 1,
         )
         chat_storage._write_json(path, d)
     logger.debug(f"📿 Saved {len(tree.beads)} beads for conv {bead_id[:8]}"
                  + (f" (lineage root of {conversation_id[:8]})" if bead_id != conversation_id else ""))
+
+    # A second save of this tree starts from what was just written.
+    tree._baseline = {b["id"]: b for b in bead_dicts}
 
     # Beads now live on the chat record — retire any fallback file.
     _remove_fallback(bead_id)
@@ -574,6 +678,8 @@ def inherit_beads_for_seam(
         # Record origin against the ORIGINAL ids before reassigning.
         nb.origin_conversation_id = source_conversation_id
         nb.origin_bead_id = b.id
+        # The branch has its own tree; its threads are the branch's.
+        nb.owner_conversation_id = None
         nb.id = id_map[b.id]
         nb.parent_id = id_map.get(b.parent_id) if b.parent_id else None
         if b.id == bead_id:

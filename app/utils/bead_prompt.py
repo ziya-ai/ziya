@@ -124,7 +124,7 @@ def get_bead_status_summary(turn_count: int = 0,
         return ""
 
     try:
-        from app.storage.beads import load_bead_tree
+        from app.storage.beads import load_bead_tree, owner_ids
         tree = load_bead_tree(conversation_id=conversation_id)
         parked = tree.parked_beads if tree.beads else []
         if not parked:
@@ -152,7 +152,9 @@ def get_bead_status_summary(turn_count: int = 0,
         for b in parked:
             hint = f" — {b.context_hint}" if b.context_hint else ""
             lines.append(f"- ⏸ {b.content}{hint}")
-        active = tree.active_bead
+        # This conversation's own thread: the tree may also hold what a
+        # parent, sibling or child conversation is working on.
+        active = tree.active_bead_for(owner_ids(conversation_id))
         if active:
             lines.append(f"\nCurrently working on: {active.content}")
         return "\n".join(lines)

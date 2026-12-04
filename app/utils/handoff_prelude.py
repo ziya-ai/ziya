@@ -339,15 +339,21 @@ def predecessor_chain(storage, record: dict) -> List[dict]:
 def _open_beads(storage, conversation_id: str) -> List[Tuple[str, str]]:
     """(status, content) for open beads on the conversation's SHARED tree."""
     try:
-        from app.storage.beads import load_bead_tree
+        from app.storage.beads import load_bead_tree, owner_ids
         tree = load_bead_tree(chat_storage=storage, conversation_id=conversation_id)
+        mine = owner_ids(conversation_id, chat_storage=storage)
     except Exception as e:
         logger.debug(f"handoff prelude: bead tree unavailable: {e}")
         return []
     out: List[Tuple[str, str]] = []
     for b in tree.beads:
         if b.status in _OPEN_BEAD_STATUSES and b.content:
-            out.append((b.status, b.content))
+            status = b.status
+            if (status == "active" and mine and b.owner_conversation_id is not None
+                    and b.owner_conversation_id not in mine):
+                # What a sibling, parent or child conversation is on.
+                status = "active in another conversation"
+            out.append((status, b.content))
     # Active first, then parked; stable within each group.
     out.sort(key=lambda t: 0 if t[0] == "active" else 1)
     return out

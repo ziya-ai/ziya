@@ -413,7 +413,7 @@ Also called: memory dashboard, memory management UI, memory inspector, knowledge
 <!-- cap: bead-branching-fork -->
 Also called: conversation branching, fork from here, split conversation, timeline branching, non-destructive fork.
 
-Bead saves reread their owning chat under the shared message-record lock and update only bead state and record version, preserving intervening posts and metadata. This does not merge concurrent edits to the bead tree itself.
+Bead saves reread their owning chat under the shared message-record lock and update only bead state and record version, preserving intervening posts and metadata. Of the bead state they write only what the caller changed since it loaded the tree, so conversations that share a tree (a fork, a spawned child or a handoff continuation with their lineage root) keep each other's beads; when two change the same bead the later write wins. In such a tree each bead belongs to the conversation that created it: without a bead id, `bead_create`, `bead_complete` and the prompt's "Currently working on" line act on the caller's own active bead, an unowned one, or one from a segment it continues by handoff, and another conversation's bead is completed by id.
 
 ---
 
