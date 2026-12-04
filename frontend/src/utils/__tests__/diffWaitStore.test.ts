@@ -108,7 +108,9 @@ describe('wiring', () => {
     const src = read('apis/chatApi.ts');
     const at = src.indexOf("unwrappedData.type === 'diff_wait'");
     expect(at).toBeGreaterThan(-1);
-    const block = src.slice(at, at + 200);
+    // To the next handler, not a fixed size: the branch also saves the
+    // response as a message when the hold starts (utils/holdBoundary.ts).
+    const block = src.slice(at, src.indexOf("unwrappedData.type === 'feedback_delivered'", at));
     expect(block).toContain('applyDiffWaitEvent(conversationId, unwrappedData)');
     expect(block).toContain('return;');
   });
@@ -134,7 +136,8 @@ describe('wiring', () => {
     expect(src).toContain('const isAwaitingApply = useDiffWaitLookup();');
     // Only a live stream counts: a stale entry must not outlive its stream.
     expect(src).toMatch(/const rowAwaitingApply = isStreamingConv && isAwaitingApply\(convId\);/);
-    expect(src).toContain('isStreaming={isStreamingConv && !rowAwaitingApply}');
+    // Other holds (context recovery, consent) are excluded on the same line.
+    expect(src).toContain('isStreaming={isStreamingConv && !rowAwaitingApply &&');
     expect(src).toContain('awaitingApply={rowAwaitingApply}');
     expect(src).toContain('data-testid="chat-row-awaiting-apply"');
   });
@@ -142,8 +145,10 @@ describe('wiring', () => {
   it('StreamedContent shows the chip instead of the spinner and clears on stream end', () => {
     const src = read('components/StreamedContent.tsx');
     expect(src).toContain('useDiffWait(currentConversationId)');
-    expect(src).toMatch(/const LoadingIndicator = \(\) => isWaitingForApply \?/);
-    expect(src).toContain('Waiting for {diffWait!.remaining} of {diffWait!.total} diff');
+    // The indicator is a hoisted component that takes the wait as a prop.
+    expect(src).toMatch(/export const LoadingIndicator: React\.FC<LoadingIndicatorProps>/);
+    expect(src).toMatch(/if \(diffWait && isStreaming\) \{/);
+    expect(src).toContain('Waiting for {diffWait.remaining} of {diffWait.total} diff');
     expect(src).toContain('clearDiffWait(currentConversationId)');
   });
 
@@ -151,7 +156,7 @@ describe('wiring', () => {
     // The hold starts after the response has streamed, when processingState
     // is 'idle'; the indicator's own gate hid it, so the chip never showed.
     const src = read('components/StreamedContent.tsx');
-    const at = src.indexOf('<LoadingIndicator />');
+    const at = src.indexOf('<LoadingIndicator conversationId={currentConversationId} diffWait={diffWait}');
     expect(at).toBeGreaterThan(-1);
     const gate = src.slice(src.lastIndexOf('{streamingConversations.has(currentConversationId) &&', at), at);
     expect(gate).toMatch(/!error && \(isWaitingForApply \|\|/);
@@ -162,7 +167,7 @@ describe('wiring', () => {
   it('the chip names the files still to apply', () => {
     const src = read('components/StreamedContent.tsx');
     expect(src).toContain('data-testid="diff-wait-chip"');
-    expect(src).toMatch(/diffWait!\.remainingPaths\.map\(p => p\.split\('\/'\)\.pop\(\)\)/);
+    expect(src).toMatch(/diffWait\.remainingPaths\.map\(p => p\.split\('\/'\)\.pop\(\)\)/);
   });
 
   it('the server forwards the event the store consumes', () => {
