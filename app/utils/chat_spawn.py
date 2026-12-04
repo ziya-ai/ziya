@@ -400,6 +400,14 @@ def build_fork_child(parent: Dict[str, Any], project_id: str, item: Dict[str, An
     return _common(child, parent, item, files, now)
 
 
+# Conversation settings a continuation takes from its source: model and
+# research mode, the conversation's own skill and MCP placements, the
+# on-demand servers it has loaded, and its agent.  Both handoff paths use
+# this list (build_handoff_child, app/api/handoff.py commit_handoff).
+INHERITED_PREFERENCES = ("modelPreference", "researchPreference",
+                         "placements", "loadedMcp", "activeAgent")
+
+
 def build_handoff_child(parent: Dict[str, Any], project_id: str, item: Dict[str, Any],
                         files: List[str], document: str, now: int) -> Dict[str, Any]:
     from app.utils.handoff_prelude import DRAFT_FIELD, HANDOFF_FIELD, LINEAGE_KIND_HANDOFF
@@ -431,8 +439,7 @@ def build_handoff_child(parent: Dict[str, Any], project_id: str, item: Dict[str,
     # placements / loadedMcp / activeAgent: the conversation's own skill and
     # MCP placements, the on-demand servers it has loaded, and its agent.
     # Without them a large parent's children fell back to project defaults.
-    for pref in ("modelPreference", "researchPreference",
-                 "placements", "loadedMcp", "activeAgent"):
+    for pref in INHERITED_PREFERENCES:
         if parent.get(pref):
             child[pref] = copy.deepcopy(parent[pref])
     return _common(child, parent, item, files, now)

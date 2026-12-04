@@ -21,6 +21,7 @@ parking the event loop.  Guarded by
 tests/test_handoff_not_event_loop_blocking.py.
 """
 
+import copy
 import re
 import time
 import uuid
@@ -248,8 +249,14 @@ def commit_handoff(project_id: str, chat_id: str, body: CommitBody):
             "tokenEstimate": max(1, len(document) // 4),
         },
     }
-    if src.get("modelPreference"):
-        child["modelPreference"] = src["modelPreference"]
+    # As chat_spawn.build_handoff_child carries them.  Without placements a
+    # continuation got back every tool its source had moved within reach
+    # (2026-12-04: Slack's 74 tools in a continuation that then started at
+    # 99.6% of the window).
+    from app.utils.chat_spawn import INHERITED_PREFERENCES
+    for pref in INHERITED_PREFERENCES:
+        if src.get(pref):
+            child[pref] = copy.deepcopy(src[pref])
     from app.utils.tool_result_store import inherit
     child["_retainedResultsInheritance"] = inherit(chat_id, child_id, None, handoff=True, seal=True)
     storage._write_json(storage._chat_file(child_id), child)
