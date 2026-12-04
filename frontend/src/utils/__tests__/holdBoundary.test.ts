@@ -166,7 +166,7 @@ describe('seams', () => {
     expect(block).toContain('applyDiffWaitEvent(conversationId, unwrappedData);');   // control: the chip
     expect(block).toMatch(
       /holdBoundaryMessage\(\s*unwrappedData, currentContent, committedHoldSegments, serverMessageId\)/);
-    const add = block.indexOf('addMessageToConversation(boundary, conversationId');
+    const add = block.indexOf("addMessageToConversation({ ...boundary, turnStatus: 'complete' }, conversationId");
     const clear = block.indexOf("currentContent = '';");
     expect(add).toBeGreaterThan(-1);
     expect(clear).toBeGreaterThan(add);
