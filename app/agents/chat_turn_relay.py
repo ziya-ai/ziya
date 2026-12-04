@@ -94,6 +94,9 @@ _END = None
 # single-key dict {'content': x} is byte-stable, so a prefix test is exact.
 _CONTENT_PREFIX = 'data: {"content": '
 
+# Present in every ``diff_wait`` frame; a cheap pre-test before parsing.
+_APPLY_WAIT_MARK = '"diff_wait"'
+
 # Keys of the public status shape (what the frontend's ChatTurnStatus reads).
 _STATUS_KEYS = (
     "conversation_id", "turn_id", "active", "held", "hold_reasons", "cancelled",
@@ -128,7 +131,8 @@ class _Turn:
         "dropped", "subscribers", "done", "cancelled", "error", "started_at",
         "finished_at", "headers", "holds", "grace_task", "retention_task",
         "ran_tool", "end_reason", "checkpoint_task", "snap_seq", "saved_seq",
-        "save_mutex", "server_authored", "last_frame_at",
+        "save_mutex", "server_authored", "last_frame_at", "awaiting_apply",
+        "apply_wait_at",
     )
 
     def __init__(self, conversation_id: str, headers: Optional[Dict[str, str]],
@@ -150,6 +154,11 @@ class _Turn:
         self.started_at = time.time()
         # When the source last produced a frame (spawn_supervisor's hung check).
         self.last_frame_at = self.started_at
+        # Parked in a diff-apply hold: the response is written and the turn
+        # only waits for Apply clicks (see _note_apply_wait).  apply_wait_at
+        # is when that hold last started, had a diff applied, or ended.
+        self.awaiting_apply = False
+        self.apply_wait_at: Optional[float] = None
         self.finished_at: Optional[float] = None
         self.headers: Dict[str, str] = dict(headers or {})
         self.holds: Set[str] = set()
@@ -222,11 +231,33 @@ def _trim(turn: _Turn) -> None:
         turn.dropped += 1
 
 
+def _note_apply_wait(turn: _Turn, frame: str) -> None:
+    """Track whether the turn is parked in a diff-apply hold.
+
+    The executor announces the hold with ``diff_wait`` frames
+    (design/await-diff-apply.md): ``waiting`` when it starts and again after
+    each apply, ``done`` when it ends and the model goes on.  A turn in that
+    wait has finished its response and can sit there for days, so it is not
+    work a restart would stop (``restart_blocking_conversation_ids``).
+    Caller holds ``_lock``."""
+    if _APPLY_WAIT_MARK not in frame:
+        return
+    try:
+        ev = json.loads(frame[6:])
+    except ValueError:
+        return
+    if not isinstance(ev, dict) or ev.get("type") != "diff_wait":
+        return
+    turn.awaiting_apply = ev.get("state") == "waiting"
+    turn.apply_wait_at = time.time()
+
+
 async def _publish(turn: _Turn, frame: str) -> None:
     """Record and fan out under ONE lock hold so replay and live tail
     partition the frame sequence exactly (nothing twice, nothing lost)."""
     async with _lock:
         _record(turn, frame)
+        _note_apply_wait(turn, frame)
         turn.last_frame_at = time.time()
         queues = list(turn.subscribers)
         _schedule_checkpoint(turn)
@@ -680,9 +711,29 @@ def has_turn(conversation_id: str) -> bool:
 
 
 def active_conversation_ids() -> List[str]:
-    """Conversations with a turn still running in this process (the update
-    chip restarts the server only when there are none)."""
+    """Conversations with a turn still running in this process, a turn
+    parked in a diff-apply hold included."""
     return [cid for cid, t in list(_turns.items()) if not t.done]
+
+
+def restart_blocking_conversation_ids() -> List[str]:
+    """Conversations whose running turn a server restart would cost work
+    (the update chip restarts only when there are none).
+
+    Every running turn except one parked in a diff-apply hold.  That turn's
+    response is complete and already saved, and what it waits for is a
+    person; the diffs stay applicable after a restart, and applies made
+    after it are reported to the next turn (apply_ledger.begin_turn)."""
+    return [cid for cid, t in list(_turns.items())
+            if not t.done and not t.awaiting_apply]
+
+
+def apply_wait_idle_seconds() -> Optional[float]:
+    """Seconds since the most recent diff-apply hold in this process
+    started or had a diff applied; None when no running turn is in one."""
+    stamps = [t.apply_wait_at for t in list(_turns.values())
+              if not t.done and t.awaiting_apply and t.apply_wait_at]
+    return time.time() - max(stamps) if stamps else None
 
 
 def active_statuses() -> List[Dict[str, Any]]:

@@ -1,9 +1,10 @@
 """
 Header update chip: is a newer Ziya installed, and restart into it.
 
-State lives in app/utils/update_watch.py.  Every handler is in-memory work
-(the prefs write is one small file), so they stay on the event loop, which
-is also where update_watch's wake event lives.
+State lives in app/utils/update_watch.py.  The handlers are plain ``def``,
+so Starlette runs them in its threadpool: ``status`` reads package metadata
+from disk on every poll while no update is waiting, and the prefs handler
+writes a file.  ``update_watch`` hands its wake-up to the event loop itself.
 """
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -22,12 +23,12 @@ class UpdatePrefs(BaseModel):
 
 
 @router.get("/api/update/status")
-async def get_update_status():
+def get_update_status():
     return update_watch.status()
 
 
 @router.post("/api/update/restart")
-async def post_update_restart(req: RestartRequest):
+def post_update_restart(req: RestartRequest):
     """Restart into the installed version as soon as nothing is running
     (immediately when nothing is), or cancel a queued restart."""
     if req.cancel:
@@ -38,6 +39,6 @@ async def post_update_restart(req: RestartRequest):
 
 
 @router.put("/api/update/prefs")
-async def put_update_prefs(prefs: UpdatePrefs):
+def put_update_prefs(prefs: UpdatePrefs):
     update_watch.set_prefs(prefs.auto_restart)
     return update_watch.status()

@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import inspect
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -332,3 +333,224 @@ def test_a_delegate_plan_is_listed_with_its_conversation(monkeypatch):
         {"kind": "delegates", "id": "plan-2", "label": "Sweep",
          "project_id": "proj-2", "conversation_id": "conv-orch-2"},
     ]
+
+
+# -- the routes run in worker threads (2026-12-03) ----------------------------
+# They were coroutines that awaited nothing, kept on the event loop because
+# _kick set an asyncio.Event directly.  status() reads package metadata from
+# disk on every poll while no update is waiting, and the prefs route writes a
+# file; both now run in Starlette's threadpool.
+
+def test_update_routes_run_in_worker_threads(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.update_routes import router
+    seen = []
+    real_status = uw.status
+
+    def status():
+        try:
+            asyncio.get_running_loop()
+            seen.append("event loop")
+        except RuntimeError:                                # no loop: a worker thread
+            seen.append("worker")
+        return real_status()
+
+    monkeypatch.setattr(uw, "status", status)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    assert client.get("/api/update/status").status_code == 200
+    assert client.post("/api/update/restart", json={}).status_code == 200
+    assert client.put("/api/update/prefs", json={"auto_restart": True}).status_code == 200
+    assert seen == ["worker"] * 3                           # every route, none on the loop
+
+
+def test_a_restart_requested_from_a_worker_thread_wakes_the_watcher():
+    # asyncio.Event.set() from another thread leaves the waiter asleep until
+    # its own timeout: the chip's Restart would take up to a poll interval.
+    server = _setup(_Provider(_info()))
+
+    async def main():
+        watcher = asyncio.create_task(uw.run_forever())
+        await asyncio.sleep(0.05)                           # parked in its first 10 s sleep
+        assert not watcher.done()
+        started = time.monotonic()
+
+        def from_a_worker():
+            time.sleep(0.2)                                 # the loop is idle in select() by now
+            uw.request_restart()
+
+        threading.Thread(target=from_a_worker).start()
+        await asyncio.wait_for(watcher, timeout=5)
+        return time.monotonic() - started
+
+    elapsed = asyncio.run(main())
+    assert server.should_exit is True
+    assert elapsed < 2, f"the watcher took {elapsed:.1f}s to notice the request"
+
+
+def test_concurrent_pref_writes_do_not_collide():
+    import json
+    errors = []
+
+    def writer(value):
+        try:
+            for _ in range(200):
+                uw.set_prefs(value)
+        except Exception as e:  # noqa: BLE001 -- reported below
+            errors.append(repr(e))
+
+    threads = [threading.Thread(target=writer, args=(i % 2 == 0,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    stored = json.loads(uw._prefs_path().read_text(encoding="utf-8"))
+    assert stored in ({"auto_restart": True}, {"auto_restart": False})
+
+
+# -- a turn that only waits for Apply does not hold a restart (2026-12-03) ----
+# A queued restart sat behind four chat turns whose responses were long
+# finished: each was parked in the diff-apply hold, the oldest for 41 hours.
+
+def _sse(payload):
+    import json
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _diff_wait_frame(state, remaining=("a.py", "b.py")):
+    """The frame app/server.py makes from the executor's diff_wait chunk."""
+    from app.utils import apply_ledger
+    chip = apply_ledger.chip_view({
+        "expected": [{"path": "a.py"}, {"path": "b.py"}],
+        "outcomes": [{"remaining": 1} for _ in remaining],
+        "remaining": list(remaining),
+    })
+    chunk = {"type": "diff_wait", "state": state}
+    if state == "done":
+        chunk["outcome"] = "complete"
+    return _sse({**chunk, "segment_id": "seg-1", **chip})
+
+
+class _LiveTurn:
+    """A turn running in the real relay; the test feeds it frames."""
+
+    def __init__(self, monkeypatch, conversation_id="conv-1"):
+        from app.agents import chat_turn_relay as relay
+        monkeypatch.setattr(relay, "_lock", asyncio.Lock())
+        self.relay, self.cid, self.frames = relay, conversation_id, asyncio.Queue()
+
+    async def start(self):
+        async def source():
+            while True:
+                frame = await self.frames.get()
+                if frame is None:
+                    return
+                yield frame
+        await self.relay.start_turn(self.cid, source())
+        self.turn = self.relay._turns[self.cid]
+        return self
+
+    async def send(self, frame):
+        seen = self.turn.last_frame_at
+        await self.frames.put(frame)
+        for _ in range(200):
+            await asyncio.sleep(0.005)
+            if self.frames.empty() and self.turn.last_frame_at != seen:
+                return
+        raise AssertionError("the relay did not publish the frame")
+
+    async def end(self):
+        await self.frames.put(None)
+        await self.turn.task
+
+
+def test_a_turn_waiting_for_apply_does_not_hold_a_requested_restart(monkeypatch):
+    server = _setup(_Provider(_info()))
+
+    async def scenario():
+        turn = await _LiveTurn(monkeypatch).start()
+        await turn.send(_sse({"content": "Here is the change."}))
+        uw.request_restart()
+        await uw.tick()
+        writing = (server.should_exit, uw.status()["busy"])
+        await turn.send(_diff_wait_frame("waiting"))
+        parked = (uw.status()["busy"], turn.relay.active_conversation_ids())
+        await uw.tick()
+        restarting = server.should_exit
+        await turn.end()
+        return writing, parked, restarting
+
+    writing, parked, restarting = asyncio.run(scenario())
+    assert writing == (False, [{"kind": "chat", "id": "conv-1"}])   # control: a response holds it
+    # Not listed, but still a running turn to chat_spawn / chat_post.
+    assert parked == ([], ["conv-1"])
+    assert restarting is True
+
+
+def test_the_model_going_on_after_the_applies_holds_the_restart_again(monkeypatch):
+    server = _setup(_Provider(_info()))
+
+    async def scenario():
+        turn = await _LiveTurn(monkeypatch).start()
+        await turn.send(_diff_wait_frame("waiting"))
+        parked = uw.status()["busy"]
+        await turn.send(_diff_wait_frame("waiting", remaining=("b.py",)))
+        one_applied = uw.status()["busy"]
+        await turn.send(_diff_wait_frame("done", remaining=()))
+        uw.request_restart()
+        await uw.tick()
+        resumed = (server.should_exit, uw.status()["busy"])
+        await turn.end()
+        return parked, one_applied, resumed
+
+    parked, one_applied, resumed = asyncio.run(scenario())
+    assert parked == [] and one_applied == []
+    assert resumed == (False, [{"kind": "chat", "id": "conv-1"}])
+
+
+def test_a_response_that_mentions_diff_wait_is_not_a_hold(monkeypatch):
+    _setup(_Provider(_info()))
+
+    async def scenario():
+        turn = await _LiveTurn(monkeypatch).start()
+        await turn.send(_sse({"content": 'the frame is {"type": "diff_wait", "state": "waiting"}'}))
+        busy = uw.status()["busy"]
+        await turn.end()
+        return busy
+
+    assert asyncio.run(scenario()) == [{"kind": "chat", "id": "conv-1"}]
+
+
+def test_auto_restart_counts_an_apply_as_activity(monkeypatch):
+    server = _setup(_Provider(_info()))
+    uw.set_prefs(True)
+    long_ago = uw.AUTO_QUIET_SECONDS + 1
+
+    async def scenario():
+        turn = await _LiveTurn(monkeypatch).start()
+        await turn.send(_diff_wait_frame("waiting"))
+        monkeypatch.setattr(uw, "_last_busy", time.monotonic() - long_ago)
+        await uw.tick()
+        just_applied = server.should_exit
+        turn.turn.apply_wait_at = time.time() - long_ago
+        monkeypatch.setattr(uw, "_last_busy", time.monotonic() - long_ago)
+        await uw.tick()
+        left_alone = server.should_exit
+        await turn.end()
+        return just_applied, left_alone
+
+    just_applied, left_alone = asyncio.run(scenario())
+    assert just_applied is False      # someone is clicking Apply: not between two clicks
+    assert left_alone is True
+
+
+def test_the_executor_announces_the_hold_in_frames_the_relay_reads():
+    app_dir = Path(uw.__file__).parents[1]
+    executor = (app_dir / "streaming_tool_executor.py").read_text()
+    assert "'type': 'diff_wait', 'state': 'waiting'" in executor
+    assert "'type': 'diff_wait', 'state': 'done'" in executor
+    # app/server.py forwards the chunk whole, so those keys are the frame's.
+    assert "chunk.get('type') == 'diff_wait'" in (app_dir / "server.py").read_text()

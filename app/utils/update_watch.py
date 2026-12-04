@@ -25,6 +25,16 @@ the same port; tabs see ``boot_id`` change.
 
 Managed jobs (``job_start``) are not counted: they run in their own
 session and the exec does not stop them.
+
+A chat turn parked in a diff-apply hold (design/await-diff-apply.md) is not
+counted either.  Its response is finished and saved; it waits for someone to
+click Apply, which can be days, and reported 2026-12-03 a queued restart sat
+behind four such turns, the oldest 41 hours old.  A restart ends the hold:
+the diffs stay applicable, but the model does not go on by itself after the
+last apply, and applies made in the hold before the restart are not reported
+to the next turn (the apply ledger is in memory).  So that an
+automatic restart does not land between two Apply clicks, the start of a
+hold and each apply in it count as activity for AUTO_QUIET_SECONDS.
 """
 from __future__ import annotations
 
@@ -32,6 +42,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -61,6 +72,9 @@ _restart_requested = False
 _last_busy = time.monotonic()
 _prefs: Optional[Dict[str, bool]] = None
 _wake: Optional[asyncio.Event] = None
+_loop: Optional[asyncio.AbstractEventLoop] = None   # the loop _wake belongs to
+# The routes run in worker threads; two prefs writers share one temp file.
+_prefs_lock = threading.Lock()
 
 
 class _SameEnvironmentProvider:
@@ -123,24 +137,27 @@ def get_prefs() -> Dict[str, bool]:
 
 def set_prefs(auto_restart: bool) -> Dict[str, bool]:
     global _prefs
-    _prefs = {"auto_restart": bool(auto_restart)}
+    prefs = {"auto_restart": bool(auto_restart)}
     path = _prefs_path()
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(_prefs), encoding="utf-8")
-    os.replace(tmp, path)
+    with _prefs_lock:
+        _prefs = prefs
+        tmp.write_text(json.dumps(prefs), encoding="utf-8")
+        os.replace(tmp, path)
     _kick()
-    return dict(_prefs)
+    return dict(prefs)
 
 
 # -- what is running ----------------------------------------------------------
 
 def busy_items() -> List[Dict[str, str]]:
     """Work a restart would stop: running chat turns, Task Card runs and
-    delegate plans in this process."""
+    delegate plans in this process.  A turn that only waits for its diffs
+    to be applied is not listed (see the module docstring)."""
     items: List[Dict[str, str]] = []
     try:
-        from app.agents.chat_turn_relay import active_conversation_ids
-        items += [{"kind": "chat", "id": c} for c in active_conversation_ids()]
+        from app.agents.chat_turn_relay import restart_blocking_conversation_ids
+        items += [{"kind": "chat", "id": c} for c in restart_blocking_conversation_ids()]
     except (ImportError, AttributeError) as e:
         logger.debug(f"update watch: chat turns: {e!r}")
     try:
@@ -171,6 +188,18 @@ def busy_items() -> List[Dict[str, str]]:
     except (ImportError, AttributeError) as e:
         logger.debug(f"update watch: delegates: {e!r}")
     return items
+
+
+def _last_apply_activity() -> Optional[float]:
+    """``time.monotonic()`` of the latest start of, or apply in, a diff-apply
+    hold that is still waiting; None when no turn is in one."""
+    try:
+        from app.agents.chat_turn_relay import apply_wait_idle_seconds
+        idle = apply_wait_idle_seconds()
+    except (ImportError, AttributeError) as e:
+        logger.debug(f"update watch: apply waits: {e!r}")
+        return None
+    return None if idle is None else time.monotonic() - idle
 
 
 def _located(item: Dict[str, str], **where: Optional[str]) -> Dict[str, str]:
@@ -259,8 +288,16 @@ def cancel_restart() -> None:
 
 
 def _kick() -> None:
-    if _wake is not None:
-        _wake.set()
+    """Wake the watcher.  Callers are route handlers running in worker
+    threads, and asyncio.Event.set() is only safe on the loop's own thread:
+    set from another thread it leaves the watcher asleep until its timeout."""
+    wake, loop = _wake, _loop
+    if wake is None or loop is None:
+        return
+    try:
+        loop.call_soon_threadsafe(wake.set)
+    except RuntimeError:
+        pass  # the loop has closed: the server is shutting down
 
 
 def _due(busy: List[Dict[str, str]]) -> bool:
@@ -334,6 +371,10 @@ async def tick() -> None:
     busy = busy_items()
     if busy:
         _last_busy = time.monotonic()
+    else:
+        applied = _last_apply_activity()
+        if applied is not None:
+            _last_busy = max(_last_busy, applied)
     if _due(busy):
         _begin_restart(_info)
 
@@ -357,7 +398,8 @@ async def _sleep(seconds: float) -> None:
 
 async def run_forever() -> None:
     """Background loop, started from the server lifespan."""
-    global _wake
+    global _wake, _loop
+    _loop = asyncio.get_running_loop()
     _wake = asyncio.Event()
     _providers()  # snapshot the versions this server started with
     await _sleep(10.0)
@@ -374,7 +416,7 @@ async def run_forever() -> None:
 
 def _reset_for_tests() -> None:
     global _server, _pending, _info, _provider, _fallback, _preparing
-    global _prepare_failed, _restart_requested, _last_busy, _prefs, _wake
+    global _prepare_failed, _restart_requested, _last_busy, _prefs, _wake, _loop
     _server = _pending = _info = _provider = _fallback = None
     _preparing = False
     _prepare_failed = None
@@ -382,3 +424,4 @@ def _reset_for_tests() -> None:
     _last_busy = time.monotonic()
     _prefs = None
     _wake = None
+    _loop = None
