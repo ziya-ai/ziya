@@ -259,6 +259,12 @@ def commit_handoff(project_id: str, chat_id: str, body: CommitBody):
     except Exception as e:
         logger.debug(f"handoff: chat_index update skipped: {e}")
 
+    # The tree's peer-file index exists from the handoff on, as it does
+    # after a spawn, so a file the source writes afterwards (a diff applied
+    # there) is listed for the continuation (app/utils/peer_files.py).
+    from app.utils import peer_files
+    peer_files.ensure_index(storage, child["lineageRootId"])
+
     # Source: link forward; keep the draft (it keeps living if the user
     # continues here), reflecting a pre-commit edit into it.  Never locked.
     src["handedOffTo"] = child_id

@@ -205,6 +205,26 @@ class TestCommit:
         assert state["handedOffTo"] is None
         assert tc.get(_url(b)).json()["handedOffTo"] == c
 
+    def test_a_file_the_source_writes_after_the_commit_is_a_peer_file_of_the_child(
+            self, env, tmp_path):
+        from app.utils import peer_files
+        tc, storage = env
+        _write(storage, "src", messages=_msgs(2))
+        written = tmp_path / "x.py"
+        written.write_text("a = 1\n")
+
+        def source_writes():
+            return peer_files.record_write(storage, _read(storage, "src"), "x.py", 3, str(written))
+
+        # Control: a conversation with no tree keeps no index.
+        assert source_writes() is False
+        child = tc.post(_url("src", "/commit"), json={"document": "doc"}).json()["handedOffTo"]
+        assert source_writes() is True
+        peers = peer_files.peers_for(storage, _read(storage, child), None)
+        assert [(p["path"], p["writer"], p["near"]) for p in peers] == [("x.py", "src", True)]
+        # The source is not shown its own write.
+        assert peer_files.peers_for(storage, _read(storage, "src"), None) == []
+
 
 # ── inherited-doc edit on the child ────────────────────────────────
 
