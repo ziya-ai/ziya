@@ -308,7 +308,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             'tool_name': ctx.tool_name,
             'result': _veto,
         }
-        yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': _veto}
+        yield {'type': 'tool_display', 'tool_id': ctx.tool_id, 'tool_name': ctx.tool_name, 'result': _veto}
         return
 
     # --- Agent rules (design/agent-overlay.md) ---
@@ -328,7 +328,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             'tool_name': ctx.tool_name,
             'result': _agent_veto,
         }
-        yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': _agent_veto}
+        yield {'type': 'tool_display', 'tool_id': ctx.tool_id, 'tool_name': ctx.tool_name, 'result': _agent_veto}
         return
 
     # --- Consent gate (design/consent-runtime.md step 3) ---
@@ -391,7 +391,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             # Shown as well: the server forwards tool_display as the client's
             # tool_result frame, and without it a refused handoff_write read
             # as "never called" (frontend describeNoDraft).
-            yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': _refusal}
+            yield {'type': 'tool_display', 'tool_id': ctx.tool_id, 'tool_name': ctx.tool_name, 'result': _refusal}
             return
         if _decision is not None:
             _write_grant = _decision.get("write_grant")
@@ -920,7 +920,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             'tool_name': ctx.tool_name,
             'result': f"ERROR: {error_msg}. Please try a different approach or fix the command.",
         }
-        yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': f"ERROR: {error_msg}"}
+        yield {'type': 'tool_display', 'tool_id': ctx.tool_id, 'tool_name': ctx.tool_name, 'result': f"ERROR: {error_msg}"}
         yield {
             'type': 'tool_result_for_model',
             'tool_use_id': ctx.tool_id,
@@ -954,7 +954,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             'tool_name': ctx.tool_name,
             'result': f"ERROR: {error_msg}. Please try a different approach or fix the command.",
         }
-        yield {'type': 'tool_display', 'tool_name': ctx.tool_name, 'result': f"ERROR: {error_msg}"}
+        yield {'type': 'tool_display', 'tool_id': ctx.tool_id, 'tool_name': ctx.tool_name, 'result': f"ERROR: {error_msg}"}
         yield {
             'type': 'tool_result_for_model',
             'tool_use_id': ctx.tool_id,

@@ -231,6 +231,25 @@ def test_execute_single_tool_reports_outage_to_the_model():
     model = [e for e in events if e.get("type") == "tool_result_for_model"]
     assert model, [e.get("type") for e in events]
     assert "ERROR" in json.dumps(model[-1])
+    # The display event names its call.  The browser finds the running
+    # placeholder, and the saved turn finds the call's arguments, by tool_id;
+    # without it the error replaced the LAST shell block in the message.
+    shown = [e for e in events if e.get("type") == "tool_display"]
+    assert shown and all(e.get("tool_id") == "tc-1" for e in shown), shown
+
+
+def test_every_tool_display_from_execute_single_tool_names_its_call():
+    # The refusal paths (hook veto, agent rule, consent) and the timeout path
+    # build the same event by hand; each once left tool_id out.
+    import inspect
+    import re
+    from app import tool_execution
+    src = inspect.getsource(tool_execution.execute_single_tool)
+    starts = [m.start() for m in re.finditer(r"'type': 'tool_display'", src)]
+    assert len(starts) >= 6, len(starts)
+    for start in starts:
+        event = src[start:src.index("}", start)]
+        assert "'tool_id'" in event, event
 
 
 # ── task system ───────────────────────────────────────────────────────────
