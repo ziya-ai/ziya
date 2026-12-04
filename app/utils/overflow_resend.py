@@ -269,7 +269,12 @@ def _recover(conversation_id, conversation, iteration, error, system_content,
     limit = int(limit)
     payload_chars = _measure_system_chars(system_content) + _measure_conversation_chars(conversation)
     cpt = _chars_per_token(tokens, payload_chars)
-    need_chars = (tokens - FIT_MARGIN * limit) * cpt * SAFETY
+    # ``must_chars`` is the overshoot itself: what has to leave for the
+    # projection to be under the fit margin, which is the planner's test
+    # (overflow_recovery.plan).  ``need_chars`` pads it: how much is taken
+    # when that much is available.
+    must_chars = (tokens - FIT_MARGIN * limit) * cpt
+    need_chars = must_chars * SAFETY
     if need_chars <= 0:
         return None
 
@@ -285,7 +290,13 @@ def _recover(conversation_id, conversation, iteration, error, system_content,
                                             all_tools, tools)
     move_avail = sum(m.chars for m in moves)
     shed_avail = 0
-    if fold_avail + move_avail < need_chars:
+    # Folding and the tool move lose nothing.  When they cover the overshoot
+    # but not the padded target, all of them are taken and the request is
+    # sent again: the planner calls that prompt recovered, so declining here
+    # left the refusal with no recovery and no card (2026-12-04: 137k
+    # movable characters against a padded target of 154k ended a turn in the
+    # bare error).  Only below the overshoot is anything lossy considered.
+    if fold_avail + move_avail < must_chars:
         # A server-started turn that folding and the tool move cannot save
         # is handed off (auto_handoff.on_rejection); at a turn's start
         # nothing can be shed.
@@ -341,7 +352,9 @@ def _recover(conversation_id, conversation, iteration, error, system_content,
                 "savedTokens": int(moved_chars / cpt), "undoable": True})
 
     shed: List[int] = []
-    if saved + moved_chars < need_chars:
+    # Results are shed when the lossless steps fell short of the overshoot
+    # (a move that could not be written), or when shedding was the plan.
+    if saved + moved_chars < must_chars or (shed_avail and saved + moved_chars < need_chars):
         from app.utils.auto_handoff import _append_notice, shed_latest_tool_results
         shed = shed_latest_tool_results(conversation)
         if shed:

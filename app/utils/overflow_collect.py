@@ -31,6 +31,7 @@ difference between that estimate and the system text actually sent.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -305,12 +306,19 @@ def collect(conversation_id: Optional[str], conversation: Sequence[Any],
 
 def record_for(conversation_id: Optional[str], conversation: Sequence[Any],
                system_content: Any = None, iteration: int = 0, error: Any = "",
-               settings: Optional[Settings] = None, **kw: Any) -> Optional[Dict[str, Any]]:
+               settings: Optional[Settings] = None, automatic: bool = True,
+               **kw: Any) -> Optional[Dict[str, Any]]:
     """The recovery record for a refused request (``plan(collect(...))``),
-    or None.  Never raises."""
+    or None.  ``automatic=False`` plans as if nothing can be folded and no
+    tool can be moved.  Never raises."""
     try:
         inputs = collect(conversation_id, conversation, system_content, iteration, error, **kw)
-        return plan(inputs, settings or Settings()) if inputs is not None else None
+        if inputs is None:
+            return None
+        if not automatic:
+            inputs = dataclasses.replace(inputs, fold_saving_tokens=0, fold_count=0,
+                                         capabilities=())
+        return plan(inputs, settings or Settings())
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"🧯 OVERFLOW_RECOVERY: no record for {str(conversation_id)[:8]}: {exc!r}")
         return None
@@ -328,6 +336,14 @@ def error_chunk(conversation_id: Optional[str], conversation: Sequence[Any],
     bare error.  None when no record can be built: the caller then yields
     the error as it did before.  Never raises."""
     record = record_for(conversation_id, conversation, system_content, iteration, error, **kw)
+    if record and record.get("outcome") == "recovered":
+        # The planner found that folding and the tool move make room, but
+        # this is reached only after the executor's recovery took neither
+        # (a move that could not be written, the per-turn limit, a caller
+        # that may not move tools).  A plan that counts on them would end
+        # the turn in the bare error; plan again without them.
+        record = record_for(conversation_id, conversation, system_content, iteration, error,
+                            automatic=False, **kw)
     # A turn a person decides gets the card.  A server-started turn's plan
     # is applied by the unattended ladder (app/utils/overflow_unattended.py);
     # its error carries the record only when nothing fitted ("stopped").
