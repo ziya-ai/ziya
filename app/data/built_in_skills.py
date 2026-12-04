@@ -1133,10 +1133,12 @@ conclusion you already reached. If you know up front that you will be
 comparing successive attempts, pass `retain="turn"` to `render_diagram`
 so several stay in view at once and no recall is needed.
 
-**Granting the tool.** `tools` is a strict allowlist: a Task that lists
-any tools must list `emit_artifact` explicitly, or the task will be told
-to declare artifacts and have no tool to do it with. Tasks that omit
-`scope.tools` entirely get it automatically.
+**Granting tools.** `scope.tools` is an allowlist, and an empty one means
+every tool: the task is then sent every tool definition on hand with each
+model call (tens of thousands of tokens). Name the tools the task uses and
+it is sent only those. `emit_artifact`, `render_diagram`, `recall_image`,
+the bead tools and `tool_result_read` are always available and need not be
+listed. A scope on a container or on the card covers every task beneath it.
 
 **Output contracts — make required outputs checked, not hoped for.**
 When a later block depends on an output's SHAPE (a finding with

@@ -64,7 +64,17 @@ def _resolve_card_storage() -> Dict[str, Any]:
     }
 
 
-def _validation_payload(root: Any, project_id: Optional[str]) -> Dict[str, Any]:
+def _outer_scopes(res: Dict[str, Any], card: Any = None) -> tuple:
+    """The scopes above a card's block tree: the project's deck scope and
+    the card's own.  Both reach every task in the tree, so the cost lint
+    must see them or it reports a task as unscoped that is not."""
+    project = res.get("project") if res.get("ok") else None
+    deck = getattr(getattr(project, "settings", None), "taskScope", None)
+    return (deck, getattr(card, "scope", None))
+
+
+def _validation_payload(root: Any, project_id: Optional[str],
+                        outer_scopes: tuple = ()) -> Dict[str, Any]:
     """Run the launch-time validator on a block tree, as tool output.
 
     The same ``validate_card_tree`` the launch endpoint applies, surfaced
@@ -91,9 +101,14 @@ def _validation_payload(root: Any, project_id: Optional[str]) -> Dict[str, Any]:
         }], "warnings": []}
     try:
         from app.context import get_project_root_or_none
+        from app.utils.task_card_costs import LiveCardCosts
+        project_root = get_project_root_or_none()
         res = validate_card_tree(
-            block, project_id=project_id,
-            project_root=get_project_root_or_none(),
+            block, project_id=project_id, project_root=project_root,
+            # Authoring is where a card's per-call cost can still be changed
+            # for nothing, and this process holds the live tool set.
+            outer_scopes=outer_scopes,
+            costs=LiveCardCosts(project_id, project_root),
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"task_card validation skipped: {e}")
@@ -478,7 +493,8 @@ class TaskCardWriteTool(BaseMCPTool):
             return {"error": True,
                     "message": f"No task card with id '{card_id}' in this project."}
 
-        validation = _validation_payload(card.root, res["project_id"])
+        validation = _validation_payload(
+            card.root, res["project_id"], _outer_scopes(res, card))
         if validation["ok"]:
             tail = "Re-launch it to run the new definition."
         else:
@@ -568,6 +584,7 @@ class TaskCardValidateTool(BaseMCPTool):
                     "message": "Provide either root (a block tree) or card_id."}
         res = _resolve_card_storage()
         project_id = res.get("project_id") if res["ok"] else None
+        card = None
         if root is None:
             if not res["ok"]:
                 return {"error": True, "message": res["error"]}
@@ -577,7 +594,7 @@ class TaskCardValidateTool(BaseMCPTool):
                         "message": (f"No task card with id '{card_id}' "
                                     f"in this project.")}
             root = card.root
-        validation = _validation_payload(root, project_id)
+        validation = _validation_payload(root, project_id, _outer_scopes(res, card))
         if validation["ok"]:
             msg = "No structural errors; the card is launchable."
             if validation["warnings"]:

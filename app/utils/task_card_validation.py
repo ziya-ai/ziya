@@ -184,11 +184,17 @@ def validate_card_tree(
     *,
     project_id: Optional[str] = None,
     project_root: Optional[str] = None,
+    outer_scopes: Tuple = (),
+    costs=None,
 ) -> ValidationResult:
     """Walk ``root`` and report structural defects.
 
     ``project_id`` / ``project_root`` enable Call-target resolution.
     Without them target checking is skipped rather than failed.
+
+    ``costs`` (app/utils/task_card_costs.py) turns on the cost findings of
+    ``_check_costs``; ``outer_scopes`` are the scopes above the tree (the
+    project's deck scope, the card's own), which reach every task in it.
     """
     res = ValidationResult()
     if root is None:
@@ -200,7 +206,129 @@ def validate_card_tree(
     index.contracts, index.gathers = _effective_contracts(root)
     index.schemas = _SchemaCache(project_root)
     _walk(root, [], res, project_id, project_root, index=index)
+    if costs is not None:
+        _check_costs(root, outer_scopes, costs, res)
     return res
+
+
+# ── what the scopes cost (advisory, priced by the caller) ────────────────
+
+# A skill this large in scope.skills is worth a second look: its whole
+# text is in the system prompt of every model call of the task.  Judged on
+# the low estimate, so a skill is not flagged on a guess.
+_SKILL_COST_THRESHOLD = 10_000
+# Characters per token of system-prompt text, as a range: measured on
+# 2026-12-01 a dense reference skill ran 2.10, session context 2.79 and
+# the harness instructions 3.05.  A skill's size is reported as the range
+# these give rather than as one figure nothing here could back.
+_PROMPT_CHARS_PER_TOKEN = (3.1, 2.1)
+# How many task names a cost finding lists before summarising.
+_TASKS_SHOWN = 6
+
+
+def _scope_names(scope, field_name: str) -> List[str]:
+    if scope is None:
+        return []
+    raw = scope.get(field_name) if isinstance(scope, dict) else getattr(scope, field_name, None)
+    return [str(n) for n in (raw or []) if n]
+
+
+def _shown(names: List[str]) -> str:
+    more = f", +{len(names) - _TASKS_SHOWN} more" if len(names) > _TASKS_SHOWN else ""
+    return ", ".join(repr(n) for n in names[:_TASKS_SHOWN]) + more
+
+
+def _priced(fn, *args) -> Optional[Tuple]:
+    """``fn(*args)`` when it yields a pair; None when it cannot say."""
+    try:
+        out = fn(*args)
+    except Exception:  # noqa: BLE001 -- cannot price it: no finding
+        return None
+    return out if isinstance(out, tuple) and len(out) == 2 else None
+
+
+def _about(tokens: int) -> str:
+    return f"{int(round(tokens, -2)):,}"
+
+
+def _check_costs(root: Block, outer_scopes, costs, res: ValidationResult) -> None:
+    """Say what the card's scopes put into every model call, with figures.
+
+    A Task's prompt starts with the tool definitions it is offered and the
+    full text of each skill in its scope; both are sent again with every
+    model call of the block.  An empty ``scope.tools`` means every tool,
+    which on a real run was 92k tokens of a 143k first call, and the same
+    card carried a 40k skill on every call.  Neither is an error and
+    neither is visible in the card, so each is reported once for the whole
+    card, as a warning, with the tasks it applies to.
+
+    Scope is additive from the outside in (``merge_scopes``): the deck's,
+    the card's (``outer_scopes``), each enclosing block's, the task's own.
+    A Call's callee has its own scopes and is not in this tree.
+
+    Runs only when the caller supplies ``costs`` (``tools(names)`` and
+    ``skill(ref)``; see app/utils/task_card_costs.py), and reports only what
+    that priced:
+    this module's rule that a finding it cannot substantiate is not made.
+    """
+    base_tools: Set[str] = set()
+    base_skills: List[str] = []
+    for scope in outer_scopes or ():
+        base_tools |= set(_scope_names(scope, "tools"))
+        base_skills += [s for s in _scope_names(scope, "skills") if s not in base_skills]
+    tasks: List[str] = []
+    unscoped: List[str] = []
+    carrying: Dict[str, List[str]] = {}
+
+    def visit(block: Block, tools: Set[str], skills: List[str]) -> None:
+        tools = tools | set(_scope_names(block.scope, "tools"))
+        skills = skills + [s for s in _scope_names(block.scope, "skills") if s not in skills]
+        if block.block_type == "task":
+            tasks.append(_label(block))
+            if not tools:
+                unscoped.append(_label(block))
+            for s in skills:
+                carrying.setdefault(s, []).append(_label(block))
+        for child in block.body or []:
+            visit(child, tools, skills)
+
+    visit(root, base_tools, base_skills)
+
+    def warn(msg: str) -> None:
+        res.warnings.append(Finding(
+            message=msg, block_id=root.id or "", path="(card)", severity="warning"))
+
+    every = _priced(costs.tools, None) if unscoped else None
+    if every:
+        from .task_tool_floor import always_available_tools
+        floor = _priced(costs.tools, sorted(always_available_tools()))
+        msg = (
+            f"{len(unscoped)} of {len(tasks)} task(s) name no tools in scope.tools "
+            f"({_shown(unscoped)}): an empty tool list means every tool, so each model "
+            f"call of those tasks carries all {every[0]} tool definitions on hand, about "
+            f"{_about(every[1])} tokens. Name the tools a task uses in scope.tools (on the "
+            f"task, on a container, or on the card for every task in it)"
+        )
+        if floor:
+            msg += (f"; it is then sent those plus the {floor[0]} always-available ones "
+                    f"(about {_about(floor[1])} tokens)")
+        warn(msg)
+
+    for ref, names in carrying.items():
+        priced = _priced(costs.skill, ref)
+        if not priced:
+            continue
+        low, high = (int(priced[1] / ratio) for ratio in _PROMPT_CHARS_PER_TOKEN)
+        if low < _SKILL_COST_THRESHOLD:
+            continue
+        warn(
+            f"skill {priced[0]!r} is {_about(priced[1])} characters, roughly "
+            f"{_about(low)} to {_about(high)} tokens, and is in "
+            f"scope.skills of {len(names)} task(s) ({_shown(names)}): its whole text is in "
+            f"the system prompt of every model call of those tasks. A task that needs it "
+            f"only sometimes can leave it out of scope.skills and load it with "
+            f"get_skill_details when it does"
+        )
 
 
 # ── output contracts (design/typed-findings.md, step 6) ───────────────

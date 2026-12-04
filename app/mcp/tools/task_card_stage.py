@@ -97,13 +97,13 @@ class TaskCardStageTool(BaseMCPTool):
                     "message": "name is required when staging a card."}
 
         from app.mcp.tools.task_card_tools import (
-            _resolve_card_storage, _validation_payload,
+            _outer_scopes, _resolve_card_storage, _validation_payload,
         )
         res = _resolve_card_storage()
         if not res["ok"]:
             return {"error": True, "message": res["error"]}
 
-        validation = _validation_payload(root, res["project_id"])
+        validation = _validation_payload(root, res["project_id"], _outer_scopes(res))
         if not validation["ok"]:
             return {
                 "error": True,
