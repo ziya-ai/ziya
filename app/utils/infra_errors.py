@@ -155,9 +155,14 @@ def is_auth_failure(error: BaseException, auth_provider: Any = None) -> bool:
 
 
 # Kinds understood by app.utils.infra_gate / TaskInfraError.
+# The throttle is tested first.  Bedrock's token-rate throttle reads
+# "ThrottlingException ... Too many tokens, please wait before trying
+# again", and "token" also names an expired credential: read as one, it set
+# a supervised tree waiting on a credential check that passes, and every
+# waiting conversation was sent back into the throttling service at once.
 _KIND_BY_PATTERN = (
+    (re.compile(r"throttl|too many (?:requests|tokens)", re.I), "throttling"),
     (re.compile(r"credential|token|mwinit|UnrecognizedClient", re.I), "authentication_error"),
-    (re.compile(r"throttl|too many requests", re.I), "throttling"),
     (re.compile(r"timed out|timeout", re.I), "timeout"),
 )
 

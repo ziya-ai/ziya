@@ -96,7 +96,16 @@ OUTAGE_WINDOW_S = 1800.0
 # checked (one STS call) at most this often by the passes the server runs.
 # When it is valid, every waiting node is restarted in that pass rather than
 # each at its own probe time, and for RELEASE_S after that a node of the tree
-# seen dead of the same lapse is restarted at once.  Reported 2026-12-01: the
+# seen dead of the same lapse is restarted at once, one time: a node whose
+# restart dies of an outage again waits out its probe delay.  Before that
+# limit 30 passes a second apart restarted one still-failing node 30 times.
+# A tree whose restarts died of the credential again within RELEASE_S is not
+# released again by the passes until a turn of it has run (the check passed
+# and the turns failed, so the check does not predict them); a person still
+# can.  While the check finds the credential invalid, one node of the tree
+# is probed per INFRA_PROBE_MAX_S, not each node on its own schedule: no
+# probe can succeed, and each one adds a notice and a failed turn to a
+# record.  Reported 2026-12-01: the
 # credential was renewed at 22:57:11; one node happened to be due 36 s later,
 # the other waited out the rest of a ten-minute probe delay although the
 # first probe had already shown the service was back.  After a long lapse
@@ -166,6 +175,15 @@ _pass_lock: Optional[asyncio.Lock] = None
 _released: Dict[str, float] = {}
 # root id -> when its credential was last checked by a pass.
 _auth_checked: Dict[str, float] = {}
+# root id -> the nodes restarted without a wait under its current release.
+_release_probed: Dict[str, Set[str]] = {}
+# Trees in which a node restarted by a release died of the credential again
+# while the release lasted.  The passes do not release them (see RELEASE_S).
+_release_refuted: Set[str] = set()
+# Trees whose credential the last check by a pass found invalid, and when a
+# node of each tree was last probed.
+_auth_bad: Set[str] = set()
+_tree_probed_at: Dict[str, float] = {}
 # The credential check in flight, if any (``_default_verify``).
 _verify_fut: Optional["asyncio.Future[Tuple[bool, str]]"] = None
 
@@ -178,6 +196,10 @@ def _reset_for_tests() -> None:
     _reports_checked.clear()
     _released.clear()
     _auth_checked.clear()
+    _release_probed.clear()
+    _release_refuted.clear()
+    _auth_bad.clear()
+    _tree_probed_at.clear()
     _auto = False
     for task in (_loop_task, _pass_task):
         if task is not None and not task.done():
@@ -515,19 +537,29 @@ def outage_active(root: Optional[_Root], now: float) -> bool:
 
 
 def read_in_outage(root: Optional[_Root], now: float, cause: str, reason: str,
-                   outcome: Dict[str, Any]) -> Tuple[str, str]:
+                   outcome: Dict[str, Any], node_id: str = "") -> Tuple[str, str]:
     """``classify``'s verdict, read against what the tree has seen.  An
     outage death is noted on the tree.  A death with no error text while the
     tree is in outage is the same outage: a connection the provider closed
     in mid-stream leaves ``interrupted`` and nothing else on the record, and
-    before this it was restarted three times inside the fault and given up."""
+    before this it was restarted three times inside the fault and given up.
+
+    ``node_id`` is the node whose turn this is.  One that a release
+    restarted and that is dead of the credential again while the release
+    lasts refutes the release (``_release_refuted``); a turn that ran to its
+    end shows the credential works, and clears that."""
     if root is None:
         return cause, reason
     if cause == "infra":
         root.outage_at, root.outage_kind = now, reason
         if "authentication" in reason:
             root.auth_wait = True
+            if (node_id in _release_probed.get(root.root_id, ())
+                    and _released.get(root.root_id, 0.0) > now):
+                _release_refuted.add(root.root_id)
         return cause, reason
+    if cause == "complete":
+        _release_refuted.discard(root.root_id)
     # Only a turn that ran and was cut off.  One that never started
     # (``unanswered``: a continuation nobody typed into) is not a death of
     # the outage, and is restarted on the ordinary schedule.
@@ -551,7 +583,8 @@ def outage_text(kind: str) -> str:
         lines.append("The credentials have expired. No probe can succeed until they are "
                      "renewed (run mwinit); the run waits until then. They are checked "
                      "every minute, and once they are valid every waiting conversation is "
-                     "restarted at once.")
+                     "restarted once, at once. While the check finds them expired, one "
+                     "conversation of the run is probed an hour.")
     lines.append("To check now and restart the waiting conversations without waiting for "
                  "the next probe: the button on this notice, or "
                  'chat_supervise(action="resume").')
@@ -610,6 +643,9 @@ def _release(root_id: str, now: float, how: str, caller: str = "") -> List[str]:
     from app.utils import spawn_join as sj
     nodes = [cid for cid, _n in _infra_waiting(root_id)]
     _released[root_id] = now + RELEASE_S
+    _release_probed[root_id] = set()
+    _release_refuted.discard(root_id)
+    _auth_bad.discard(root_id)
     root = _roots.get(root_id)
     if root is not None:
         root.auth_wait = False
@@ -900,7 +936,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
     ``root`` is the tree, for the outage reading (``read_in_outage``);
     ``probe_gate`` says whether a probe may go out now (one per tree per
     pass while the tree is in outage).  ``released``: the tree's outage
-    waits are lifted (``_release``), so a probe is due at once.
+    waits are lifted (``_release``) and this node has not had its restart
+    under that release, so a probe is due at once.
     ``reported``: the node has already reported; a turn that completed is
     then "done" (nothing to remind it of), and a restart asks only for an
     addendum.
@@ -920,7 +957,7 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
             return "", "", oc
         cause, reason = classify(oc)
         if on:
-            cause, reason = read_in_outage(root, now, cause, reason, oc)
+            cause, reason = read_in_outage(root, now, cause, reason, oc, conversation_id)
         if cause in _TERMINAL:
             return "terminal", reason, oc
         if cause == "infra" and on:
@@ -1136,11 +1173,22 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
     def lifted(root_id: str) -> bool:
         return _released.get(root_id, 0.0) > now
 
-    def probe_gate(root_id: str, node: Any) -> Callable[[], bool]:
+    def free(root_id: str, cid: str) -> bool:
+        """Whether ``cid`` is restarted without a wait: its tree's waits
+        are lifted and it has not had its restart under that release."""
+        return lifted(root_id) and cid not in _release_probed.get(root_id, ())
+
+    def probe_gate(root_id: str, node: Any, cid: str) -> Callable[[], bool]:
         def ok() -> bool:
-            if lifted(root_id):
-                return True                # the service was checked: all go
+            if free(root_id, cid):
+                # The service was checked: all go, each of them once.
+                _release_probed.setdefault(root_id, set()).add(cid)
+                return True
             if root_id in probed:
+                return False
+            if (root_id in _auth_bad and now - _tree_probed_at.get(root_id, float("-inf"))
+                    < INFRA_PROBE_MAX_S):
+                # The credential check says no probe can succeed.
                 return False
             # The node that has been probed least goes first, so the probes
             # rotate over the dead nodes instead of the first in order
@@ -1154,6 +1202,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             if waiting and node.probes > min(c.probes for c in waiting):
                 return False
             probed.add(root_id)
+            _tree_probed_at[root_id] = now
             return True
         return ok
 
@@ -1172,7 +1221,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
     if on and verify is not None:
         verdict: Optional[bool] = None
         for root_id, root in list(_roots.items()):
-            if not root.auth_wait or lifted(root_id) or not _infra_waiting(root_id) \
+            if not root.auth_wait or lifted(root_id) or root_id in _release_refuted \
+                    or not _infra_waiting(root_id) \
                     or now - _auth_checked.get(root_id, float("-inf")) < AUTH_CHECK_S:
                 continue
             _auth_checked[root_id] = now
@@ -1181,8 +1231,15 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             if verdict:
                 out.setdefault("released", []).extend(
                     _release(root_id, now, "credentials valid"))
+            else:
+                _auth_bad.add(root_id)
     for stale in [r for r, until in _released.items() if until <= now or r not in _roots]:
         _released.pop(stale, None)
+        _release_probed.pop(stale, None)
+    for gone in [r for r in _tree_probed_at if r not in _roots]:
+        _tree_probed_at.pop(gone, None)
+    _release_refuted.intersection_update(_roots)
+    _auth_bad.intersection_update(_roots)
 
     async def after_report(root_id: str, root: Optional[_Root], cid: str, node: Any,
                            active: Set[str]) -> bool:
@@ -1196,8 +1253,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
         before = (node.since, node.pokes, node.probes)
         action, detail = await _follow_up(
             cid, node, now, has_parent=True, on=True, outcome=outcome, poke=poke, work=work,
-            slot=slot, root=root, probe_gate=probe_gate(root_id, node),
-            released=lifted(root_id), reported=True)
+            slot=slot, root=root, probe_gate=probe_gate(root_id, node, cid),
+            released=free(root_id, cid), reported=True)
         if action in ("done", "terminal"):
             node.after, node.since = "done", None
             if action == "terminal":
@@ -1257,8 +1314,9 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             before = (child.since, child.pokes, child.probes)
             action, detail = await _follow_up(
                 cid, child, now, has_parent=True, on=on, outcome=outcome, poke=poke,
-                work=work, slot=slot, root=root, probe_gate=probe_gate(join.root_id, child),
-                released=lifted(join.root_id))
+                work=work, slot=slot, root=root,
+                probe_gate=probe_gate(join.root_id, child, cid),
+                released=free(join.root_id, cid))
             if action == "terminal":
                 _fail_child(join, cid, child, detail)
                 out["failed"].append(cid)
@@ -1446,8 +1504,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             continue
         action, detail = await _follow_up(
             root_id, root, now, has_parent=False, on=on, outcome=outcome, poke=poke,
-            work=work, slot=slot, root=root, probe_gate=probe_gate(root_id, root),
-            released=lifted(root_id))
+            work=work, slot=slot, root=root, probe_gate=probe_gate(root_id, root, root_id),
+            released=free(root_id, root_id))
         await _tell_outage(root, now)
         if action == "poked":
             if detail != "infra":

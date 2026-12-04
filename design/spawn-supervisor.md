@@ -330,7 +330,19 @@ check). When it is valid the tree's outage waits are lifted (`_release`,
 logged `outage_resumed`): every waiting node is due in that pass, the
 one-probe-per-pass gate is open, a deferred wake is due, and for
 `RELEASE_S` (10 min) a node of the tree seen dead of the same lapse is
-restarted at once. The running cap still applies. `resume_outage`
+restarted at once, one time (`_release_probed`): a node whose restart dies
+of an outage again waits out its probe delay. Before that limit (audit,
+2026-12-02) a still-failing node was restarted on every pass of the ten
+minutes. A tree whose restarts died of the credential again while the
+release lasted (`_release_refuted`) is not released again by the passes
+until one of its turns has run to its end: the check passed and the turns
+failed, so the check does not predict them (no auth provider active, or a
+key the check does not look at). While the check finds the credential
+invalid (`_auth_bad`), one node of the tree is probed per
+`INFRA_PROBE_MAX_S` instead of each node on its own schedule. A token-rate
+throttle is classified as a throttle, not as an expired credential
+(`infra_errors._KIND_BY_PATTERN`), so it does not start a credential wait.
+The running cap still applies. `resume_outage`
 (`chat_supervise(action="resume")`, `POST
 /api/v1/chats/{id}/supervisor/resume-outage`) is the same on request, for
 any outage kind: it checks first, and when the credential is still invalid
