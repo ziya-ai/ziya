@@ -1101,11 +1101,12 @@ def _process_result(result: Any, tool_name: str, actual_tool_name: str) -> Any:
         if _has_image:
             text_parts = [b.get('text', '') for b in content if b.get('type') == 'text']
             logger.info(f"🖼️ TOOL_IMAGE_RESULT: Preserving image content blocks for {tool_name}")
-            # Normalize to the Messages API image shape; external MCP
-            # servers return {"data", "mimeType"} with no "source", and
-            # unsupported media types (SVG) become text.
-            from app.utils.image_result_compaction import unsupported_image_to_text_blocks
-            return unsupported_image_to_text_blocks(content)
+            # Normalize to blocks the Messages API accepts: external MCP
+            # servers return images as {"data", "mimeType"} with no
+            # "source", unsupported media types (SVG) become text, and so
+            # does a block type the API has no equivalent for (resource).
+            from app.utils.image_result_compaction import normalize_tool_result_blocks
+            return normalize_tool_result_blocks(content)
         elif isinstance(content, list) and len(content) > 0:
             # Text-only responses may split summary, data and paging details
             # across blocks. Preserve them all, not just the first block.

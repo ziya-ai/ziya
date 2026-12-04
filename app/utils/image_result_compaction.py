@@ -144,6 +144,90 @@ def unsupported_image_to_text_blocks(content: List[Any]) -> List[Any]:
     return out
 
 
+# Characters of an embedded MCP resource's text worth putting in context.
+_RESOURCE_INLINE_LIMIT = 40_000
+
+# Block types a Messages API tool_result accepts besides text and image.
+# Nothing in Ziya produces them today; they are passed through so this
+# function does not have to change when something does.
+_OTHER_TOOL_RESULT_BLOCK_TYPES = frozenset(
+    {"document", "search_result", "tool_reference"}
+)
+
+
+def _resource_block_text(block: Dict[str, Any]) -> str:
+    """Text standing in for an MCP ``resource`` block, which the Messages
+    API has no block type for."""
+    from app.mcp.response_validator import sanitize_text
+
+    res = block.get("resource") if isinstance(block.get("resource"), dict) else block
+    label = f"{res.get('uri') or 'resource'} ({res.get('mimeType') or 'unknown type'})"
+    body = res.get("text")
+    if not isinstance(body, str):
+        return sanitize_text(
+            f"[Resource {label} omitted: it is not text and cannot be sent "
+            f"to the model.]")
+    total = len(body)
+    if total > _RESOURCE_INLINE_LIMIT:
+        body = (body[:_RESOURCE_INLINE_LIMIT]
+                + f"\n[Resource text truncated: {total} characters in total.]")
+    # The response validator cleans only a block's top-level text, so an
+    # embedded resource's text arrives here unsanitized.
+    return sanitize_text(f"[Resource {label}]\n{body}")
+
+
+def normalize_tool_result_blocks(content: List[Any]) -> List[Dict[str, Any]]:
+    """Return ``content`` as blocks a Messages API ``tool_result`` accepts.
+
+    A block list is sent to the provider as it is, and one block the API
+    does not accept fails the whole request.  Every list result goes
+    through here before it is sent, whichever tool produced it:
+
+      * an image becomes ``{"type": "image", "source": {...base64...}}``,
+        from MCP wire shape or Messages shape; one with an unsupported
+        media type or no data becomes a text block;
+      * a text block keeps ``type`` and ``text`` only (MCP text blocks may
+        carry ``annotations`` and ``_meta``);
+      * an MCP ``resource`` block becomes a text block holding its text;
+      * anything else becomes a text block saying what was left out.
+
+    ``cache_control`` is kept where present.  Idempotent.
+    """
+    out: List[Dict[str, Any]] = []
+    for b in unsupported_image_to_text_blocks(content):
+        if not isinstance(b, dict):
+            out.append({"type": "text", "text": b if isinstance(b, str) else str(b)})
+            continue
+        kind = b.get("type")
+        if kind in _OTHER_TOOL_RESULT_BLOCK_TYPES:
+            out.append(b)
+            continue
+        if kind == "image":
+            # Only supported media types are still images at this point.
+            src = b.get("source") or {}
+            data = src.get("data")
+            if isinstance(data, str) and data:
+                clean: Dict[str, Any] = {"type": "image", "source": {
+                    "type": "base64",
+                    "media_type": src["media_type"].lower(),
+                    "data": data}}
+            else:
+                clean = {"type": "text",
+                         "text": "[Image omitted: the tool returned no image data.]"}
+        elif kind == "text" and isinstance(b.get("text"), str):
+            clean = {"type": "text", "text": b["text"]}
+        elif kind == "resource":
+            clean = {"type": "text", "text": _resource_block_text(b)}
+        else:
+            clean = {"type": "text", "text": (
+                f"[Content block of type {kind!r} omitted: it cannot be "
+                f"sent to the model.]")}
+        if "cache_control" in b:
+            clean["cache_control"] = b["cache_control"]
+        out.append(clean)
+    return out
+
+
 def sanitize_unsupported_images(conversation: List[Dict[str, Any]]) -> int:
     """Heal a conversation already holding image blocks with unsupported
     media types (in tool_result content or directly in message content).

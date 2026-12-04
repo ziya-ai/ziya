@@ -5395,7 +5395,13 @@ Please retry the tool call with valid JSON. Ensure:
                             )
 
                         if isinstance(raw_result, list):
-                            pass  # already in correct format for provider
+                            # The list is sent as it is, and one block the
+                            # API does not accept fails the whole request.
+                            # The sweep above ran before this result
+                            # existed, so normalize here whichever tool or
+                            # code path produced the list.
+                            from app.utils.image_result_compaction import normalize_tool_result_blocks
+                            raw_result = normalize_tool_result_blocks(raw_result)
                         elif isinstance(raw_result, str):
                             # Strip only the LEADING '$ command' echo header
                             # (added by shell_server for display), and only
