@@ -590,8 +590,16 @@ export function formatMCPOutput(
   if ((window as any).FormatterRegistry) {
     const formatter = (window as any).FormatterRegistry.getFormatter(toolName);
     if (formatter) {
-      const formatterResult = formatter.format(toolName, result, { ...options, input });
-      if (formatterResult) return formatterResult;
+      // A plugin formatter is third-party code.  An exception here reaches
+      // chatApi's tool_display handler, which drops the whole event, so the
+      // tool block never shows its result.  Use the generic formatting below.
+      try {
+        const formatterResult = formatter.format(toolName, result, { ...options, input });
+        if (formatterResult) return formatterResult;
+      } catch (e) {
+        console.error(
+          `Tool formatter '${formatter.formatterId}' failed for ${toolName}; using generic formatting:`, e);
+      }
     }
   }
 
