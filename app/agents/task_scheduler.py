@@ -45,7 +45,9 @@ Per-card state lives in a single file per project at
         # Present once the concurrency gate has acted (see _concurrency_gate):
         "skips_so_far": 1, "last_skip_at": 17000...,
         "skips": [{"at": ..., "live_run_id": "...", "reason": "..."}],
-        "deferred_since": 17000..., "deferred_behind_run_id": "..."
+        "deferred_since": 17000..., "deferred_behind_run_id": "...",
+        # Present once a held fire has been continued (_held_fire_to_continue):
+        "resumes_so_far": 1, "last_resume_at": 17000...
       }, ...
     }
 
@@ -56,6 +58,15 @@ scheduled or hand-launched) is governed by the schedule block's
 `schedule_concurrency`: skip (default; the slot is dropped and recorded),
 queue (held until the live run ends), or parallel (fire anyway).  The
 gate runs before the catch-up gate, so a catch-up fire is subject to it.
+
+Held fires
+----------
+A fire held by an infrastructure fault before any block ran (an expired
+credential at 03:00 is the usual one) is run again once the credential
+checks out: a new run in the held run's lineage, not counted as a fire.
+At most three times, after 2, 10 and 30 minutes, within a day of the
+hold, and only until the card's next slot is due.  A run held part-way
+is left for a person to resume from its page.  See _held_fire_to_continue.
 """
 
 from __future__ import annotations
@@ -438,9 +449,132 @@ def _enumerate_scheduled_cards() -> List[_ScheduledCard]:
     return out
 
 
-async def _fire_one(target: _ScheduledCard) -> str:
+# ── Continuing a fire the infrastructure held ───────────────
+
+# Hold reasons that say the environment failed, not the work.  A hold a
+# person caused (user_abort, an unanswered Ask, an unsigned escalation)
+# is theirs to continue.
+RESUMABLE_HOLDS = frozenset({
+    "authentication_error", "server_restart",
+    "transient_service_error", "throttling_error",
+})
+# A fire is continued at most this many times.
+MAX_AUTO_RESUMES = 3
+# Seconds to wait after a hold before continuation 1, 2 and 3.  The first
+# is longer than the credential check's cache
+# (credential_preflight.TTL_SECS), so an "ok" recorded before the
+# credential expired is not what starts the run.
+RESUME_BACKOFF_S = (120, 600, 1800)
+# A hold older than this is left for a person: the fire's moment has
+# passed, and what it would have worked on may have moved on.
+RESUME_WINDOW_S = 24 * 3600
+
+# (project id, card id) -> (run id, verdict) for the card's newest run once
+# that run has ended: None when it is never continued, else (attempt, time
+# of the hold in ms).  An ended run's record does not change, and without
+# this every tick would read and decrypt a run file per registered card.
+_held_memo: Dict[Tuple[str, str], Tuple[str, Optional[Tuple[int, int]]]] = {}
+
+
+def _never_started(run: Any) -> bool:
+    """True when every block of ``run`` is still queued: it was held before
+    any work, which is what the launch preflight does on an expired
+    credential.
+
+    Only such a run is continued here, by running the body now: the same
+    fire, late.  A run held part-way has finished blocks to replay and
+    perhaps a half-done one; continuing that correctly is what the planner
+    behind POST .../task-runs/{id}/resume-from/{block} does (banked
+    iterations, parallel branches, Call frames), and running the body from
+    the top instead would repeat whatever the finished blocks did.  It
+    stays held for a person.
+    """
+    return all(st.status == "queued" and st.artifact is None and not st.iteration_summaries
+               for st in (run.block_states or {}).values())
+
+
+def _judge_held(run: Any) -> Optional[Tuple[int, int]]:
+    """``(attempt, held at ms)`` when ``run`` is a scheduled fire that may
+    be continued once its wait is over; None when it never is."""
+    if (run.status != "held" or run.launch_context != "headless"
+            or run.held_reason not in RESUMABLE_HOLDS or not _never_started(run)):
+        return None
+    attempt = int(run.attempt or 1)
+    if attempt > MAX_AUTO_RESUMES:
+        return None
+    return attempt, int(run.completed_at or run.updated_at or run.created_at or 0)
+
+
+async def _held_fire_to_continue(
+    target: _ScheduledCard, rec: Dict[str, Any], now_ms: int,
+) -> Optional[Any]:
+    """The card's newest run, when it is a fire to continue on this tick.
+
+    All of: it is the newest run the schedule started; an infrastructure
+    fault held it before any block ran; the card's next slot is not due
+    (a due slot fires instead); the wait for this attempt has passed and
+    the hold is under a day old; the model endpoint's credential checks
+    out; nobody continued it by hand; and no run of the card is live.
+    """
+    ids = rec.get("run_ids") or []
+    if not ids:
+        return None
+    next_fire = rec.get("next_fire_at")
+    if next_fire is not None and next_fire <= now_ms:
+        return None
+    from ..models.task_run import LIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
+    from ..storage.task_runs import TaskRunStorage
+    key = (target.project_id, target.card_id)
+    try:
+        storage = TaskRunStorage(get_project_dir(target.project_id))
+        memo = _held_memo.get(key)
+        if memo is None or memo[0] != ids[0]:
+            run = await asyncio.to_thread(storage.get, ids[0])
+            if run is not None and run.status not in TERMINAL_RUN_STATUSES:
+                return None                 # still running; judged when it ends
+            memo = (ids[0], None if run is None else _judge_held(run))
+            _held_memo[key] = memo
+        if memo[1] is None:
+            return None
+        attempt, held_at = memo[1]
+        waited_s = (now_ms - held_at) / 1000.0
+        if waited_s > RESUME_WINDOW_S:
+            _held_memo[key] = (ids[0], None)
+            return None
+        if waited_s < RESUME_BACKOFF_S[attempt - 1]:
+            return None
+        from ..utils.credential_preflight import check_endpoint_async
+        ok, _why = await check_endpoint_async()
+        if not ok:
+            return None
+        # About to start a run: read the record again, with the card's
+        # other runs.  A person may have continued, deleted or re-launched
+        # it since it was judged.
+        runs = await asyncio.to_thread(storage.list, target.card_id)
+    except Exception as e:  # noqa: BLE001 -- an unreadable run must not stop the tick
+        logger.debug(f"scheduler: held-fire check failed for {target.card_id[:8]}: {e}")
+        return None
+    run = next((r for r in runs if r.id == ids[0]), None)
+    live = any(r.status in LIVE_RUN_STATUSES for r in runs)
+    if (run is None or _judge_held(run) is None
+            or any(r.parent_run_id == run.id for r in runs)
+            or (live and (target.block.schedule_concurrency or "skip").lower() != "parallel")):
+        # Continued or re-launched by hand, or no longer the run that was
+        # judged: the fire is the person's now.
+        _held_memo[key] = (ids[0], None)
+        return None
+    return run
+
+
+async def _fire_one(target: _ScheduledCard, resume_of: Any = None) -> str:
     """Launch a TaskRun for one schedule fire and update state.  Returns
     the new run's id.
+
+    ``resume_of`` is a held run this launch continues (see
+    _held_fire_to_continue): the new run joins its lineage as the next
+    attempt and is not counted as a fire.  It executes the card as it is
+    now, like any fire; the held run never started, so there is nothing
+    of its own to carry over.
 
     The run itself is driven by app/agents/run_driver.py, the same code
     the interactive launch endpoint uses, so a scheduled run takes the
@@ -458,8 +592,13 @@ async def _fire_one(target: _ScheduledCard) -> str:
     card = card_storage.get(target.card_id)
     card_scope = getattr(card, "scope", None) if card is not None else None
 
+    lineage: Dict[str, Any] = {}
+    if resume_of is not None:
+        lineage = dict(parent_run_id=resume_of.id,
+                       root_run_id=resume_of.root_run_id or resume_of.id,
+                       attempt=int(resume_of.attempt or 1) + 1, resume_kind="rerun")
     run = run_storage.create(TaskRunCreate(
-        card_id=target.card_id, source_conversation_id=None,
+        card_id=target.card_id, source_conversation_id=None, **lineage,
         # A scheduler fire has no attached session: nobody is watching to
         # sign an escalation mid-run.  Marking it headless makes the
         # scope-authorization seam fail an unsigned escalation loudly
@@ -542,9 +681,14 @@ async def _fire_one(target: _ScheduledCard) -> str:
         "last_fire_at": None, "next_fire_at": None, "run_ids": [],
     })
     rec["block_id"] = target.block.id  # in case it changed
-    rec["fires_so_far"] = int(rec.get("fires_so_far", 0)) + 1
-    rec["last_fire_at"] = _now_ms()
-    rec["next_fire_at"] = compute_next_fire(target.block, _now_ms())
+    if resume_of is None:
+        rec["fires_so_far"] = int(rec.get("fires_so_far", 0)) + 1
+        rec["last_fire_at"] = _now_ms()
+        rec["next_fire_at"] = compute_next_fire(target.block, _now_ms())
+    else:
+        # The same fire, run late: the count and the next slot stand.
+        rec["resumes_so_far"] = int(rec.get("resumes_so_far", 0)) + 1
+        rec["last_resume_at"] = _now_ms()
     rec["run_ids"] = ([run.id] + list(rec.get("run_ids", [])))[:_RUN_HISTORY_CAP]
     _write_state(target.project_id, state)
 
@@ -700,6 +844,16 @@ async def _tick_card(target: _ScheduledCard, now_ms: int) -> None:
     # Off the event loop: see the note at the fire pass in _scheduler_loop.
     state = await asyncio.to_thread(_read_state, target.project_id)
     rec = state.get(target.card_id, {})
+    # Before the slot logic, and also when the schedule has used up its
+    # runs: a fire the infrastructure held before it started is run now.
+    held = await _held_fire_to_continue(target, rec, now_ms)
+    if held is not None:
+        logger.info(
+            f"⏰ Scheduler: continuing held fire of {target.card_name!r} "
+            f"(run {held.id[:8]}, {held.held_reason}, attempt {int(held.attempt or 1) + 1})"
+        )
+        await _fire_one(target, resume_of=held)
+        return
     next_fire = rec.get("next_fire_at")
     fires_so_far = int(rec.get("fires_so_far", 0))
     if (target.block.schedule_max_runs is not None
