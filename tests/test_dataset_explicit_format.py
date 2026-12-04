@@ -87,3 +87,24 @@ async def test_override_keeps_validation(project, monkeypatch, mode, diagnostic)
     result = await tools.DatasetRegisterTool().execute(**args, _workspace_path=str(project))
     assert result.get("error") and diagnostic in result["message"], result
     assert ds.list_datasets() == []
+
+
+@pytest.mark.asyncio
+async def test_analyze_refusal_of_an_unlisted_extension_names_the_way_through(project):
+    """``analyze`` has no format argument, so its refusal of ``result.out``
+    must not say "pass format": it names dataset_register, and that route
+    reads the same file."""
+    pytest.importorskip("duckdb")
+    pytest.importorskip("sqlglot")
+    (project / "result.out").write_text("name,value\na,3\nb,4\n")
+    sql = "SELECT sum(value) AS total FROM t"
+    refused = await tools.AnalyzeTool().execute(
+        sql=sql, inputs={"t": "result.out"}, _workspace_path=str(project))
+    assert refused.get("error"), refused
+    assert "dataset_register(path=..., format=...)" in refused["message"]
+    assert "pass format explicitly" not in refused["message"]
+    registered = await tools.DatasetRegisterTool().execute(
+        path="result.out", format="csv", _workspace_path=str(project))
+    result = await tools.AnalyzeTool().execute(
+        sql=sql, inputs={"t": registered["id"]}, _workspace_path=str(project))
+    assert result["rows"] == [{"total": 7}]

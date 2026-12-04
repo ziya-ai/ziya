@@ -285,7 +285,9 @@ def _read_path(path: Path, sheet: Optional[str] = None,
         raise DatasetError(
             f"Unsupported dataset file type {ext!r}. Supported: "
             + ", ".join(sorted(TABULAR_EXTENSIONS))
-            + ". For a known tabular format, pass format explicitly."
+            + ". For tabular data under another name, register the file with "
+            "dataset_register(path=..., format=...) (csv, tsv, json, jsonl or "
+            "parquet) and query the dataset id it returns."
         )
     try:
         if ext == ".parquet":
