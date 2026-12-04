@@ -9,7 +9,7 @@
  *   saveAt     write the changed selectors at a scope (the dialog)
  *   arm        arm or disarm Exhaustive for the next question
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChatContext } from '../context/ChatContext';
 import { useProject } from '../context/ProjectContext';
 import {
@@ -36,6 +36,16 @@ export function useResearchMode(): ResearchModeHandle {
     setConversationResearchPreference,
   } = useChatContext();
   const { currentProject, updateProject } = useProject();
+  // Nested functions read the lists through refs, never by name.  This hook
+  // is mounted once per rendered message (through useSendPayload), and the
+  // event listener below lives as long as its component: a list a nested
+  // function names is kept in this render's scope, so every mounted instance
+  // would hold the conversation list as it was when that message appeared
+  // (context/__tests__/renderScopeCapture.test.ts).
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
 
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -45,9 +55,9 @@ export function useResearchMode(): ResearchModeHandle {
   }, []);
 
   const layersFor = useCallback((conversationId: string | null | undefined) => {
-    const conv = conversations.find(c => c.id === conversationId) || null;
+    const conv = conversationsRef.current.find(c => c.id === conversationId) || null;
     const folderId = conv?.folderId ?? null;
-    const folder = folderId ? (folders.find(f => f.id === folderId) || null) : null;
+    const folder = folderId ? (foldersRef.current.find(f => f.id === folderId) || null) : null;
     return {
       folder,
       conversation: (conv as any)?.researchPreference ?? null,

@@ -33,6 +33,13 @@ const GUARDED: [string, string, string[]][] = [
     [path.join(SRC, 'context', 'ChatContext.tsx'), 'ChatProvider', ['conversations', 'currentMessages']],
     [path.join(SRC, 'components', 'MUIChatHistory.tsx'), 'MUIChatHistory',
         ['conversations', 'treeDataRaw', 'treeDataVisible', 'treeData', 'flatNodes']],
+    // Mounted once per rendered message through useSendPayload, each with a
+    // window listener that lives as long as the message.  Heap snapshots of
+    // 2026-12-03: after six turns 10 of 17 live copies of an 1,843-entry
+    // conversation list were held by the listener in useResolvedModelPin,
+    // and 4 more by useResearchMode callbacks.
+    [path.join(SRC, 'hooks', 'useResolvedModelPin.ts'), 'useResolvedModelPin', ['conversations', 'folders']],
+    [path.join(SRC, 'hooks', 'useResearchMode.ts'), 'useResearchMode', ['conversations', 'folders']],
 ];
 
 describe('render-scope capture of the conversation list', () => {
@@ -74,6 +81,12 @@ describe('render-scope capture of the conversation list', () => {
         const hist = fs.readFileSync(GUARDED[1][0], 'utf8');
         for (const v of GUARDED[1][2]) {
             expect(hist).toMatch(new RegExp(`const ${v}Ref = useRef\\(${v}\\);\\n\\s*${v}Ref\\.current = ${v};`));
+        }
+        for (const [file, , names] of GUARDED.slice(2)) {
+            const hook = fs.readFileSync(file, 'utf8');
+            for (const v of names) {
+                expect(hook).toMatch(new RegExp(`const ${v}Ref = useRef\\(${v}\\);\\n\\s*${v}Ref\\.current = ${v};`));
+            }
         }
     });
 });

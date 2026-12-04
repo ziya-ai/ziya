@@ -15,7 +15,7 @@
  * Re-resolves on MODEL_PIN_CHANGED_EVENT (tab-store mutations) and when
  * the underlying records or active conversation change.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChatContext } from '../context/ChatContext';
 import { useProject } from '../context/ProjectContext';
 import {
@@ -35,6 +35,16 @@ export interface ResolvedModelPinResult {
 export function useResolvedModelPin(): ResolvedModelPinResult {
   const { conversations, folders, currentConversationId } = useChatContext();
   const { currentProject } = useProject();
+  // Nested functions read the lists through refs, never by name.  This hook
+  // is mounted once per rendered message (through useSendPayload), and the
+  // event listener below lives as long as its component: a list a nested
+  // function names is kept in this render's scope, so every mounted instance
+  // would hold the conversation list as it was when that message appeared
+  // (context/__tests__/renderScopeCapture.test.ts).
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
 
   // Bump on tab-store mutations so the memo below re-resolves.
   const [pinTick, setPinTick] = useState(0);
@@ -46,9 +56,9 @@ export function useResolvedModelPin(): ResolvedModelPinResult {
 
   const resolveFor = useCallback(
     (conversationId: string | null | undefined): ResolvedModelPin | null => {
-      const conv = conversations.find(c => c.id === conversationId) || null;
+      const conv = conversationsRef.current.find(c => c.id === conversationId) || null;
       const folderId = conv?.folderId ?? null;
-      const folder = folderId ? (folders.find(f => f.id === folderId) || null) : null;
+      const folder = folderId ? (foldersRef.current.find(f => f.id === folderId) || null) : null;
       // SAVED prefs live on the records as ``modelPreference`` (added in
       // the persistence slice; undefined until then — resolves as no-op).
       const persisted: PersistedModelPrefs = {
@@ -68,7 +78,7 @@ export function useResolvedModelPin(): ResolvedModelPinResult {
   );
 
   const activeFolderId = useMemo(() => {
-    const conv = conversations.find(c => c.id === currentConversationId);
+    const conv = conversationsRef.current.find(c => c.id === currentConversationId);
     return conv?.folderId ?? null;
   }, [conversations, currentConversationId]);
 
