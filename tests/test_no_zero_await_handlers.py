@@ -29,8 +29,15 @@ This test exists so that a 148th instance cannot land unnoticed.  The
 per-module guards (tests/test_*_not_event_loop_blocking.py) pin the modules
 that were fixed; this one covers every module, including ones that do not
 exist yet.
+
+THE INDIRECT FORM.  Counting the awaits written in the handler misses a
+handler whose only await is a coroutine in the same module that awaits
+nothing: the chain still never leaves the loop.  ``update_model_settings``
+had that shape and stalled the server on 2026-12-03 while passing the check
+above.  ``_never_suspending_handlers`` follows such awaits.
 """
 
+import ast
 from pathlib import Path
 
 from tests.test_chat_api_not_event_loop_blocking import _route_handlers
@@ -109,3 +116,136 @@ def test_detector_passes_plain_def_and_awaiting_coroutine():
     )
     got = {n: (a, w) for n, _ln, a, w in _route_handlers(src)}
     assert got == {"fine": (False, 0), "offloaded": (True, 1)}
+
+
+# -- the indirect form --------------------------------------------------------
+
+def _own_nodes(fn):
+    """AST nodes of ``fn``'s body, not descending into nested functions."""
+    stack = list(fn.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(
+            child for child in ast.iter_child_nodes(node)
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        )
+
+
+def _never_suspending_handlers(source: str):
+    """Return ``[(name, lineno)]`` for async handlers that cannot reach a
+    real await.
+
+    An ``await`` of a coroutine defined at module level in the same file
+    counts only if that coroutine can itself reach one, followed to any
+    depth.  Anything else that is awaited (``asyncio.to_thread``, a method,
+    an imported coroutine) is taken to suspend, as is ``async for``.
+    ``async with`` is not counted: taking a lock does not move the body off
+    the loop.
+    """
+    tree = ast.parse(source)
+    coroutines = {n.name: n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)}
+
+    def suspends(fn, seen=()):
+        if fn.name in seen:
+            return False
+        for node in _own_nodes(fn):
+            if isinstance(node, ast.AsyncFor):
+                return True
+            if isinstance(node, ast.Await):
+                call = node.value
+                local = (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                         and coroutines.get(call.func.id))
+                if not local or suspends(local, seen + (fn.name,)):
+                    return True
+        return False
+
+    handlers = {(name, lineno) for name, lineno, is_async, _n in _route_handlers(source)
+                if is_async}
+    return sorted(
+        (node.name, node.lineno) for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and (node.name, node.lineno) in handlers and not suspends(node)
+    )
+
+
+def test_no_handler_awaits_only_coroutines_that_never_suspend():
+    files = 0
+    offenders = []
+    for d in SCAN_DIRS:
+        for path in sorted(d.rglob("*.py")):
+            try:
+                found = _never_suspending_handlers(path.read_text(encoding="utf-8"))
+            except SyntaxError:
+                continue
+            files += 1
+            rel = path.relative_to(REPO).as_posix()
+            offenders.extend((rel, name, lineno) for name, lineno in found)
+    assert files >= MIN_FILES, f"only scanned {files} files; this guard is blind"
+    # A handler with no await at all is reported by the direct test above.
+    direct = {(p, name, ln) for p, name, ln, _a, _n in _scan()[2]}
+    offenders = [o for o in offenders if o not in direct]
+    assert offenders == [], (
+        "These HTTP handlers await only coroutines in their own module that "
+        "never suspend (or only take an 'async with'), so the whole chain "
+        "runs ON the event loop:\n"
+        + "\n".join(f"  {p}:{ln} {name}" for p, name, ln in offenders)
+        + "\n\nRemedy: move the synchronous body into a plain function and "
+        "'await asyncio.to_thread(...)' it from the coroutine."
+    )
+
+
+_LOCKED_SHAPE = (
+    "import asyncio\n"
+    "router = None\n"
+    "_lock = asyncio.Lock()\n"
+    "@router.post('/settings')\n"
+    "async def update(settings):\n"
+    "    async with _lock:\n"
+    "        return await _update_locked(settings)\n"
+    "async def _update_locked(settings):\n"
+    "    BODY\n"
+)
+
+
+def test_indirect_detector_flags_the_model_settings_shape():
+    src = _LOCKED_SHAPE.replace("BODY", "return reinitialise(settings)")
+    assert _never_suspending_handlers(src) == [("update", 5)]
+    # The direct check counts the 'async with' and the await and passes it.
+    assert _route_handlers(src) == [("update", 5, True, 2)]
+
+
+def test_indirect_detector_passes_once_the_chain_offloads():
+    src = _LOCKED_SHAPE.replace(
+        "BODY", "return await asyncio.to_thread(reinitialise, settings)")
+    assert _never_suspending_handlers(src) == []
+
+
+def test_indirect_detector_follows_chains_and_survives_recursion():
+    src = (
+        "import asyncio\n"
+        "router = None\n"
+        "@router.get('/chain')\n"
+        "async def chain():\n"
+        "    return await _hop()\n"
+        "async def _hop():\n"
+        "    return await _leaf()\n"
+        "async def _leaf():\n"
+        "    return open('f').read()\n"
+        "@router.get('/loop')\n"
+        "async def loop(n):\n"
+        "    return await _again(n)\n"
+        "async def _again(n):\n"
+        "    return await _again(n - 1) if n else 0\n"
+        "@router.get('/lock-only')\n"
+        "async def lock_only():\n"
+        "    async with _lock:\n"
+        "        return open('f').read()\n"
+        "@router.get('/method')\n"
+        "async def method(request):\n"
+        "    return await request.json()\n"
+        "@router.get('/sync')\n"
+        "def sync():\n"
+        "    return open('f').read()\n"
+    )
+    assert _never_suspending_handlers(src) == [("chain", 4), ("lock_only", 16), ("loop", 11)]

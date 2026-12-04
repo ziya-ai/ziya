@@ -947,7 +947,10 @@ class RetryingChatBedrock(Runnable):
                     
                     # Force a fresh connection by reinitializing the model
                     try:
-                        fresh_model = ModelManager.initialize_model(force_reinit=True)
+                        # Off the loop: the reinit builds a boto3 session and
+                        # can make account data-retention round trips.
+                        fresh_model = await asyncio.to_thread(
+                            ModelManager.initialize_model, force_reinit=True)
                         if fresh_model:
                             self.model = fresh_model
                             logger.info("Successfully created fresh model connection for token throttling retry")
