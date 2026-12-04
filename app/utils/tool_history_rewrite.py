@@ -780,6 +780,14 @@ def plan_folds(history: List[Any],
     set is a prefix that only extends, so a span folded once stays folded
     and its placeholder bytes stay in the cached prompt prefix.
 
+    Under pressure the grace yields: when the spans past it do not bring
+    the projection under the low-water mark, spans inside it fold too,
+    oldest first, except those of the newest assistant message (the reply
+    the next question answers).  A conversation whose last two turns are
+    long tool hunts otherwise folded nothing however full it was
+    (2026-12-04: six foldable spans, 928k characters, all inside the grace,
+    sent at 99.6% of the window and refused one tool call later).
+
     Pure; returns ``{}`` when disabled.
     """
     if not settings.enabled:
@@ -790,38 +798,53 @@ def plan_folds(history: List[Any],
             return {}
         if pressure.tokens < ratio * pressure.limit:
             return {}
+    plan, within_grace = _fold_candidates(history, settings, yield_grace=ratio > 0)
+    if ratio <= 0 or not (plan or within_grace):
+        return plan
+    # Oldest first (history order == dict insertion order; every span inside
+    # the grace is newer than every span past it), stopping once the
+    # projected size is under the low-water mark.
+    target = max(0.0, ratio - FOLD_PRESSURE_HYSTERESIS) * pressure.limit
+    remaining = float(pressure.tokens)
+    chosen: Dict[Tuple[int, int], FoldSpan] = {}
+    for key, span in list(plan.items()) + list(within_grace.items()):
+        if remaining <= target:
+            break
+        chosen[key] = span
+        remaining -= _saved_tokens(fold_saving_chars(span), pressure)
+    return chosen
+
+
+def _fold_candidates(history: List[Any], settings: FoldSettings, *, yield_grace: bool
+                     ) -> Tuple[Dict[Tuple[int, int], FoldSpan], Dict[Tuple[int, int], FoldSpan]]:
+    """``(past, within)``: structurally foldable spans past the grace period
+    and, with ``yield_grace``, those inside it, each in history order.  The
+    newest assistant message is never a candidate inside the grace, and a
+    message carrying ``foldPinned`` is never a candidate."""
     n = len(history)
     humans_after = [0] * (n + 1)   # human messages strictly after index i
     for i in range(n - 1, -1, -1):
         msg = history[i]
         is_human = isinstance(msg, dict) and msg.get("type") in _HUMAN_TYPES
         humans_after[i] = humans_after[i + 1] + (1 if is_human else 0)
-
-    plan: Dict[Tuple[int, int], FoldSpan] = {}
+    newest = max((i for i, m in enumerate(history)
+                  if isinstance(m, dict) and m.get("type") in _ASSISTANT_TYPES), default=-1)
+    past: Dict[Tuple[int, int], FoldSpan] = {}
+    within: Dict[Tuple[int, int], FoldSpan] = {}
     for mi, msg in enumerate(history):
         if not (isinstance(msg, dict) and msg.get("type") in _ASSISTANT_TYPES):
             continue
         if msg.get("foldPinned"):
             continue
-        if humans_after[mi + 1] < settings.grace_turns:
+        in_grace = humans_after[mi + 1] < settings.grace_turns
+        if in_grace and (not yield_grace or mi == newest):
             continue
+        into = within if in_grace else past
         for si, text in enumerate(_text_segments(msg.get("content"))):
             span = classify_fold(text, settings)
             if span is not None:
-                plan[(mi, si)] = span
-    if ratio <= 0 or not plan:
-        return plan
-    # Oldest first (history order == dict insertion order), stopping once
-    # the projected size is under the low-water mark.
-    target = max(0.0, ratio - FOLD_PRESSURE_HYSTERESIS) * pressure.limit
-    remaining = float(pressure.tokens)
-    chosen: Dict[Tuple[int, int], FoldSpan] = {}
-    for key, span in plan.items():
-        if remaining <= target:
-            break
-        chosen[key] = span
-        remaining -= _saved_tokens(fold_saving_chars(span), pressure)
-    return chosen
+                into[(mi, si)] = span
+    return past, within
 
 
 def fold_alternates(history: List[Any], settings: FoldSettings,
@@ -833,13 +856,16 @@ def fold_alternates(history: List[Any], settings: FoldSettings,
 
     For overflow recovery (app/utils/overflow_resend.py): when the provider
     refuses a request, the rendered span is found in the live message list
-    and replaced by the placeholder.  Eligibility is the structural rule and
-    the grace period, without the pressure gate.  A span holding a body that
-    an elided earlier result points at (``standins``) is left out: folding
-    it would remove the only copy in view.  Pure."""
+    and replaced by the placeholder.  Eligibility is the structural rule,
+    without the pressure gate; the grace yields as it does under pressure in
+    ``plan_folds`` (a refused request is the most pressure there is), so
+    only the newest assistant message is kept whole.  A span holding a body
+    that an elided earlier result points at (``standins``) is left out:
+    folding it would remove the only copy in view.  Pure."""
     if not settings.enabled:
         return []
-    every = plan_folds(history, replace(settings, pressure_ratio=0.0), None)
+    past, within = _fold_candidates(history, settings, yield_grace=True)
+    every = {**past, **within}
     out: List[Tuple[str, str, str]] = []
     for (mi, si), span in every.items():
         if (mi, si) in folds or (standins and (mi, si) in standins):
