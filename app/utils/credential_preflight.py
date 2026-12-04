@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -51,6 +52,12 @@ NO_CREDENTIAL_ENDPOINTS = frozenset({"local"})
 
 _lock = threading.Lock()
 _cache: Dict[str, Tuple[bool, str, float]] = {}
+
+# The check's own request timing out, as botocore and urllib3 word it.  Such
+# a check did not reach the service that judges the credential.
+_CHECK_TIMED_OUT = re.compile(
+    r"timeout on endpoint url|(?:read|connect|connection)\s+timed out"
+    r"|connection to \S+ timed out", re.I)
 
 
 def skipped() -> bool:
@@ -149,7 +156,7 @@ def credential_failure(endpoint: Optional[str]) -> Optional[str]:
             _cache[endpoint] = (True, raw, now)
         return None
     from app.utils.infra_errors import is_network_failure_text
-    if is_network_failure_text(raw):
+    if is_network_failure_text(raw) or _CHECK_TIMED_OUT.search(raw or ""):
         logger.debug(f"credential probe after read timeout hit the network, not verified: {raw}")
         return None
     with _lock:

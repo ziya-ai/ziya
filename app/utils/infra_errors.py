@@ -68,12 +68,18 @@ INFRA_MESSAGE = re.compile(
 #   - botocore connection classes are matched by lowercased type name
 #     ("endpointconnectionerror", "connecttimeouterror", "readtimeouterror")
 #     because infra_kind() feeds the type name into the text it checks.
+#   - "connect timeout on endpoint url": botocore's message when packets
+#     are dropped (a network switch, VPN down, a link outage).  The auth
+#     providers report str(e) only, so the type name above never reached
+#     the text; a credential check that could not connect was read as an
+#     expired credential (audit, 2026-12-02).
 NETWORK_FAILURE_INDICATORS = (
     "no such host", "dial tcp", "lookup ", "i/o timeout",
     "context deadline exceeded", "temporary failure in name resolution",
     "name or service not known", "connection refused", "connection reset",
     "connection aborted", "network is unreachable",
-    "could not connect to the endpoint", "endpointconnectionerror",
+    "could not connect to the endpoint", "connect timeout on endpoint url",
+    "endpointconnectionerror",
     "connecttimeouterror", "readtimeouterror", "unsupported protocol scheme",
     "failed to initialize iibs client", "request to idp url",
     "tls handshake timeout", "no route to host",
