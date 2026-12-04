@@ -38,11 +38,14 @@ _INSTALL_EXTENSIONS_DIR = os.path.realpath(os.path.join(_INSTALL_APP_ROOT, "exte
 # A hard floor like the extension directory above: refused before any allow
 # rule, YOLO, direct_write_mode or task-scope grant.  Server code writes
 # them with ordinary file I/O, which no write-policy check sits in front of.
+# ``.ziya/consent-grants.json`` is a file, not a directory: the standing
+# approvals a person gave (app/utils/consent_grants.py).  A tool that could
+# write it could approve its own later calls.
 # Entries are project-relative, except ``~/.ziya/`` which means the Ziya
 # home (ZIYA_HOME when set).  A constant rather than a policy key so no
 # user or project override can remove an entry.
 SERVER_ONLY_PATHS = (".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/",
-                     "~/.ziya/tool_results/")
+                     "~/.ziya/tool_results/", ".ziya/consent-grants.json")
 SERVER_ONLY_REASON = (
     "holds records only the Ziya server writes (server_only_paths); "
     "no write policy setting makes it writable by tools."

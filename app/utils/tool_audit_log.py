@@ -88,6 +88,24 @@ def _ensure_log_dir() -> Optional[Path]:
     return _LOG_DIR
 
 
+# Characters of a value examined for credentials before it is cut for the log.
+_REDACT_WINDOW = 4000
+
+
+def _redact(text: str) -> str:
+    """``text`` without the credential shapes app/shadow/redaction.py knows.
+
+    This log is plaintext and is not pruned, so a token in a command line or
+    a URL would otherwise stay in it.  The command-line ``-pSECRET`` rule is
+    not applied: it would also rewrite ``mkdir -pv`` and ``cp -pR``.  Never
+    raises."""
+    try:
+        from app.shadow.redaction import redact_text
+        return redact_text(text)
+    except Exception:
+        return text
+
+
 def log_tool_execution(
     tool_name: str,
     args: Dict[str, Any],
@@ -123,7 +141,7 @@ def log_tool_execution(
         for k, v in (args or {}).items():
             if k.startswith("_"):
                 continue  # Skip internal params like _workspace_path
-            s = str(v)
+            s = _redact(str(v)[:_REDACT_WINDOW])
             safe_args[k] = s[:500] if len(s) > 500 else s
 
         entry = {
@@ -138,7 +156,7 @@ def log_tool_execution(
             "conversation_id": conversation_id or "",
             "tool_use_id": tool_use_id,
             "verified": verified,
-            "error": error_message[:200] if error_message else "",
+            "error": _redact(error_message[:_REDACT_WINDOW])[:200] if error_message else "",
             "ms": round(duration_ms, 1),
         }
         # NF-006/008: attach co-presence snapshot only when capture is enabled.

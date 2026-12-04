@@ -50,7 +50,8 @@ DENIED = [".ziya/ledger/obs.jsonl", ".ziya/jobs/j1/manifest.json", ".ziya/ledger
 
 def test_listed_entries():
     assert set(SERVER_ONLY_PATHS) == {
-        ".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/", "~/.ziya/tool_results/"}
+        ".ziya/ledger/", ".ziya/jobs/", "~/.ziya/datasources/", "~/.ziya/tool_results/",
+        ".ziya/consent-grants.json"}
 
 
 class TestManager:
@@ -102,6 +103,34 @@ class TestManager:
         assert ok
 
 
+class TestConsentGrantsFile:
+    """The standing approvals a person gave.  A tool that could write the
+    file could approve its own later calls (security review, 2026-12)."""
+
+    GRANTS = ".ziya/consent-grants.json"
+
+    def test_tools_cannot_write_it(self, pm, root, monkeypatch):
+        assert not pm.is_write_allowed(self.GRANTS, root)
+        ok, reason = pm.check_write(self.GRANTS, root)
+        assert not ok and "server" in reason.lower()
+        pm._policy["direct_write_mode"] = "all_files"
+        assert not pm.is_direct_write_allowed(self.GRANTS, root, file_exists=False)[0]
+        monkeypatch.setenv("ZIYA_YOLO_MODE", "1")
+        assert _check_write_allowed(self.GRANTS, root) != ""
+        assert "server" in write_grants.floor_reason(self.GRANTS, root).lower()
+        # Files beside it are ordinary scratch files.
+        assert pm.is_write_allowed(".ziya/consent-grants-notes.json", root)
+        assert _check_write_allowed(".ziya/consent-notes.md", root) == ""
+
+    def test_the_server_still_stores_and_reads_grants(self, root):
+        from app.utils.consent_grants import GrantStore
+        GrantStore().remember("project", "git", "commit", None, root, "a person approved this")
+        assert os.path.isfile(os.path.join(root, self.GRANTS))
+        fresh = GrantStore()
+        assert fresh.covers("git", "commit", "any-conversation", root)
+        assert not fresh.covers("git", "push", "any-conversation", root)
+
+
 class TestFileWriteSink:
     def test_refused_even_in_yolo(self, root, monkeypatch):
         monkeypatch.setenv("ZIYA_YOLO_MODE", "1")
@@ -132,6 +161,8 @@ class TestShellSink:
         assert checker.check("echo hi > .ziya/notes.md", split)[0]
         assert not checker.check("echo hi > .ziya/ledger/obs.jsonl", split)[0]
         assert not checker.check("rm .ziya/jobs/j1/manifest.json", split)[0]
+        assert not checker.check("echo '{}' > .ziya/consent-grants.json", split)[0]
+        assert not checker.check("cp /tmp/forged.json .ziya/consent-grants.json", split)[0]
 
     def test_task_scope_cannot_reopen(self, checker, split, root):
         checker.set_task_scope({"project_root": root,

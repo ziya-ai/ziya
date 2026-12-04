@@ -41,6 +41,12 @@ from typing import Any, Dict, Optional
 _DEFAULT_PUBLIC_KEY_PATH = "/etc/ziya/approve_ed25519.pub"
 _DEFAULT_PRIVATE_KEY_PATH = "/etc/ziya/approve_ed25519"
 
+# Names the public verification key (tests, non-standard installs).  For a
+# server subprocess the manager sets or deletes it at spawn from its own
+# environment (MCPManager._apply_escalation_overlay): the path is the
+# verifier's trust anchor, so it must not come from the server's config.
+PUBLIC_KEY_ENV_KEY = "ZIYA_APPROVE_PUBKEY"
+
 
 def public_key_path() -> str:
     """Resolve the public-key path at call time (not import time).
@@ -49,7 +55,7 @@ def public_key_path() -> str:
     constant at import lets the location be overridden after import (tests,
     non-standard installs) and avoids a frozen-at-import coupling bug.
     """
-    return os.environ.get("ZIYA_APPROVE_PUBKEY", _DEFAULT_PUBLIC_KEY_PATH)
+    return os.environ.get(PUBLIC_KEY_ENV_KEY, _DEFAULT_PUBLIC_KEY_PATH)
 
 
 def private_key_path() -> str:

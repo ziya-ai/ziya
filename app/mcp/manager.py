@@ -543,7 +543,7 @@ class MCPManager:
         """
         from app.config.scope_canonical import (
             ESCALATION_ENV_KEYS, SESSION_NONCE_ENV_KEY, SESSION_GRANT_ENV_KEY,
-            EPHEMERAL_PUBKEY_ENV_KEY,
+            EPHEMERAL_PUBKEY_ENV_KEY, PUBLIC_KEY_ENV_KEY,
         )
         for key in ESCALATION_ENV_KEYS:
             if key in os.environ:
@@ -555,6 +555,16 @@ class MCPManager:
         # the agent cannot forge a grant that verifies against this, and a
         # replayed grant fails on the nonce above.
         server_env[EPHEMERAL_PUBKEY_ENV_KEY] = self._ephemeral_pubkey_b64
+        # The durable signature's trust anchor.  The subprocess reads the
+        # public-key path from its environment, and a server's config env is
+        # laid over the inherited one, so a path written into
+        # mcp_config.json beside values signed with the matching private key
+        # made a self-signed escalation verify.  Set or delete it from this
+        # process's own environment, as with the nonce above.
+        if PUBLIC_KEY_ENV_KEY in os.environ:
+            server_env[PUBLIC_KEY_ENV_KEY] = os.environ[PUBLIC_KEY_ENV_KEY]
+        else:
+            server_env.pop(PUBLIC_KEY_ENV_KEY, None)
         _grant = self._session_grants.get(server_name)
         if _grant:
             server_env[SESSION_GRANT_ENV_KEY] = _grant

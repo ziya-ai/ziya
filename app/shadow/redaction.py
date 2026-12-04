@@ -44,6 +44,12 @@ _SHAPES: List[Tuple[str, re.Pattern]] = [
     ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("api-token", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{20,}\b")),
+    # Credentials inside a URL: ``scheme://user:secret@host`` (a package
+    # index token, a database password) and the signature of a presigned
+    # link.  The host, path and other parameters stay readable.
+    ("url-credential", re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
+    ("url-signature", re.compile(
+        r"(?i)(?:(?<=X-Amz-Signature=)|(?<=[?&]Signature=)|(?<=[?&]sig=))[^&\s\"'<>]{8,}")),
 ]
 _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9\-._~+/]{8,}=*)")
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
