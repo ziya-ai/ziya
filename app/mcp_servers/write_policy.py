@@ -6,6 +6,7 @@ checks: in-place flags, redirection, destructive commands, interpreter heuristic
 """
 
 import fnmatch
+import itertools
 import os
 import re
 import shlex
@@ -69,6 +70,27 @@ _CWD_STATE: ContextVar[Optional[_CwdState]] = ContextVar(
 )
 
 
+# An expansion whose value is not known when the command is checked
+# (``$X`` set by ``read`` or in a branch, ``$(cmd)``, ``$1``) is written into
+# the judged text as OPEN + name + CLOSE; the name is empty for a command
+# substitution.  The shell server's ``_mark_unresolved_expansions`` writes
+# them.  A write target that STARTS with one is refused: the expansion
+# decides where the path is rooted.  Later in a path it is judged as text.
+UNRESOLVED_OPEN = '\ue000'
+UNRESOLVED_CLOSE = '\ue001'
+_UNRESOLVED_RE = re.compile(
+    UNRESOLVED_OPEN + '([^' + UNRESOLVED_CLOSE + ']*)' + UNRESOLVED_CLOSE)
+
+# A segment that reads a multi-valued variable (a ``for`` loop variable) is
+# judged once per value, up to this many readings.
+_MAX_SEGMENT_VARIANTS = 256
+
+
+def _show(text: str) -> str:
+    """*text* with unresolved-expansion markers written as the shell text."""
+    return _UNRESOLVED_RE.sub(lambda m: '$' + (m.group(1) or '(...)'), text)
+
+
 class ShellWriteChecker:
     def __init__(self, pm: WritePolicyManager):
         self.pm = pm
@@ -78,6 +100,18 @@ class ShellWriteChecker:
         # cannot import it directly (the server imports this module). When
         # unset, bodies are opaque to the write policy.
         self.subst_fn: Optional[Callable[[str], List[str]]] = None
+        # Literal shell variables, wired by the shell server for the same
+        # reason: ``vars_fn(command)`` returns the names whose value is a
+        # known literal word wherever they are read, and
+        # ``expand_fn(segment, values)`` writes those values into a segment.
+        # When unset, ``$D`` in a write target is judged as the text ``$D``.
+        # A value may also be a list: every word the variable can hold (a
+        # ``for`` loop variable).  ``mark_fn(segment)`` marks what is still
+        # an expansion after that (UNRESOLVED_OPEN); when unset, such a
+        # target is judged as text.
+        self.vars_fn: Optional[Callable[[str], Dict[str, Any]]] = None
+        self.expand_fn: Optional[Callable[[str, Dict[str, str]], str]] = None
+        self.mark_fn: Optional[Callable[[str], str]] = None
         # Reset the context's task scope at construction. Previously the
         # scope was an instance attribute initialized to {}, so a fresh
         # checker always started with no grant. Moving the state to a
@@ -149,12 +183,56 @@ class ShellWriteChecker:
         bodies from a segment; each body is validated as a command in its
         own right, starting from the enclosing segment's working directory.
         Without an extractor bodies are not inspected.
+
+        A variable the command sets to a literal (``D=/x/y; mkdir -p $D``)
+        is replaced by its value first, so the target judged is the path
+        the shell will write.  A ``for`` loop variable is read as each of
+        its words in turn.  A target that starts with an expansion whose
+        value is still not known is refused.
         """
-        return self._check(command, split_fn, subst_fn or self.subst_fn, None)
+        lit_vars: Dict[str, str] = {}
+        loop_vars: Dict[str, List[str]] = {}
+        if self.vars_fn is not None and self.expand_fn is not None:
+            try:
+                found = self.vars_fn(command) or {}
+            except Exception:
+                found = {}
+            for name, value in found.items():
+                values = [value] if isinstance(value, str) else list(value)
+                if len(values) == 1:
+                    lit_vars[name] = values[0]
+                elif values:
+                    loop_vars[name] = values
+        ok, reason = self._check(command, split_fn, subst_fn or self.subst_fn,
+                                 None, lit_vars, loop_vars)
+        return ok, _show(reason)
+
+    def _judged_texts(self, seg: str,
+                      loop_vars: Optional[Dict[str, List[str]]]) -> List[str]:
+        """The readings of *seg* the checks run on.
+
+        One per combination of the multi-valued variables it reads, each
+        with what is still an expansion marked.
+        """
+        texts = [seg]
+        if loop_vars and self.expand_fn is not None:
+            names = [n for n in loop_vars if re.search(
+                r'\$\{?' + re.escape(n) + r'(?![A-Za-z0-9_])', seg)]
+            count = 1
+            for n in names:
+                count *= len(loop_vars[n])
+            if names and count <= _MAX_SEGMENT_VARIANTS:
+                texts = [self.expand_fn(seg, dict(zip(names, combo)))
+                         for combo in itertools.product(*(loop_vars[n] for n in names))]
+        if self.mark_fn is not None:
+            texts = [self.mark_fn(t) for t in texts]
+        return texts
 
     def _check(self, command: str, split_fn: Callable,
                subst_fn: Optional[Callable[[str], List[str]]],
-               start: "Optional[_CwdState]") -> Tuple[bool, str]:
+               start: "Optional[_CwdState]",
+               lit_vars: Optional[Dict[str, str]] = None,
+               loop_vars: Optional[Dict[str, List[str]]] = None) -> Tuple[bool, str]:
         # Heredoc bodies are stdin *data*, not commands. Strip them before
         # splitting so body lines containing words like ``rm`` or ``sudo``
         # aren't mistaken for command segments.
@@ -182,6 +260,8 @@ class ShellWriteChecker:
                 op = op or ""
                 if segments and not op:
                     op = ";"
+                if lit_vars:
+                    seg = self.expand_fn(seg, lit_vars)
                 segments.append((op, seg))
         # The executor applies ``cd`` in-process, so a relative write target
         # after one resolves against the new directory, not the project
@@ -193,10 +273,16 @@ class ShellWriteChecker:
         try:
             for (_op, seg), state in zip(segments, states):
                 _CWD_STATE.set(state)
-                for fn in (self._always_blocked, self._destructive,
-                           self._inplace_edit, self._interpreter,
-                           self._redirection):
-                    ok, reason = fn(seg)
+                for text in self._judged_texts(seg, loop_vars):
+                    # ``do cp a b``, ``FOO=1 cp a b`` and ``/bin/cp a b`` all
+                    # run cp; the checks below read the first word.
+                    cmd = _command_text(text)
+                    for fn in (self._always_blocked, self._destructive,
+                               self._inplace_edit, self._interpreter):
+                        ok, reason = fn(cmd) if cmd else (True, "")
+                        if not ok:
+                            return False, reason
+                    ok, reason = self._redirection(text)
                     if not ok:
                         return False, reason
                 # A substitution body is a command the segment runs (in a
@@ -208,7 +294,8 @@ class ShellWriteChecker:
                     for body in subst_fn(seg):
                         if not body.strip():
                             continue
-                        ok, reason = self._check(body, split_fn, subst_fn, state)
+                        ok, reason = self._check(body, split_fn, subst_fn, state,
+                                                 lit_vars, loop_vars)
                         if not ok:
                             return False, f"(in command substitution) {reason}"
         finally:
@@ -218,7 +305,9 @@ class ShellWriteChecker:
         # those commands have not been seen yet.  Judged from the project
         # root rather than the heredoc's segment cwd: the conservative
         # direction (a relative target can only be refused, never admitted,
-        # by that simplification).
+        # by that simplification).  No literal variables either: the
+        # analysis that found them did not read heredoc bodies, so a body
+        # that runs before the assignment would be given the later value.
         for body in _heredoc_body_commands(command):
             if body.strip():
                 ok, reason = self._check(body, split_fn, subst_fn, None)
@@ -252,6 +341,9 @@ class ShellWriteChecker:
             return False, f"Command '{tok[0]}' requires a target path."
         for t in targets:
             if not self._is_write_allowed(t):
+                why = self._unresolved_reason(t)
+                if why:
+                    return False, f"'{tok[0]} {t}' blocked. {why}"
                 return False, (f"'{tok[0]} {t}' blocked — use git diffs for project file changes."
                                + self._target_detail(t) + self._writable_hint(t))
         return True, ""
@@ -285,6 +377,10 @@ class ShellWriteChecker:
                 return False, f"In-place editing with '{prog} {matched_flag}' is not allowed. Use git diffs."
             for t in targets:
                 if not self._is_write_allowed(t):
+                    why = self._unresolved_reason(t)
+                    if why:
+                        return False, (f"In-place editing with '{prog} {matched_flag}' "
+                                       f"targeting '{t}' is not allowed. {why}")
                     return False, (
                         f"In-place editing with '{prog} {matched_flag}' targeting '{t}' is not allowed. "
                         f"Use git diffs, or target a path approved by write policy."
@@ -394,6 +490,9 @@ class ShellWriteChecker:
                     if i < ln:
                         target, end = _extract_target(command, i)
                         if target and not self._is_write_allowed(target):
+                            why = self._unresolved_reason(target)
+                            if why:
+                                return False, f"Redirection to '{target}' blocked. {why}"
                             return False, (f"Redirection to '{target}' blocked."
                                            + self._target_detail(target)
                                            + self._writable_hint(target))
@@ -423,6 +522,8 @@ class ShellWriteChecker:
         # handling in shell_server.py).
         if _is_special_device(target_path):
             return True
+        if self._unresolved_reason(target_path):
+            return False
         candidates = self._resolve_targets(target_path)
         if candidates is None:
             return False
@@ -436,6 +537,27 @@ class ShellWriteChecker:
                 continue
             return False
         return True
+
+    @staticmethod
+    def _unresolved_reason(target_path: str) -> str:
+        """Why *target_path* cannot be judged, when it starts with an
+        expansion whose value is not known; else ``""``.
+
+        ``$D/x`` is ``/etc/x`` or ``../x`` depending on ``$D``, so the text
+        says nothing about where the write lands.
+        """
+        m = _UNRESOLVED_RE.match((target_path or "").strip().strip("'\""))
+        if not m:
+            return ""
+        name = m.group(1)
+        if not name:
+            return ("The path starts with a command substitution, whose output is "
+                    "not known when the command is checked. Write the path out.")
+        tail = ""
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
+            tail = f", or set it first as a statement of its own ({name}=<path>;)"
+        return (f"The path starts with ${name}, whose value is not known when the "
+                f"command is checked. Write the path out{tail}.")
 
     def _resolve_targets(self, target_path: str) -> Optional[List[str]]:
         """Absolute path(s) *target_path* may denote in the current segment.
@@ -986,6 +1108,124 @@ def _inplace_targets(prog: str, tok: List[str]) -> List[str]:
     if script_given:
         return operands
     return operands[1:] if len(operands) > 1 else []
+
+
+# Words that may stand between the start of a segment and the command it
+# runs.  Segments are split on ``;``, newlines, ``&&``, ``||`` and ``|``, so
+# a loop or branch body arrives as ``do cp a b`` / ``then rm x``.
+_SEGMENT_KEYWORDS = frozenset({
+    'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until',
+    '{', '}', '!', 'esac',
+})
+_ENV_PREFIX_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
+
+
+def _first_raw_word(text: str) -> str:
+    """The first whitespace-delimited word of *text*, quotes intact.
+
+    Whitespace inside quotes, backticks or ``$(...)`` does not end the word.
+    """
+    i, n = 0, len(text)
+    in_sq = in_dq = in_bt = False
+    depth = 0
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            in_sq = ch != "'"
+        elif ch == '\\' and i + 1 < n:
+            i += 1
+        elif in_bt:
+            in_bt = ch != '`'
+        elif ch == '`':
+            in_bt = True
+        elif ch == '"':
+            in_dq = not in_dq
+        elif ch == "'" and not in_dq:
+            in_sq = True
+        elif ch == '(' and (depth or text[i - 1:i] == '$'):
+            depth += 1
+        elif ch == ')' and depth:
+            depth -= 1
+        elif ch.isspace() and not in_dq and not depth:
+            break
+        i += 1
+    return text[:i]
+
+
+def _after_case_pattern(text: str) -> Optional[str]:
+    """What follows the first unquoted ``)`` in *text*; None without one."""
+    in_sq = in_dq = False
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            in_sq = ch != "'"
+        elif ch == '\\':
+            i += 1
+        elif ch == "'" and not in_dq:
+            in_sq = True
+        elif ch == '"':
+            in_dq = not in_dq
+        elif ch == ')' and not in_dq:
+            return text[i + 1:]
+        i += 1
+    return None
+
+
+def _command_text(seg: str) -> str:
+    """*seg* from the command it runs onward, or ``""`` when it runs none.
+
+    The checks read a segment's first word as the command.  That word is
+    not the command in ``do cp a b``, ``if cp a b``, ``FOO=1 cp a b``,
+    ``x) cp a b`` (a ``case`` branch) or ``(cp a b``, and ``/bin/cp`` is
+    cp.  Shell keywords, ``NAME=value`` prefixes, ``case`` patterns and
+    subshell parentheses are dropped, and a command word given as a path
+    is reduced to its base name: a file named like a destructive command
+    has its targets checked whichever directory it is in.  A ``for`` or
+    ``select`` header is data and runs nothing.  Wrappers that run another
+    command (``time``, ``timeout``, ``xargs``, ``find -exec``, ``bash -c``)
+    are not followed.
+    """
+    rest = seg.strip()
+    raw = after = ""
+    while rest:
+        opened = rest.lstrip('(').lstrip()
+        if opened != rest:
+            rest = opened
+            continue
+        raw = _first_raw_word(rest)
+        after = rest[len(raw):].lstrip()
+        if raw in ('for', 'select'):
+            return ""
+        if raw == 'case':
+            # case WORD in [PATTERN) command]
+            subject = _first_raw_word(after)
+            tail = after[len(subject):].lstrip()
+            if _first_raw_word(tail) != 'in':
+                return ""
+            rest = (_after_case_pattern(tail[2:]) or "").strip()
+        elif raw == 'function':
+            rest = after[len(_first_raw_word(after)):].lstrip()
+        elif raw in _SEGMENT_KEYWORDS or _ENV_PREFIX_RE.match(raw):
+            rest = after
+        elif raw.endswith(')') and '(' not in raw:
+            rest = after                    # ``pattern) command``
+        elif after.startswith(')'):
+            rest = after[1:].lstrip()       # ``pattern ) command``
+        else:
+            break
+    else:
+        return ""
+    try:
+        parts = shlex.split(raw)
+    except ValueError:
+        parts = []
+    word = parts[0] if len(parts) == 1 else raw
+    if '/' in word and not any(c in word for c in '$`*?[' + UNRESOLVED_OPEN):
+        word = os.path.basename(word.rstrip('/')) or word
+    if word != raw and (not word or re.search(r'[\s\'"\\]', word)):
+        word = shlex.quote(word)
+    return word + (' ' + after if after else '')
 
 
 def _tokenize(cmd: str) -> List[str]:

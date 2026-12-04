@@ -809,6 +809,155 @@ def _find_substitution_spans(command: str) -> list:
     return spans
 
 
+_VAR_REF_RE = re.compile(
+    r'\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})')
+
+
+def _substitute_literal_vars(text: str, values: dict) -> str:
+    """Replace ``$NAME`` / ``${NAME}`` in *text* with a known literal value.
+
+    *values* comes from ``ShellServer._literal_command_vars``: every value
+    is one literal word, so the result tokenizes exactly as the shell's
+    expansion would.  A reference is left alone where the shell would not
+    expand it: inside single quotes, after a backslash, and in ``$$NAME``
+    (the PID followed by text).  Command-substitution bodies are copied
+    unchanged: quoting starts over inside ``$(...)``, so the caller
+    substitutes each body separately.
+    """
+    if not values or '$' not in text:
+        return text
+    bodies = {s: e for s, e, _body, _kind in _find_substitution_spans(text)}
+    out = []
+    i, n = 0, len(text)
+    in_sq = in_dq = False
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            in_sq = ch != "'"
+        elif i in bodies:
+            out.append(text[i:bodies[i]])
+            i = bodies[i]
+            continue
+        elif ch == '\\' and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch == "'" and not in_dq:
+            in_sq = True
+        elif ch == '"':
+            in_dq = not in_dq
+        elif ch == '$':
+            if text.startswith('$$', i):
+                out.append('$$')
+                i += 2
+                continue
+            m = _VAR_REF_RE.match(text, i)
+            name = (m.group(1) or m.group(2)) if m else None
+            if name in values:
+                out.append(values[name])
+                i = m.end()
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+# ``$NAME``, ``${...}`` in any form, and the positional ``$1`` / ``$@`` / ``$*``.
+# ``$$``, ``$?``, ``$#`` and ``$!`` are numbers and cannot move a path.
+_LIVE_EXPANSION_RE = re.compile(
+    r'\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([^}]*)\}|([0-9@*]))')
+
+
+def _mark_unresolved_expansions(text: str) -> str:
+    """Replace each expansion the shell would still perform in *text*.
+
+    Run after ``_substitute_literal_vars``, so what is left has no value
+    the write policy can know: a variable that is not provably literal, a
+    ``${...}`` form, a positional parameter, a command substitution.  Each
+    becomes UNRESOLVED_OPEN + name + UNRESOLVED_CLOSE (no name for a
+    substitution), which holds no quote, space or operator, so the marked
+    text tokenizes as the shell's words do.  The policy refuses a write
+    target that starts with one.  Single-quoted and escaped text is copied:
+    ``'$D'`` names a file called ``$D``.
+    """
+    if '$' not in text and '`' not in text:
+        return text
+    bodies = {s: e for s, e, _body, _kind in _find_substitution_spans(text)}
+    out = []
+    i, n = 0, len(text)
+    in_sq = in_dq = False
+    while i < n:
+        ch = text[i]
+        if in_sq:
+            in_sq = ch != "'"
+        elif i in bodies:
+            out.append(UNRESOLVED_OPEN + UNRESOLVED_CLOSE)
+            i = bodies[i]
+            continue
+        elif ch == '\\' and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch == "'" and not in_dq:
+            in_sq = True
+        elif ch == '"':
+            in_dq = not in_dq
+        elif ch == '$':
+            if text.startswith('$$', i):
+                out.append('$$')
+                i += 2
+                continue
+            m = _LIVE_EXPANSION_RE.match(text, i)
+            if m:
+                inner = re.match(r'[#!]?([A-Za-z_][A-Za-z0-9_]*)', m.group(2) or '')
+                name = m.group(1) or m.group(3) or (inner.group(1) if inner else '{}')
+                out.append(UNRESOLVED_OPEN + name + UNRESOLVED_CLOSE)
+                i = m.end()
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _var_uses_ok(segments: list, name: str, at: int, end: int | None = None,
+                 defined_once: bool = True) -> bool:
+    """Whether every use of *name* is a read of the value segment *at* gave it.
+
+    *name* must not occur before segment *at*, and after it only as
+    ``$NAME`` / ``${NAME}``.  With *defined_once* it occurs exactly once in
+    segment *at* (a ``NAME=value`` statement); a ``for NAME in ...`` header
+    passes False, since its words are data.  With *end*, it must not occur
+    from segment *end* on.  ``at=-1`` asks that every occurrence be a read.
+    """
+    token = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])')
+    for i, (_op, seg) in enumerate(segments):
+        hits = list(token.finditer(seg))
+        if i < at or (end is not None and i >= end):
+            ok = not hits
+        elif i == at:
+            ok = len(hits) == 1 or not defined_once
+        else:
+            ok = all(seg[m.start() - 1:m.start()] == '$'
+                     or (m.start() >= 2 and seg[m.start() - 2:m.start()] == '${'
+                         and seg[m.end():m.end() + 1] == '}')
+                     for m in hits)
+        if not ok:
+            return False
+    return True
+
+
+# Variables the shell sets or the executor changes for the child; their
+# value in this process is not what a command reads.
+_SHELL_MANAGED_VARS = frozenset({
+    'PWD', 'OLDPWD', 'SHLVL', '_', 'IFS', 'OPTIND', 'OPTARG', 'PPID',
+    'RANDOM', 'LINENO', 'SECONDS', 'PATH', 'CDPATH',
+})
+# A ``for`` word that is one word wherever it is substituted; glob
+# characters are kept and judged as a glob written in place would be.
+_LOOP_WORD_RE = re.compile(r'[A-Za-z0-9_@%+:,./*?\[\]-]+')
+_LOOP_STARTERS = frozenset({'for', 'while', 'until', 'select'})
+
+
 def _subst_context(segment: str, start: int, spans: list) -> tuple:
     """Classify where the substitution starting at *start* sits in *segment*.
 
@@ -925,6 +1074,7 @@ from app.config.scope_canonical import (
 from app.mcp_servers.write_policy import (
     ShellWriteChecker, _strip_heredoc_bodies, _has_heredoc,
     _heredoc_body_commands, _strip_redirections, _strip_shell_comments,
+    UNRESOLVED_OPEN, UNRESOLVED_CLOSE,
 )
 
 
@@ -942,6 +1092,10 @@ class ShellServer:
         # below; non-privilege knobs (timeouts, output caps) stay on the
         # process environment.
         _env = os.environ if env is None else env
+        # What ``$NAME`` reads when the command does not set NAME: the live
+        # process environment for the shell server, the job's environment
+        # when a job is being adjudicated.
+        self._expansion_env = _env
         self.request_id = 0
 
         # ── Concurrent request dispatch ───────────────────────────────────
@@ -1046,6 +1200,10 @@ class ShellServer:
         # Let the write policy see inside ``$(...)``/backtick bodies with the
         # same finder the allowlist validator uses.
         self.write_checker.subst_fn = _extract_command_substitutions
+        # Let it judge ``D=/x/y; mkdir -p $D`` by the path ``$D`` names.
+        self.write_checker.vars_fn = self._write_target_vars
+        self.write_checker.expand_fn = _substitute_literal_vars
+        self.write_checker.mark_fn = _mark_unresolved_expansions
 
         # Get configuration from environment
         # Read via _scope_env, per the invariant stated above. This var is
@@ -1359,7 +1517,7 @@ class ShellServer:
         except Exception:
             return True
 
-    def _literal_command_vars(self, command: str) -> dict:
+    def _literal_command_vars(self, command: str, paths: bool = False) -> dict:
         """Variables whose value is a known literal word wherever they are read.
 
         ``P=/opt/x/python3; for s in a b; do $P $s.py; done`` was refused
@@ -1386,6 +1544,15 @@ class ShellServer:
         Both execution routes then agree with the value: ``sh -c`` by shell
         semantics, and the shell=False orchestrator because it records a
         bare assignment in ``shell_vars`` and expands ``$P`` from it.
+
+        A value may read an earlier literal (``B=/x; D=$B/deep``): it is
+        the word that expands to, and it qualifies only while every name
+        it reads does.
+
+        With *paths* (the write policy's use, where the value is a write
+        target rather than a command word) a value of ``~`` or ``~/...``
+        is accepted as the home path, when the tilde is unquoted (a shell
+        leaves a quoted one alone) and the command does not assign HOME.
         """
         if '$' not in command or _BRACE_ASSIGN_RE.search(command):
             return {}
@@ -1393,8 +1560,19 @@ class ShellServer:
         if _VAR_WRITER_RE.search(text):
             return {}
         segments = self._split_by_shell_operators(text)
+        tilde_ok = paths and not re.search(r'(?<![A-Za-z0-9_])HOME\+?=', text)
         found: dict = {}
+        known: dict = {}
         for i, (op, seg) in enumerate(segments):
+            # Read earlier literals through, so ``D=$B/deep`` is judged as
+            # the word it expands to.  ``deps`` may over-count; it is only
+            # used to drop this name if one of them is dropped.
+            resolved = _substitute_literal_vars(seg, known)
+            deps = set()
+            if resolved != seg:
+                deps = {n for n in known if re.search(
+                    r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', seg)}
+                seg = resolved
             if seg.split()[0] in _SHELL_KEYWORDS or _has_unquoted_char(seg, '(){}'):
                 break
             if op not in ('', ';'):
@@ -1405,30 +1583,97 @@ class ShellServer:
             if reason or rest.strip():
                 continue
             for name, value in env.items():
-                if name not in found and _LITERAL_VAR_VALUE_RE.fullmatch(value):
-                    found[name] = (value, i)
-
-        def _is_read(seg: str, m: 're.Match') -> bool:
-            s, e = m.start(), m.end()
-            return seg[s - 1:s] == '$' or (s >= 2 and seg[s - 2:s] == '${' and seg[e:e + 1] == '}')
+                if name in found:
+                    continue
+                if tilde_ok and (value == '~' or value.startswith('~/')):
+                    if not any(w == name + '=~' or w.startswith(name + '=~/')
+                               for w in _split_raw_words(seg)):
+                        continue
+                    value = os.path.expanduser(value)
+                if _LITERAL_VAR_VALUE_RE.fullmatch(value):
+                    found[name] = (value, i, deps)
+                    known[name] = value
 
         out: dict = {}
-        for name, (value, at) in found.items():
-            token = re.compile(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_])')
-            ok = True
-            for i, (_op, seg) in enumerate(segments):
-                hits = list(token.finditer(seg))
-                if i < at:
-                    ok = not hits
-                elif i == at:
-                    ok = len(hits) == 1
-                else:
-                    ok = all(_is_read(seg, m) for m in hits)
-                if not ok:
-                    break
-            if ok:
+        for name, (value, at, deps) in found.items():
+            if _var_uses_ok(segments, name, at) and all(dep in out for dep in deps):
                 out[name] = value
         return out
+
+    def _write_target_vars(self, command: str) -> dict:
+        """What the write policy reads each ``$NAME`` as: name -> values.
+
+        Three sources, each only where the value is certain at every read:
+
+        * a literal the command assigns (_literal_command_vars): one value;
+        * the variable of the command's only loop, ``for NAME in WORDS``
+          with literal words, read inside the loop body: every word.  After
+          ``done`` it is not resolved (a loop in a pipeline runs in a
+          subshell and leaves it unset);
+        * an environment variable the command never sets, whose value is
+          one literal word (``$HOME``): that value.
+
+        Anything else is left for ``_mark_unresolved_expansions``.
+        """
+        out = {name: [value] for name, value
+               in self._literal_command_vars(command, paths=True).items()}
+        if '$' not in command or _BRACE_ASSIGN_RE.search(command):
+            return out
+        text = _strip_shell_comments(_strip_heredoc_bodies(command))
+        if _VAR_WRITER_RE.search(text):
+            return out
+        segments = self._split_by_shell_operators(text)
+        home_ok = not re.search(r'(?<![A-Za-z0-9_])HOME\+?=', text)
+
+        heads, dones = [], []
+        for i, (_op, seg) in enumerate(segments):
+            words = seg.split()
+            if words[:1] == ['done']:
+                dones.append(i)
+            while words and words[0] in ('do', 'then', 'else', '{', '!'):
+                words = words[1:]
+            if words and words[0] in _LOOP_STARTERS:
+                heads.append(i)
+        if len(heads) == 1 and len(dones) == 1 and heads[0] < dones[0]:
+            words = _split_raw_words(segments[heads[0]][1])
+            k = words.index('for') if 'for' in words else -1
+            if (k >= 0 and len(words) > k + 3 and words[k + 2] == 'in'
+                    and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', words[k + 1])):
+                name = words[k + 1]
+                values = [self._loop_word_value(raw, home_ok) for raw in words[k + 3:]]
+                if (name not in out and None not in values
+                        and _var_uses_ok(segments, name, heads[0], dones[0], defined_once=False)):
+                    out[name] = list(dict.fromkeys(values))
+
+        for m in _VAR_REF_RE.finditer(text):
+            name = m.group(1) or m.group(2)
+            if (name in out or name in _SHELL_MANAGED_VARS
+                    or name.startswith(('ZIYA_', 'Malloc', 'BASH'))):
+                continue
+            value = self._expansion_env.get(name)
+            if (isinstance(value, str) and _LITERAL_VAR_VALUE_RE.fullmatch(value)
+                    and _var_uses_ok(segments, name, -1)):
+                out[name] = [value]
+        return out
+
+    @staticmethod
+    def _loop_word_value(raw: str, home_ok: bool) -> str | None:
+        """The value a ``for`` word gives its variable, or None if not literal."""
+        if '$' in raw or '`' in raw:
+            return None
+        try:
+            parts = shlex.split(raw)
+        except ValueError:
+            return None
+        if len(parts) != 1:
+            return None
+        value = parts[0]
+        if value.startswith('~'):
+            # Only an unquoted ``~`` / ``~/x`` is the home directory.
+            if not home_ok or value != raw or not (value == '~' or value.startswith('~/')):
+                return None
+            value = os.path.expanduser(value)
+        return value if _LOOP_WORD_RE.fullmatch(value) else None
 
     def _is_compound_command(self, command: str) -> bool:
         """Check if any pipeline segment is a compound shell construct.
