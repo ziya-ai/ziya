@@ -188,9 +188,14 @@ class StallWatchdog:
             if stalled_probe:
                 why.append(f"default executor did not start a job for {probe_wait:.0f}s "
                            f"(every to_thread worker is busy; the stacks below show with what)")
+            # On uvloop the census is empty because the executor cannot be
+            # read, not because none exists; say so instead of 'created': 0.
+            shown = census if mx is not None else (
+                f"not readable on this loop (uvloop); a probe job waited "
+                f"{probe_wait:.0f}s to start")
             self.emit(
                 "⏱️  STALL: " + "; ".join(why)
-                + f"\nexecutor: {census}\n" + format_all_stacks(self.main_ident)
+                + f"\nexecutor: {shown}\n" + format_all_stacks(self.main_ident)
             )
 
 
