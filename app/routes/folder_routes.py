@@ -155,6 +155,13 @@ def get_folder_progress(project_path: str = Query(None)):
     else:
         directory = get_project_root()
     progress = get_scan_progress(directory)
+    # The slot also holds partial_tree, a live reference to the tree the scan
+    # thread is filling.  Returning it sent the whole tree on every poll
+    # (megabytes per second on a large project) and failed with "dictionary
+    # changed size during iteration" whenever the scan inserted while the
+    # response was being serialized.  The tree is served by /api/folders,
+    # which snapshots it; this route reports counters only.
+    progress.pop("partial_tree", None)
     
     # Only return active=True if there's actual progress to report
     if progress["active"] and not progress["progress"]:
