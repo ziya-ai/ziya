@@ -718,6 +718,8 @@ async def _launch_run_for_card(
     resume_call_chain: list = None,
     resume_banked_ids: list = None,
     resume_card_version: int = None,
+    launch_context: str = "interactive",
+    scope_stack: list = None,
 ) -> TaskRun:
     """Shared helper: validates the card, creates a TaskRun, seeds
     block_states, and schedules the background executor task.
@@ -884,11 +886,11 @@ async def _launch_run_for_card(
     run = run_storage.create(TaskRunCreate(
         card_id=card_id,
         source_conversation_id=source_conversation_id,
-        # Every caller of this helper is a user action (the /launch and
-        # binding endpoints, resume-from-block, /goal resume), so the run
-        # has a live HITL channel.  Explicit rather than relying on the
-        # default, so the contrast with the scheduler's headless is legible.
-        launch_context="interactive",
+        # A user action (the /launch and binding endpoints, resume-from-
+        # block, /goal resume) has a live HITL channel: "interactive".  The
+        # scheduler resuming a fire held part-way passes "headless", as its
+        # fires are (app/agents/task_scheduler._resume_part_way).
+        launch_context=launch_context,
         # Recorded on the run alongside card_snapshot so the run is
         # reproducible from its own record.  ExecutionContext.overrides
         # (seeded below) is in-memory only and outranks State blocks, so
@@ -1012,10 +1014,15 @@ async def _launch_run_for_card(
     # don't rewrite history; this is what lets us reconstruct *what
     # the agent was actually allowed to do* after the fact.
     try:
+        from ..models.task_card import merge_scopes
         from ..utils.permissions_snapshot import build_permissions_snapshot
         snapshot = build_permissions_snapshot(
             root_block=root_block, project_root=project_root,
-            deck_scope=deck_scope, card_scope=card.scope,
+            deck_scope=deck_scope,
+            # A scheduler resume's schedule-block scope is an ancestor
+            # layer at run time (scope_stack below), as in _fire_one.
+            card_scope=(merge_scopes(card.scope, *scope_stack) if scope_stack
+                        else card.scope),
         )
         run_storage.set_permissions_snapshot(run.id, snapshot)
     except Exception as e:
@@ -1054,6 +1061,10 @@ async def _launch_run_for_card(
             },
             resume_call_chain=list(resume_call_chain or []),
             resume_banked_ids=set(resume_banked_ids or []),
+            # The schedule block is not in the tree a scheduled run executes
+            # (task_scheduler._resolve_body_root), so the scheduler seeds its
+            # scope onto the stack; a resume of such a run does the same.
+            **({"scope_stack": list(scope_stack)} if scope_stack else {}),
         ),
         execute=_execute,
     ))

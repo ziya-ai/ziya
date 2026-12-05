@@ -66,7 +66,10 @@ credential at 03:00 is the usual one) is run again once the credential
 checks out: a new run in the held run's lineage, not counted as a fire.
 At most three times, after 2, 10 and 30 minutes, within a day of the
 hold, and only until the card's next slot is due.  A run held part-way
-is left for a person to resume from its page.  See _held_fire_to_continue.
+is resumed under the same rules, with the plan the resume-from-block
+endpoint uses (app/utils/resume_plan.py): finished blocks replay their
+recorded artifacts and the block the hold names runs again.  See
+_held_fire_to_continue and _resume_part_way.
 """
 
 from __future__ import annotations
@@ -486,18 +489,26 @@ def _never_started(run: Any) -> bool:
     perhaps a half-done one; continuing that correctly is what the planner
     behind POST .../task-runs/{id}/resume-from/{block} does (banked
     iterations, parallel branches, Call frames), and running the body from
-    the top instead would repeat whatever the finished blocks did.  It
-    stays held for a person.
+    the top instead would repeat whatever the finished blocks did.  Such
+    a run is resumed with that planner instead (``_resume_part_way``).
     """
     return all(st.status == "queued" and st.artifact is None and not st.iteration_summaries
                for st in (run.block_states or {}).values())
+
+
+def _part_way(run: Any) -> bool:
+    """True when ``run`` holds what a resume needs: the block it was held
+    at and the tree it ran (``card_snapshot``), whose ids its block states
+    are keyed by."""
+    return bool(run.held_at_block_id and (run.card_snapshot or {}).get("root"))
 
 
 def _judge_held(run: Any) -> Optional[Tuple[int, int]]:
     """``(attempt, held at ms)`` when ``run`` is a scheduled fire that may
     be continued once its wait is over; None when it never is."""
     if (run.status != "held" or run.launch_context != "headless"
-            or run.held_reason not in RESUMABLE_HOLDS or not _never_started(run)):
+            or run.held_reason not in RESUMABLE_HOLDS
+            or not (_never_started(run) or _part_way(run))):
         return None
     attempt = int(run.attempt or 1)
     if attempt > MAX_AUTO_RESUMES:
@@ -511,7 +522,7 @@ async def _held_fire_to_continue(
     """The card's newest run, when it is a fire to continue on this tick.
 
     All of: it is the newest run the schedule started; an infrastructure
-    fault held it before any block ran; the card's next slot is not due
+    fault held it, before any block ran or part-way (``_part_way``); the card's next slot is not due
     (a due slot fires instead); the wait for this attempt has passed and
     the hold is under a day old; the model endpoint's credential checks
     out; nobody continued it by hand; and no run of the card is live.
@@ -564,6 +575,53 @@ async def _held_fire_to_continue(
         _held_memo[key] = (ids[0], None)
         return None
     return run
+
+
+def _record_resume(target: _ScheduledCard, run_id: str) -> None:
+    """Note in schedule_state that ``run_id`` resumed a held fire: the
+    newest run of the card, not counted as a fire."""
+    state = _read_state(target.project_id)
+    rec = state.setdefault(target.card_id, {
+        "block_id": target.block.id, "fires_so_far": 0,
+        "last_fire_at": None, "next_fire_at": None, "run_ids": [],
+    })
+    rec["resumes_so_far"] = int(rec.get("resumes_so_far", 0)) + 1
+    rec["last_resume_at"] = _now_ms()
+    rec["run_ids"] = ([run_id] + list(rec.get("run_ids", [])))[:_RUN_HISTORY_CAP]
+    _write_state(target.project_id, state)
+
+
+async def _resume_part_way(target: _ScheduledCard, run: Any) -> Optional[str]:
+    """Resume a scheduled fire held part-way at the block the hold names,
+    with the plan a person gets from POST .../task-runs/{id}/resume-from/
+    {block} (app/utils/resume_plan.py): finished blocks replay, banked
+    iterations and parallel branches are kept, the held block runs again.
+    The new run joins the held run's lineage, headless like the fire.
+
+    Returns the new run's id; None when the run cannot be resumed (no plan,
+    or the launch refused it), and then it is left for a person and not
+    asked about again.
+    """
+    from fastapi import HTTPException
+    from ..api.task_cards import _launch_run_for_card
+    from ..storage.task_runs import TaskRunStorage
+    from ..utils import resume_plan
+    storage = TaskRunStorage(get_project_dir(target.project_id))
+    try:
+        plan = await asyncio.to_thread(
+            resume_plan.plan_resume, run, storage, run.held_at_block_id, "retry")
+        new = await _launch_run_for_card(
+            project_id=target.project_id, launch_context="headless",
+            # As _fire_one seeds it: the schedule block is not in the tree.
+            scope_stack=[target.block.scope], **plan)
+    except (resume_plan.ResumePlanError, HTTPException) as e:
+        logger.warning(
+            f"⏰ Scheduler: held run {run.id[:8]} of {target.card_name!r} cannot be "
+            f"resumed ({getattr(e, 'detail', e)}); left for a person")
+        _held_memo[(target.project_id, target.card_id)] = (run.id, None)
+        return None
+    await asyncio.to_thread(_record_resume, target, new.id)
+    return new.id
 
 
 async def _fire_one(target: _ScheduledCard, resume_of: Any = None) -> str:
@@ -848,11 +906,16 @@ async def _tick_card(target: _ScheduledCard, now_ms: int) -> None:
     # runs: a fire the infrastructure held before it started is run now.
     held = await _held_fire_to_continue(target, rec, now_ms)
     if held is not None:
+        part_way = not _never_started(held)
         logger.info(
             f"⏰ Scheduler: continuing held fire of {target.card_name!r} "
-            f"(run {held.id[:8]}, {held.held_reason}, attempt {int(held.attempt or 1) + 1})"
+            f"(run {held.id[:8]}, {held.held_reason}, attempt {int(held.attempt or 1) + 1}"
+            + (f", resumed at {held.held_at_block_id})" if part_way else ")")
         )
-        await _fire_one(target, resume_of=held)
+        if part_way:
+            await _resume_part_way(target, held)
+        else:
+            await _fire_one(target, resume_of=held)
         return
     next_fire = rec.get("next_fire_at")
     fires_so_far = int(rec.get("fires_so_far", 0))

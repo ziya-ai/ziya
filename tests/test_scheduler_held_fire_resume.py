@@ -164,7 +164,8 @@ def _another_live_run(target, storage, run):
 LEFT_ALONE = {
     "a run the user stopped": dict(reason="user_abort"),
     "a hand-launched run": dict(launch_context="interactive"),
-    "a run held part-way": dict(started=True, reason="server_restart"),
+    # Part-way with a card snapshot is resumed: test_scheduler_held_part_way_resume.py
+    "a run held part-way with no card snapshot": dict(started=True, reason="server_restart"),
     "a hold older than a day": dict(held_s_ago=25 * 3600),
     "a fire already continued three times": dict(attempt=4),
     "a hold from a moment ago": dict(held_s_ago=30),
