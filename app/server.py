@@ -1249,10 +1249,11 @@ async def _periodic_memory_cleanup():
                 logger.debug(f"Delegate plan cleanup skipped: {e}")
 
             # Retained tool text expires from creation, not last access.
-            # Disk/decryption work must not hold the event loop.
+            # Disk/decryption work must not hold the event loop, and it runs
+            # on the store's pool, not on a worker every to_thread shares.
             try:
-                from app.utils.tool_result_store import cleanup as cleanup_tool_results
-                await asyncio.to_thread(cleanup_tool_results)
+                from app.utils.tool_result_store import cleanup as cleanup_tool_results, run_on_store_pool
+                await run_on_store_pool(cleanup_tool_results)
             except Exception:
                 logger.warning("Retained-result sweep failed", exc_info=True)
 

@@ -380,7 +380,7 @@ def test_periodic_sweep_calls_the_store_off_loop():
     from app.server import _periodic_memory_cleanup
     src = inspect.getsource(_periodic_memory_cleanup)
     assert 'from app.utils.tool_result_store import cleanup as cleanup_tool_results' in src
-    assert 'await asyncio.to_thread(cleanup_tool_results)' in src
+    assert 'await run_on_store_pool(cleanup_tool_results)' in src
 
 
 @pytest.mark.parametrize('handle,offset,max_chars', [
@@ -583,3 +583,184 @@ def test_no_retention_policy_keeps_results_until_their_owner_is_deleted(case, mo
     store.delete_owner('parent', preserve_moved=False)
     with pytest.raises(store.RetainedResultError):
         store.read_page(receipt['handle'])
+
+
+def test_sweep_lets_a_retain_in_between_records(case, monkeypatch):
+    # A sweep that held the store lock throughout kept every retain and read
+    # waiting on default-executor threads until the server had none left
+    # (stall report of 2026-12-04).  A retain started in the middle of a
+    # sweep must finish without waiting for the sweep to end.
+    import threading
+    now = store.time.time()
+    monkeypatch.setattr(store.time, 'time', lambda: now)
+    old = [retain(case, 'OLD_A'), retain(case, 'OLD_B')]
+    monkeypatch.setattr(store.time, 'time', lambda: now + 3601)   # both expired
+    real_root = store._root()
+    seen, during = [], {}
+
+    def retain_now():
+        during['receipt'] = retain(case, 'RETAINED_DURING_SWEEP')
+
+    class Gated(type(real_root)):
+        def glob(self, pattern, *args, **kwargs):
+            for path in super().glob(pattern, *args, **kwargs):
+                if pattern == '*/tr-*.json':
+                    if len(seen) == 1:   # one record swept, one to go
+                        worker = threading.Thread(target=retain_now, daemon=True)
+                        worker.start()
+                        worker.join(3)
+                        during['finished'] = not worker.is_alive()
+                        during['worker'] = worker
+                    seen.append(path.name)
+                yield path
+
+    monkeypatch.setattr(store, '_root', lambda: Gated(real_root))
+    store.cleanup()
+    during['worker'].join(10)
+    assert len(seen) >= 2                       # the sweep visited both records
+    assert during['finished'] is True, 'a retain waited for the whole sweep'
+    for receipt in old:                         # and still did its work
+        assert not (store._dir('parent') / (receipt['handle'] + '.json')).exists()
+    assert store.read_page(during['receipt']['handle'])['text'] == 'RETAINED_DURING_SWEEP'
+
+
+def test_store_waits_leave_the_default_executor_free(case, monkeypatch):
+    # Stall report of 2026-12-04: tool results waiting for the store lock had
+    # taken every default-executor worker.  With the lock held elsewhere and a
+    # default executor of ONE worker, retains and a page read wait on the
+    # store's own threads while other to_thread work still runs.
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from app.utils import retained_result_presentation as rp
+    monkeypatch.setattr(rp, 'reader_available', lambda tools: True)
+    stored = retain(case, 'ALREADY_RETAINED')
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with store._locked():
+            held.set()
+            release.wait(60)
+
+    def waiting():
+        names = {t.ident: t.name for t in threading.enumerate()}
+        found = []
+        for ident, frame in sys._current_frames().items():
+            while frame is not None:
+                code = frame.f_code
+                if (code.co_name in ('retain', 'read_page')
+                        and code.co_filename.endswith('tool_result_store.py')):
+                    found.append(names.get(ident, '?'))
+                    break
+                frame = frame.f_back
+        return found
+
+    async def scenario():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        big = 'word value. ' * 2000
+        calls = [asyncio.ensure_future(rp.prepare_text_async(
+            big + str(i), tool_name='probe', project_root=str(case[0]), conversation_id='parent'))
+            for i in range(store.STORE_POOL_WORKERS - 1)]
+        calls.append(asyncio.ensure_future(ToolResultReadTool().execute(handle=stored['handle'])))
+        free = None
+        try:
+            for _ in range(200):
+                if len(waiting()) >= store.STORE_POOL_WORKERS:
+                    break
+                await asyncio.sleep(0.05)
+            seen = waiting()
+            try:
+                free = await asyncio.wait_for(asyncio.to_thread(lambda: 'free'), 5)
+            except asyncio.TimeoutError:
+                pass
+        finally:
+            release.set()
+        return seen, free, await asyncio.gather(*calls)
+
+    threading.Thread(target=hold, daemon=True).start()
+    assert held.wait(5)
+    try:
+        seen, free, results = asyncio.run(scenario())
+    finally:
+        release.set()
+    assert len(seen) == store.STORE_POOL_WORKERS, seen   # every call reached the lock
+    assert all(name.startswith('ziya-results') for name in seen), seen
+    assert free == 'free', 'a store wait held the only default-executor worker'
+    for text, receipt in results[:-1]:
+        assert receipt and text.startswith(receipt['notice'])
+    assert json.loads(results[-1]['content'][0]['text'])['text'] == 'ALREADY_RETAINED'
+
+
+def test_store_calls_from_async_code_use_the_store_pool():
+    # An asyncio.to_thread of a store call puts its lock wait back on the
+    # shared workers.  No caller does that, and each known one uses the pool.
+    import re
+    from pathlib import Path
+    app_dir = Path(store.__file__).resolve().parents[1]
+    shared = re.compile(r"(?:to_thread|run_in_executor)\(\s*(?:None\s*,\s*)?"
+                        r"(?:prepare_text|prepare_raw_text_result|read_page|retain|cleanup_tool_results"
+                        r"|inherit|inherit_chat|_inherit_retained)\b")
+    offenders = [f"{p.relative_to(app_dir)}: {m.group(0)!r}" for p in sorted(app_dir.rglob('*.py'))
+                 for m in shared.finditer(p.read_text(encoding='utf-8'))]
+    assert offenders == []
+    callers = {
+        'tool_execution.py': 'await prepare_text_async(',
+        'mcp/enhanced_tools.py': 'await prepare_raw_text_result_async(',
+        'agents/wrappers/anthropic_direct.py': 'await prepare_raw_text_result_async(',
+        'agents/wrappers/openai_direct.py': 'await prepare_raw_text_result_async(',
+        'mcp/tools/tool_result_tools.py': 'await run_on_store_pool(read_page',
+        'server.py': 'await run_on_store_pool(cleanup_tool_results)',
+        'utils/chat_spawn.py': 'await run_on_store_pool(_inherit_retained, children)',
+    }
+    missing = [rel for rel, call in callers.items()
+               if call not in (app_dir / rel).read_text(encoding='utf-8')]
+    assert missing == []
+
+
+def test_debug_threads_reports_the_store_pool():
+    from app.routes.debug_routes import _pool_and_thread_census
+    pool = _pool_and_thread_census()['provider_pools']['tool_results']
+    assert pool['loaded'] is True and pool['thread_name_prefix'] == 'ziya-results'
+    assert pool['max_workers'] == store.STORE_POOL_WORKERS
+
+
+def test_a_handoff_copy_lets_a_retain_in_between_records(case, monkeypatch):
+    # The handoff snapshot held the store lock from its first record to its
+    # last, as the sweep did, so every retain and read on the machine waited
+    # for the whole copy.  A retain started between two records must finish
+    # while the copy is still running.
+    import threading
+    from contextlib import contextmanager
+    from app.context import set_conversation_id
+    copied = [retain(case, f'COPIED_{i}') for i in range(3)]
+    real_locked = store._locked
+    copier = threading.get_ident()
+    state = {'copying': False, 'holds': 0}
+
+    def retain_now():
+        state['receipt'] = retain(case, 'RETAINED_DURING_COPY', cid='other')
+
+    @contextmanager
+    def watched():
+        if state['copying'] and threading.get_ident() == copier:
+            state['holds'] += 1
+            if state['holds'] == 2:          # one record copied, the next not yet
+                worker = threading.Thread(target=retain_now, daemon=True)
+                worker.start()
+                worker.join(3)
+                state.update(finished=not worker.is_alive(), worker=worker)
+        with real_locked():
+            yield
+
+    monkeypatch.setattr(store, '_locked', watched)
+    state['copying'] = True
+    status = store.inherit('parent', 'next', None, handoff=True, seal=True)
+    state['copying'] = False
+    if 'worker' in state:
+        state['worker'].join(10)
+    assert state.get('finished') is True, f"a retain waited for the whole copy ({state['holds']} lock holds)"
+    assert status == {'status': 'available'}
+    set_conversation_id('next')
+    assert sorted(store.read_page(r['handle'])['text'] for r in copied) == ['COPIED_0', 'COPIED_1', 'COPIED_2']
+    set_conversation_id('other')
+    assert store.read_page(state['receipt']['handle'])['text'] == 'RETAINED_DURING_COPY'

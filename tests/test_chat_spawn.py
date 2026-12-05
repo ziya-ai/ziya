@@ -383,3 +383,130 @@ async def test_malformed_files_refuse_the_call(env):
     with pytest.raises(sp.ChatSpawnError) as e:
         await spawn(parent, [{**ITEMS[0], "files": "a.py"}])
     assert "item 1: files must be a list" in str(e.value) and len(_chat_files()) == n
+
+
+# ── retained tool results ─────────────────────────────────────────────────
+
+def _threads_in_store(function):
+    import sys
+    import threading
+    names = {t.ident: t.name for t in threading.enumerate()}
+    found = []
+    for ident, frame in sys._current_frames().items():
+        while frame is not None:
+            code = frame.f_code
+            if code.co_name == function and code.co_filename.endswith("tool_result_store.py"):
+                found.append(names.get(ident, "?"))
+                break
+            frame = frame.f_back
+    return found
+
+
+async def test_retained_results_are_copied_off_the_shared_workers_and_the_record_lock(
+        env, tmp_path, monkeypatch):
+    """Copying the parent's retained tool results into the children waits for
+    the store's lock.  It waited on a default-executor worker (in _prepare)
+    while holding the project's chat-record lock (in _write_children), so a
+    spawn behind a busy store held a thread every asyncio.to_thread shares
+    and held up every chat write in the project.  Here another thread holds
+    the store lock and the default executor has one worker: both must stay
+    free, and once the store is released each child has its results.
+    """
+    import os
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from app import context
+    from app.plugins.interfaces import EncryptionPolicy
+    from app.storage.chats import ChatStorage
+    from app.utils import encryption as enc
+    from app.utils import tool_result_store as store
+    from app.utils.chat_message_ops import chat_record_lock
+    _src, parent = env
+    # Real AES-GCM for the store only; chat records stay plaintext for _disk.
+    encryptor = enc.DataEncryptor()
+    encryptor._policy = EncryptionPolicy(enabled=True)
+    encryptor._kek, encryptor._kek_id = os.urandom(32), "spawn-test"
+    encryptor._keyring = enc.Keyring(tmp_path / "keyring.json")
+    encryptor._initialized = True
+    encryptor._generate_dek()
+    monkeypatch.setattr(store, "get_encryptor", lambda: encryptor)
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    def keep(text):
+        return store.retain(text, project_root=str(project), conversation_id=parent,
+                            tool_use_id="t", tool_name="probe")
+
+    named, unnamed = keep("NAMED_IN_TRANSCRIPT"), keep("NOT_IN_TRANSCRIPT")
+    raw = _disk(B, parent)
+    raw["messages"][1]["content"] = f"first a, see {named['handle']}"
+    _write(B, parent, raw)
+    copies = []
+    real_inherit = store.inherit
+    monkeypatch.setattr(store, "inherit", lambda src, dst, *a, **k: (
+        copies.append(dst), real_inherit(src, dst, *a, **k))[1])
+
+    held, release, record_lock = threading.Event(), threading.Event(), threading.Event()
+
+    def hold_store():
+        with store._locked():
+            held.set()
+            release.wait(60)
+
+    def take_record_lock():
+        with chat_record_lock(ChatStorage(get_project_dir(B))):
+            record_lock.set()
+
+    threading.Thread(target=hold_store, daemon=True).start()
+    assert held.wait(5)
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-default"))
+    spawning = asyncio.ensure_future(spawn(
+        parent, [{**ITEMS[0], "context": "full"}, {**ITEMS[1], "context": "handoff"}],
+        measure=LARGE, handoff_document="doc"))
+    waiting, free, record_lock_free = [], None, False
+    try:
+        for _ in range(200):
+            waiting = _threads_in_store("_inherit")
+            if waiting or spawning.done():
+                break
+            await asyncio.sleep(0.05)
+        threading.Thread(target=take_record_lock, daemon=True).start()
+        record_lock_free = record_lock.wait(5)
+        try:
+            free = await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5)
+        except asyncio.TimeoutError:
+            pass
+    finally:
+        loop.set_default_executor(ThreadPoolExecutor(thread_name_prefix="test-default-after"))
+        release.set()
+    out = await asyncio.wait_for(spawning, 30)
+    assert waiting, "the spawn never waited for the store"
+    assert record_lock_free, f"the copy held the project's chat-record lock while it waited: {waiting}"
+    assert free == "free", f"the copy held the only default-executor worker: {waiting}"
+    assert all(name.startswith("ziya-results") for name in waiting), waiting
+
+    assert [c["kind"] for c in out["children"]] == ["fork", "handoff"]
+    fork, handoff = (c["conversationId"] for c in out["children"])
+    for cid in (fork, handoff):
+        await wait_done(cid)
+    assert sorted(copies) == sorted([fork, handoff])   # once each: the write did not copy again
+    readable = {}
+    root_token = context._request_project_root.set(str(project))
+    try:
+        for cid in (fork, handoff):
+            assert _disk(B, cid)["_retainedResultsInheritance"] == {"status": "available"}
+            cid_token = context._request_conversation_id.set(cid)
+            try:
+                readable[cid] = []
+                for receipt in (named, unnamed):
+                    try:
+                        readable[cid].append(store.read_page(receipt["handle"])["text"])
+                    except store.RetainedResultError:
+                        pass
+            finally:
+                context._request_conversation_id.reset(cid_token)
+    finally:
+        context._request_project_root.reset(root_token)
+    assert readable == {fork: ["NAMED_IN_TRANSCRIPT"],
+                        handoff: ["NAMED_IN_TRANSCRIPT", "NOT_IN_TRANSCRIPT"]}

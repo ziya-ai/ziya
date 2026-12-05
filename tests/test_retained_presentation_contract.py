@@ -165,3 +165,42 @@ def test_reader_schema_shapes_and_effective_permissions(monkeypatch, tool):
     assert not rp.reader_available([])
     monkeypatch.setattr(builtin_tools, 'is_builtin_category_enabled', lambda c:False)
     assert not rp.reader_available([tool])
+
+
+@pytest.mark.parametrize('kind', ['small', 'medium', 'large', 'store-failure', 'no-reader',
+                                  'raw', 'raw-image'])
+def test_async_forms_give_the_sync_answer(prepared, monkeypatch, kind):
+    # The async forms split prepare_text at the store write so only that step
+    # runs on the store's pool.  The answer must be the one prepare_text gives.
+    import asyncio
+    rp, calls, scope = prepared
+    fake = sys.modules['app.utils.tool_result_store']
+
+    async def run_on_store_pool(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(fake, 'run_on_store_pool', run_on_store_pool, raising=False)
+    monkeypatch.setattr('app.utils.tool_result_sanitizer.MAX_CONTEXT_RESULT_CHARS', 100000)
+    if kind == 'store-failure':
+        monkeypatch.setattr(fake, 'retain', lambda *a, **k: (_ for _ in ()).throw(OSError('PRIVATE')))
+    if kind == 'no-reader':
+        monkeypatch.setattr(rp, 'reader_available', lambda tools: False)
+    text = {'small': 'ordinary answer', 'medium': 'word value. ' * 1000 + 'TAIL'}.get(kind, 'word. ' * 20000)
+    if kind.startswith('raw'):
+        result = ({'content': [{'type': 'text', 'text': text}]} if kind == 'raw'
+                  else {'content': [{'type': 'image', 'source': {}}]})
+        sync = rp.prepare_raw_text_result(result, tool_name='probe', **scope)
+        live = asyncio.run(rp.prepare_raw_text_result_async(result, tool_name='probe', **scope))
+    else:
+        sync = rp.prepare_text(text, tool_name='probe', **scope)
+        live = asyncio.run(rp.prepare_text_async(text, tool_name='probe', **scope))
+    assert live == sync
+    if kind in ('medium', 'large', 'raw'):
+        assert sync[1]['handle'] in sync[0]          # the store step ran in both
+        assert len(calls) == 2
+    elif kind in ('store-failure', 'no-reader'):
+        assert sync[1] is None and 'NOT retained' in sync[0] and 'PRIVATE' not in sync[0]
+    elif kind == 'raw-image':
+        assert sync is None
+    else:
+        assert sync == ('ordinary answer', None) and calls == []

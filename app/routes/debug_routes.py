@@ -798,6 +798,9 @@ def _pool_and_thread_census() -> Dict[str, Any]:
         ("openai_bedrock", "app.providers.openai_bedrock", "_oai_executor", "oai-bedrock-io"),
         ("openai_bedrock_connect", "app.providers.openai_bedrock",
          "_oai_connect_executor", "oai-bedrock-connect"),
+        # Retained tool results: every call waits for the store's one lock,
+        # so a full pool means the tool results that need the store queue.
+        ("tool_results", "app.utils.tool_result_store", "_store_executor", "ziya-results"),
     ]
 
     pools: Dict[str, Any] = {}

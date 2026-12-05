@@ -334,9 +334,9 @@ class DirectOpenAIModel:
                     except ImportError:
                         logger.warning("Tool signing module not available, proceeding without verification")
 
-                    from app.utils.retained_result_presentation import prepare_raw_text_result
-                    prepared = await asyncio.to_thread(
-                        prepare_raw_text_result, tool_result_obj, tool_name=internal_name,
+                    from app.utils.retained_result_presentation import prepare_raw_text_result_async
+                    prepared = await prepare_raw_text_result_async(
+                        tool_result_obj, tool_name=internal_name,
                         args=tool_args, project_root=self._project_root,
                         tool_use_id=call_id, tools=tools)
                     tool_result_str, receipt = (prepared if prepared is not None else

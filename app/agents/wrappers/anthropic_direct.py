@@ -3,7 +3,6 @@ Direct Anthropic API wrapper using the native anthropic Python SDK.
 Supports streaming, native tool calling, and multi-modal content.
 """
 
-import asyncio
 import json
 import os
 from typing import List, Dict, Optional, AsyncIterator, Any
@@ -249,9 +248,9 @@ class DirectAnthropicModel:
                     receipt = None
                     try:
                         result = await self.mcp_manager.call_tool(display_name, args)
-                        from app.utils.retained_result_presentation import prepare_raw_text_result
-                        prepared = await asyncio.to_thread(
-                            prepare_raw_text_result, result, tool_name=display_name,
+                        from app.utils.retained_result_presentation import prepare_raw_text_result_async
+                        prepared = await prepare_raw_text_result_async(
+                            result, tool_name=display_name,
                             args=args, project_root=self._project_root,
                             tool_use_id=tu["id"], tools=tools)
                         if prepared is not None:

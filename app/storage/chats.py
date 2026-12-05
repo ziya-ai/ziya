@@ -30,10 +30,12 @@ class ChatStorage(BaseStorage[Chat]):
         super().__init__(self.chats_dir)
         self._enforcer = None
 
-    def _write_json(self, filepath: Path, data: dict) -> None:
+    def _write_json(self, filepath: Path, data: dict, *, results_inherited: bool = False) -> None:
         # Snapshot copied handles once, at creation; later sync cannot widen a
         # fork into access to results produced subsequently by its parent.
-        if (filepath.parent == self.chats_dir and data.get("id")
+        # results_inherited: the caller took that snapshot already, before the
+        # chat-record lock it writes under (chat_spawn._inherit_retained).
+        if (not results_inherited and filepath.parent == self.chats_dir and data.get("id")
                 and filepath == self._chat_file(data["id"]) and not filepath.exists()):
             from app.utils.tool_result_store import inherit_chat
             try:

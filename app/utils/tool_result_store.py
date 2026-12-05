@@ -6,6 +6,9 @@ and expiry; no ancestor walk can expose results produced after a fork.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import hashlib
 import json
 import math
@@ -14,6 +17,7 @@ import re
 import secrets
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -28,6 +32,27 @@ MAX_PAGE_JSON_CHARS = 8000
 # A deletion marker only has to outlast a turn that was already running
 # when its owner was deleted.
 TOMBSTONE_KEEP_SECONDS = 24 * 3600
+
+# Calls into the store from the event loop run on these threads
+# (run_on_store_pool), never on the default executor that every
+# asyncio.to_thread call shares.  Each call waits for one file lock, which
+# other Ziya processes on the machine also take; waiting on the default
+# executor, enough of them took every worker and the server stopped serving
+# (stall report of 2026-12-04).  Four: the sweep keeps one busy for its
+# whole pass, and the lock admits one caller at a time, so more threads
+# would only add waiters.
+STORE_POOL_WORKERS = 4
+_store_executor = ThreadPoolExecutor(max_workers=STORE_POOL_WORKERS,
+                                     thread_name_prefix="ziya-results")
+
+
+async def run_on_store_pool(fn, /, *args, **kwargs):
+    """``asyncio.to_thread`` on the store's pool.  As with to_thread, the call
+    runs in a copy of the caller's context: retain and read_page take their
+    owner and project from app.context."""
+    loop = asyncio.get_running_loop()
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    return await loop.run_in_executor(_store_executor, call)
 
 
 class RetainedResultError(ValueError):
@@ -286,27 +311,30 @@ def _inherit(source_owner, target_owner, copied, *, handoff=False, seal=False):
     A fork gets exactly the source-owned handles actually copied into it. A
     handoff inherits the source owner's current snapshot, including inherited
     results, so predecessor recall remains usable even after source deletion.
+
+    The lock is held for one record at a time, as in cleanup.  Held for the
+    whole copy, a handoff of a conversation with many retained results kept
+    every retain and read on the machine waiting until it finished.  Records
+    do not change once written; one removed between the listing and its copy
+    is counted as unavailable.
     """
     if not source_owner or not target_owner or source_owner == target_owner:
         return
     if not handoff and not _handles(copied):
         return
-    if not _dir(source_owner).is_dir():
+    source, target = _dir(source_owner), _dir(target_owner)
+    if not source.is_dir():
         if _handles(copied):
             raise RetainedResultError("Source retained results are unavailable.")
         return
-    with _locked():
-        target = _dir(target_owner)
-        if seal and (target / ".sealed").exists():
-            return
-        source = _dir(source_owner) if source_owner and source_owner != target_owner else None
-        handles = set()
-        if source is not None and source.is_dir():
-            _check_chat_retention(source_owner)
-            handles = {p.stem for p in source.glob("tr-*.json")} if handoff else _handles(copied)
-        unavailable = False
-        for handle in sorted(handles):
-            path = source / (_handle(handle) + ".json")
+    if seal and (target / ".sealed").exists():
+        return
+    _check_chat_retention(source_owner)  # reads chat records, not the store
+    handles = {p.stem for p in source.glob("tr-*.json")} if handoff else _handles(copied)
+    unavailable = False
+    for handle in sorted(handles):
+        path = source / (_handle(handle) + ".json")
+        with _locked():
             if not path.is_file():
                 unavailable = True
                 continue  # Never obtain a missing handle from another owner.
@@ -314,13 +342,13 @@ def _inherit(source_owner, target_owner, copied, *, handoff=False, seal=False):
             if record["owner"] != source_owner or _expired(record) or _deleted(record):
                 unavailable = True
                 continue
-            clone = {**record, "owner": target_owner, "run_id": None}
-            _save(clone)
-        if seal:
+            _save({**record, "owner": target_owner, "run_id": None})
+    if seal:
+        with _locked():
             target.mkdir(mode=0o700, parents=True, exist_ok=True)
             (target / ".sealed").touch(mode=0o600)
-        if unavailable:
-            raise RetainedResultError("Some source retained results are unavailable.")
+    if unavailable:
+        raise RetainedResultError("Some source retained results are unavailable.")
 
 
 def inherit(source_owner, target_owner, copied, *, handoff=False, seal=False):
@@ -398,6 +426,13 @@ def cleanup(*, project_root=None, run_id=None):
     No plaintext metadata index. An unavailable key leaves ciphertext intact
     (reads still fail closed); the next sweep retries. Copies owned by forks
     are independent, and run deletion never removes copies inherited by chats.
+
+    The lock is held for one record at a time, never for the whole sweep.
+    retain and read_page wait for it, so a sweep that held it from the
+    first record to the last kept each of them waiting that long (stall
+    report of 2026-12-04: 18 retains and 2 reads behind one sweep).  A
+    record does not change once os.replace has published it, so letting
+    other callers in between records loses nothing.
     """
     root = _root()
     if not root.exists() and run_id is None and project_root is None:
@@ -421,9 +456,10 @@ def cleanup(*, project_root=None, run_id=None):
                 # under chat owners. Decrypting the whole store here made
                 # deleting a project with N runs cost N full sweeps.
                 return
-        complete = True
-        for path in root.glob("*/tr-*.json"):
-            try:
+    complete = True
+    for path in root.glob("*/tr-*.json"):
+        try:
+            with _locked():
                 record = _load(path)
                 match = (run_id is not None and record.get("run_id") == run_id)
                 if project_root is not None and record["project_root"] == os.path.realpath(project_root):
@@ -432,9 +468,12 @@ def cleanup(*, project_root=None, run_id=None):
                     path.unlink(missing_ok=True)
                 if match and project_root is not None:
                     (path.parent / ".deleted").touch(mode=0o600)
-            except (OSError, ValueError, KeyError, TypeError):
-                # Encryption/key errors must not delete valid ciphertext.
-                complete = False
-                continue
-        if complete:
+        except FileNotFoundError:
+            continue  # removed since it was listed: delete_owner or another sweep
+        except (OSError, ValueError, KeyError, TypeError):
+            # Encryption/key errors must not delete valid ciphertext.
+            complete = False
+            continue
+    if complete:
+        with _locked():
             _collect_owner_dirs(root)

@@ -1,11 +1,11 @@
 """Read a bounded page of an encrypted result owned by this conversation."""
-import asyncio
 from typing import Any, Dict
 
 from pydantic import BaseModel, Field
 
 from app.mcp.tools.base import BaseMCPTool
-from app.utils.tool_result_store import MAX_PAGE_CHARS, RetainedResultError, read_page, page_content
+from app.utils.tool_result_store import (MAX_PAGE_CHARS, RetainedResultError, page_content,
+                                         read_page, run_on_store_pool)
 
 
 class ToolResultReadInput(BaseModel):
@@ -30,9 +30,10 @@ class ToolResultReadTool(BaseMCPTool):
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
         # Routing metadata is deliberately not used for authorization. ContextVars
-        # copy into to_thread; a model-supplied conversation_id has no effect.
+        # copy into the store pool's call; a model-supplied conversation_id has
+        # no effect.
         try:
-            page = await asyncio.to_thread(read_page, kwargs.get("handle"),
+            page = await run_on_store_pool(read_page, kwargs.get("handle"),
                                            kwargs.get("offset", 0),
                                            kwargs.get("max_chars", MAX_PAGE_CHARS))
             return page_content(page)

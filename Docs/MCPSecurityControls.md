@@ -158,6 +158,10 @@ Oversized normalized text can be retained as immutable encrypted sidecars under
 `~/.ziya/tool_results/`. Retention refuses to write unless `conversation_data`
 ALE is enabled and its ciphertext decrypts correctly before any temporary file
 is created. There is no plaintext fallback. The directory is server-only.
+Calls into the store from the server's event loop run on a four-thread pool of
+their own (`ziya-results`, listed by `/api/debug/threads`), so a wait for the
+store's lock never takes a worker the rest of the server shares. The sweep
+and the copy a fork or handoff takes hold that lock for one result at a time.
 
 `tool_result_read` pages by character offset in the current server conversation
 scope, returning `next_offset`, `eof`, `total_chars` and `sha256` outside the text.

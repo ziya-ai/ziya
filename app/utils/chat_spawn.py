@@ -487,17 +487,40 @@ def _load(chat_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     return _load_chat(get_ziya_home(), chat_id)
 
 
+def _inherit_retained(children: List[Dict[str, Any]]) -> None:
+    """Copy into each child the retained tool results it starts with: a
+    handoff child its parent's whole snapshot, a fork child the results its
+    copied transcript names (app/utils/tool_result_store.py).
+
+    Runs before the records are written, on the store's pool.  Each copy
+    waits for the store's lock; inside _write_children's chat-record lock
+    that wait held up every chat write in the project, and on a
+    default-executor worker it held a thread every asyncio.to_thread shares.
+    """
+    from app.utils.tool_result_store import inherit, inherit_chat
+    for child in children:
+        try:
+            if child.get("lineageKind") == "handoff":
+                child["_retainedResultsInheritance"] = inherit(
+                    child.get("branchedFrom"), child["id"], None, handoff=True, seal=True)
+            else:
+                inherit_chat(child)
+        except Exception:  # noqa: BLE001 -- as the creation hook: never blocks a child
+            child["_retainedResultsInheritance"] = {
+                "status": "unavailable",
+                "message": "Inherited retained tool results could not be copied."}
+
+
 def _write_children(project_id: str, children: List[Dict[str, Any]]) -> None:
+    """Write the children's records.  Their retained results were copied
+    first (_inherit_retained), so the creation hook does not copy again."""
     from app.storage.chats import ChatStorage
     from app.utils.chat_message_ops import chat_record_lock
     from app.utils.paths import get_project_dir
     storage = ChatStorage(get_project_dir(project_id))
     with chat_record_lock(storage):
         for child in children:
-            if child.get("lineageKind") == "handoff":
-                from app.utils.tool_result_store import inherit
-                child["_retainedResultsInheritance"] = inherit(child.get("branchedFrom"), child["id"], None, handoff=True, seal=True)
-            storage._write_json(storage._chat_file(child["id"]), child)
+            storage._write_json(storage._chat_file(child["id"]), child, results_inherited=True)
     # The tree's peer-file index exists from the first spawn, so what the
     # parent writes afterwards reaches its children (app/utils/peer_files.py).
     from app.utils import peer_files
@@ -612,6 +635,13 @@ async def spawn_children(
             else:
                 child.pop(CHILD_FIELD, None)
             children.append(child)
+        return project_id, children, root, max_running
+
+    project_id, children, root, max_running = await asyncio.to_thread(_prepare)
+    from app.utils.tool_result_store import run_on_store_pool
+    await run_on_store_pool(_inherit_retained, children)
+
+    def _commit() -> int:
         _write_children(project_id, children)
         # Admission.  A lineage that already has children waiting starts
         # none here, so the queue keeps its order; the drain below starts
@@ -624,9 +654,9 @@ async def spawn_children(
             for child in children[:free]:
                 _track(child["id"], root)
                 _starting.add(child["id"])
-        return project_id, children, root, min(free, len(children))
+        return min(free, len(children))
 
-    project_id, children, root, n_now = await asyncio.to_thread(_prepare)
+    n_now = await asyncio.to_thread(_commit)
 
     def _entry(child: Dict[str, Any]) -> Dict[str, Any]:
         from app.utils.ziya_links import chat_link

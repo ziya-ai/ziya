@@ -358,9 +358,9 @@ class DirectMCPTool(BaseTool):
             kwargs = coerce_json_string_args(self.tool_instance, kwargs)
             # Execute the tool
             result = await self.tool_instance.execute(**kwargs)
-            from app.utils.retained_result_presentation import prepare_raw_text_result
-            prepared = await asyncio.to_thread(
-                prepare_raw_text_result, result, tool_name=self.tool_instance.name, args=kwargs)
+            from app.utils.retained_result_presentation import prepare_raw_text_result_async
+            prepared = await prepare_raw_text_result_async(
+                result, tool_name=self.tool_instance.name, args=kwargs)
             if prepared is not None:
                 return prepared[0]
             # Format the result
@@ -546,9 +546,9 @@ class SecureMCPTool(BaseTool):
                 return f"❌ **MCP Server Error**: {mcp_tool_name}\n\n{result.get('message', 'Unknown error')}"
             
             # Format the result
-            from app.utils.retained_result_presentation import prepare_raw_text_result
-            prepared = await asyncio.to_thread(
-                prepare_raw_text_result, result, tool_name=mcp_tool_name,
+            from app.utils.retained_result_presentation import prepare_raw_text_result_async
+            prepared = await prepare_raw_text_result_async(
+                result, tool_name=mcp_tool_name,
                 args=tool_input, tool_use_id=execution_id,
                 presentation_limit=max_output_size)
             formatted_result = (prepared[0] if prepared is not None else

@@ -751,10 +751,10 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         # it is not a promise to preserve the original MCP wire response.
         _retained_result = None
         if isinstance(result_text, str):
-            from app.utils.retained_result_presentation import prepare_text, text_result
+            from app.utils.retained_result_presentation import prepare_text_async, text_result
             if text_result(result):
-                result_text, _retained_result = await asyncio.to_thread(
-                    prepare_text, result_text, tool_name=ctx.actual_tool_name, args=ctx.args,
+                result_text, _retained_result = await prepare_text_async(
+                    result_text, tool_name=ctx.actual_tool_name, args=ctx.args,
                     project_root=ctx.project_root, conversation_id=ctx.conversation_id,
                     tool_use_id=ctx.tool_id, tools=ctx.all_tools)
             else:
