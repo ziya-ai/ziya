@@ -77,7 +77,10 @@ describe('sidebar pin wiring: conversations', () => {
   it('the recency filter exempts pinned conversations and recomputes when the set changes', () => {
     const exempt = slice('const recencyExempt = useMemo(', 'const recencyFiltered = useMemo(');
     expect(exempt).toContain('pinnedConversations.forEach(id => s.add(id));');
-    expect(exempt).toMatch(/\[currentConversationId, streamingConversations, runningTaskConversations, pinnedConversations\]/);
+    // The exemption is dropped while the sidebar's Pinned filter is ticked
+    // (chatHistoryFlagFilterWiring.test.ts), so that tick is a dependency too.
+    expect(exempt).toContain('if (!flagFilter.pinned) pinnedConversations.forEach(id => s.add(id));');
+    expect(exempt).toMatch(/\[currentConversationId, streamingConversations, runningTaskConversations, pinnedConversations, flagFilter\.pinned\]/);
   });
 });
 

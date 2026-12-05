@@ -48,21 +48,24 @@ describe('sidebar recency filter wiring', () => {
     expect(exempt).toContain('runningTaskConversations.forEach(id => s.add(id));');
   });
 
-  it('toolbar button + menu are present, offer every window, and hide while searching', () => {
-    const button = slice('data-testid="recency-filter-button"', '<Tooltip title="New folder">');
+  it('the filter button + menu are present, offer every window, and stay while searching', () => {
+    const button = slice('data-testid="chat-filter-button"', '<Tooltip title="New folder">');
     expect(button).toContain('RECENCY_WINDOWS.map((w) =>');
     // Choosing a preset also drops any custom range, or the preset would
-    // be selected in the menu while the custom range still filtered.
-    expect(button).toContain('onClick={() => { setRecencyWindow(w); setRecencyCustom(null); setRecencyMenuAnchor(null); }}');
-    // The whole block is gated on !searchQuery.
-    const gateAt = code.lastIndexOf('{!searchQuery && (', code.indexOf('data-testid="recency-filter-button"'));
-    expect(gateAt).toBeGreaterThan(code.indexOf('placeholder="Search conversations..."'));
+    // be selected in the menu while the custom range still filtered.  The
+    // menu stays open: it also holds the pin and flag choices.
+    expect(button).toContain('onClick={() => { setRecencyWindow(w); setRecencyCustom(null); }}');
+    // The time window narrows search results too, so nothing gates the button.
+    const header = slice('placeholder="Search conversations..."', '<Tooltip title="New folder">');
+    expect(header).not.toContain('{!searchQuery && (');
   });
 
-  it('caption shows the hidden count and offers show all', () => {
-    const caption = slice('data-testid="recency-filter-caption"', '{/* Search Results or Tree View */}');
-    expect(caption).toContain('recencyFiltered.hiddenConversations');
-    expect(caption).toContain("setRecencyWindow('all')");
+  it('the strip counts what is shown and its time chip clears the window', () => {
+    const totals = slice('const filterTotals = useMemo(', 'const visibleSearchResults = useMemo(');
+    expect(totals).toContain('recencyFiltered.hiddenConversations');
+    const strip = slice('data-testid="chat-filter-strip"', '{/* Search Results or Tree View */}');
+    expect(strip).toContain('filterTotals.shown');
+    expect(strip).toContain("onRemove={() => { setRecencyWindow('all'); setRecencyCustom(null); }}");
   });
 });
 
@@ -87,14 +90,14 @@ describe('sidebar custom recency range wiring', () => {
   });
 
   it('the applied range reaches the filter and is a dependency of its memo', () => {
-    const memo = slice('const recencyFiltered = useMemo(', 'const treeDataVisible = recencyFiltered.nodes;');
+    const memo = slice('const recencyFiltered = useMemo(', 'const flagExempt = useMemo(');
     expect(memo).toContain('applyRecencyFilter(treeDataRawRef.current,');
     expect(memo).toContain('custom: recencyCustom');
     expect(memo).toMatch(/\[treeDataRaw, recencyWindow, recencyCustom, recencyExempt\]/);
   });
 
   it('the menu offers Custom, which opens the popover on the toolbar button', () => {
-    const button = slice('data-testid="recency-filter-button"', '<Tooltip title="New folder">');
+    const button = slice('data-testid="chat-filter-button"', '<Tooltip title="New folder">');
     expect(button).toContain('data-testid="recency-custom-item"');
     expect(button).toContain('setRecencyCustomAnchor(recencyMenuAnchor); setRecencyMenuAnchor(null);');
     // A preset is not shown as selected while a custom range is filtering.
@@ -110,18 +113,17 @@ describe('sidebar custom recency range wiring', () => {
     expect(popover).toContain('onClose={() => setRecencyCustomAnchor(null)}');
   });
 
-  it('button state, tooltip and caption follow the custom range', () => {
+  it('button state and the strip chip follow the custom range', () => {
     expect(code).toContain("const recencyActive = recencyCustom !== null || recencyWindow !== 'all';");
     expect(code).toMatch(/const recencyLabel = recencyCustom\s*\?\s*customRecencyLabel\(recencyCustom, Date\.now\(\)\)/);
-    const button = slice('data-testid="recency-filter-button"', '<HistoryIcon');
-    expect(button).toContain('aria-pressed={recencyActive}');
-    const caption = slice('data-testid="recency-filter-caption"', '{/* Search Results or Tree View */}');
-    expect(caption).toContain('{recencyLabel}');
-    // "show all" has to clear both, or the list stays filtered.
-    expect(caption).toContain("onClick={() => { setRecencyWindow('all'); setRecencyCustom(null); }}");
-    // The caption itself is gated on either filter being active.
-    const gateAt = code.lastIndexOf('{recencyActive && !searchQuery && (', code.indexOf('data-testid="recency-filter-caption"'));
-    expect(gateAt).toBeGreaterThan(-1);
+    // The button counts the time window as one active filter.
+    expect(code).toContain('const filterCount = (recencyActive ? 1 : 0) + flagFilterKinds(flagFilter);');
+    expect(code).toContain("const recencyChipLabel = recencyCustom ? recencyLabel : recencyWindow === '1d' ? '24 hours' : '7 days';");
+    const strip = slice('data-testid="chat-filter-strip"', '{/* Search Results or Tree View */}');
+    expect(strip).toContain('{recencyChipLabel}');
+    // Removing the chip has to clear both, or the list stays filtered.
+    expect(strip).toContain("onRemove={() => { setRecencyWindow('all'); setRecencyCustom(null); }}");
+    expect(strip).toContain('{recencyActive && (');
   });
 
   it('the tree cache is invalidated when createdAt changes', () => {

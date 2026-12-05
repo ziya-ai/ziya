@@ -250,14 +250,27 @@ function countConversations(nodes: any[], depth = 0): number {
   return n;
 }
 
+/**
+ * The time test for one conversation, or null when no window is set.
+ * Shared by the tree filter below and the sidebar's search results.
+ */
+export function recencyPredicate(
+  opts: Pick<RecencyFilterOptions, 'window' | 'custom' | 'now'>,
+): ((conv: any) => boolean) | null {
+  const range = opts.custom ? resolveCustomRange(opts.custom, opts.now) : null;
+  if (!range && opts.window === 'all') return null;
+  const maxAge = RECENCY_WINDOW_MS[opts.window];
+  const basis: RecencyBasis = opts.custom?.basis ?? 'last';
+  return (conv: any) => range
+    ? conversationInRange(conv, basis, range)
+    : opts.now - conversationActivityAt(conv) <= maxAge;
+}
+
 export function applyRecencyFilter(nodes: any[], opts: RecencyFilterOptions): RecencyFilterResult {
   const range = opts.custom ? resolveCustomRange(opts.custom, opts.now) : null;
   if (!range && opts.window === 'all') return { nodes, hiddenConversations: 0 };
   const maxAge = RECENCY_WINDOW_MS[opts.window];
-  const basis: RecencyBasis = opts.custom?.basis ?? 'last';
-  const convShown = (conv: any): boolean => range
-    ? conversationInRange(conv, basis, range)
-    : opts.now - conversationActivityAt(conv) <= maxAge;
+  const convShown = recencyPredicate(opts)!;
   // Folders use the range's lower bound only: a folder made after a past
   // range ended must still appear, or "New folder" would create a folder
   // the user cannot see.

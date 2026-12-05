@@ -44,9 +44,16 @@ import {
 import { formatAbsolute, formatRelativeShort } from '../utils/relativeTime';
 import {
   applyRecencyFilter, loadRecencyWindow, RECENCY_STORAGE_KEY, RECENCY_WINDOWS, RECENCY_WINDOW_LABELS,
-  customRecencyLabel, loadCustomRecency, saveCustomRecency,
+  customRecencyLabel, loadCustomRecency, saveCustomRecency, recencyPredicate,
 } from '../utils/chatTreeRecency';
 import type { CustomRecency, RecencyWindow } from '../utils/chatTreeRecency';
+import {
+  applyFlagFilter, conversationMatchesFlagFilter, countConversationRows, countFlagUsage,
+  effectivelyPinnedFolderIds, EMPTY_FLAG_FILTER, flagFilterActive, flagFilterKinds,
+  loadFlagFilter, saveFlagFilter, toggleId,
+} from '../utils/chatTreeFlagFilter';
+import type { FlagFilter } from '../utils/chatTreeFlagFilter';
+import ChatFilterChip from './ChatFilterChip';
 import RecencyCustomPopover from './RecencyCustomPopover';
 import { useAppearancePrefs } from './AppearancePopover';
 import {
@@ -93,7 +100,8 @@ import SettingsIcon from '@mui/icons-material/Settings';
 import PauseIcon from '@mui/icons-material/Pause';
 import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import SearchIcon from '@mui/icons-material/Search';
-import SortIcon from '@mui/icons-material/Sort';
+import FilterAltIcon from '@mui/icons-material/FilterAlt';
+import FilterAltOutlinedIcon from '@mui/icons-material/FilterAltOutlined';
 import HistoryIcon from '@mui/icons-material/History';
 import CloseIcon from '@mui/icons-material/Close';
 import AddCommentIcon from '@mui/icons-material/AddComment';
@@ -1616,6 +1624,23 @@ const MUIChatHistory = () => {
   const recencyLabel = recencyCustom
     ? customRecencyLabel(recencyCustom, Date.now())
     : RECENCY_WINDOW_LABELS[recencyWindow];
+  const recencyChipLabel = recencyCustom ? recencyLabel : recencyWindow === '1d' ? '24 hours' : '7 days';
+  // Pin / flag filter (utils/chatTreeFlagFilter.ts).  Kept for the tab's
+  // session, and applied after the recency filter on the same cached tree.
+  const [flagFilter, setFlagFilter] = useState<FlagFilter>(() => loadFlagFilter());
+  useEffect(() => { saveFlagFilter(flagFilter); }, [flagFilter]);
+  const [showAllFlagLabels, setShowAllFlagLabels] = useState(false);
+  const flagsActive = flagFilterActive(flagFilter);
+  // One per chip in the strip: time, pinned, colour, label.
+  const filterCount = (recencyActive ? 1 : 0) + flagFilterKinds(flagFilter);
+  const clearAllFilters = useCallback(() => {
+    setRecencyWindow('all');
+    setRecencyCustom(null);
+    setFlagFilter(EMPTY_FLAG_FILTER);
+  }, []);
+  const flagUsage = useMemo(
+    () => countFlagUsage(recencyMenuAnchor ? conversationsRef.current : []),
+    [conversations, recencyMenuAnchor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [isSearching, setIsSearching] = useState(false);
   const [searchAllProjects, setSearchAllProjects] = useState(false);
@@ -4027,24 +4052,57 @@ const MUIChatHistory = () => {
   // Recency view.  The current, streaming, running-task and pinned
   // conversations are always shown; with the window at 'all' this returns
   // treeDataRaw itself, so the identity check in the debounce below still
-  // short-circuits.
+  // short-circuits.  With the Pinned filter ticked the window applies to
+  // pinned rows too, or the time chip would do nothing.
   const recencyExempt = useMemo(() => {
     const s = new Set<string>();
     if (currentConversationId) s.add(currentConversationId);
     streamingConversations.forEach(id => s.add(id));
     runningTaskConversations.forEach(id => s.add(id));
-    pinnedConversations.forEach(id => s.add(id));
+    if (!flagFilter.pinned) pinnedConversations.forEach(id => s.add(id));
     return s;
-  }, [currentConversationId, streamingConversations, runningTaskConversations, pinnedConversations]);
+  }, [currentConversationId, streamingConversations, runningTaskConversations, pinnedConversations, flagFilter.pinned]);
   const treeDataRawRef = useRef(treeDataRaw);
   treeDataRawRef.current = treeDataRaw;
   const recencyFiltered = useMemo(
     () => applyRecencyFilter(treeDataRawRef.current, { window: recencyWindow, custom: recencyCustom, now: Date.now(), exempt: recencyExempt }),
     [treeDataRaw, recencyWindow, recencyCustom, recencyExempt]
   );
-  const treeDataVisible = recencyFiltered.nodes;
+  // Pin / flag view, on the recency output.  Only the open conversation is
+  // exempt.  Inactive, it returns its input, keeping the identity check.
+  const flagExempt = useMemo(
+    () => new Set<string>(currentConversationId ? [currentConversationId] : []),
+    [currentConversationId]);
+  const flagFiltered = useMemo(
+    () => applyFlagFilter(recencyFiltered.nodes, { filter: flagFilter, exempt: flagExempt }),
+    [recencyFiltered, flagFilter, flagExempt]
+  );
+  const treeDataVisible = flagFiltered.nodes;
   const treeDataVisibleRef = useRef(treeDataVisible);
   treeDataVisibleRef.current = treeDataVisible;
+  const filterTotals = useMemo(() => {
+    if (!recencyActive && !flagsActive) return null;
+    const total = countConversationRows(treeDataRawRef.current);
+    return { total, shown: total - recencyFiltered.hiddenConversations - flagFiltered.hiddenConversations };
+  }, [treeDataRaw, recencyFiltered, flagFiltered, recencyActive, flagsActive]);
+
+  // The same filters narrow search results.  Pins and flags are read from
+  // the loaded record; a result from a project not loaded in this browser
+  // has none to test, so it is hidden while a pin / flag filter is on.
+  const visibleSearchResults = useMemo(() => {
+    if (!recencyActive && !flagsActive) return searchResults;
+    const inWindow = recencyPredicate({ window: recencyWindow, custom: recencyCustom, now: Date.now() });
+    const byId = new Map(conversationsRef.current.map(c => [c.id, c]));
+    const pinnedFolderIds = flagFilter.pinned ? effectivelyPinnedFolderIds(folders || []) : null;
+    return searchResults.filter(r => {
+      const conv: any = byId.get(r.conversationId);
+      if (inWindow && !inWindow(conv ?? { lastActiveAt: r.lastActivityAt, lastAccessedAt: r.lastAccessedAt })) return false;
+      if (!flagsActive) return true;
+      return !!conv && conversationMatchesFlagFilter(
+        conv, flagFilter, !!(conv.folderId && pinnedFolderIds?.has(conv.folderId)));
+    });
+  }, [searchResults, conversations, folders, recencyActive, flagsActive, recencyWindow, recencyCustom, flagFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hiddenSearchResults = searchResults.length - visibleSearchResults.length;
 
   // Debounce treeData updates: during startup, conversations change 4+ times
   // in rapid succession. Only rebuild the flattened tree once things settle.
@@ -4536,42 +4594,38 @@ const MUIChatHistory = () => {
             }}
             sx={{ flex: 1, minWidth: 0 }}
           />
-          {/* Search scope toggle — only visible when search is active */}
-          {searchQuery && (
-            <Tooltip title={searchAllProjects ? 'Searching all projects' : 'Searching this project only'}>
-              <IconButton
-                size="small"
-                onClick={() => setSearchAllProjects(prev => !prev)}
-                sx={{
-                  color: searchAllProjects ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
-                  border: searchAllProjects ? '1px solid #1890ff' : `1px solid ${isDarkMode ? '#555' : '#ccc'}`,
-                  width: 32,
-                  height: 32,
-                  flexShrink: 0
-                }}
-              >
-                <PublicIcon sx={{ fontSize: 18 }} />
-              </IconButton>
-            </Tooltip>
-          )}
-          {/* Sort order — only visible when search is active */}
-          {searchQuery && (
-            <>
-              <Tooltip title={`Sort: ${SEARCH_SORT_LABELS[searchSort]}`}>
-                <IconButton
-                  size="small"
-                  onClick={(e) => setSortMenuAnchor(e.currentTarget)}
-                  sx={{
-                    color: searchSort !== 'relevance' ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
-                    border: `1px solid ${searchSort !== 'relevance' ? '#1890ff' : (isDarkMode ? '#555' : '#ccc')}`,
-                    width: 32,
-                    height: 32,
-                    flexShrink: 0
-                  }}
-                >
-                  <SortIcon sx={{ fontSize: 18 }} />
-                </IconButton>
-              </Tooltip>
+          {/* One filter button: time, pins, colours, labels.  Shown while
+              searching too; the filters narrow search results.  Search
+              scope and sort live in the strip under this row. */}
+          <Tooltip title={filterCount > 0 ? `${filterCount} filter${filterCount !== 1 ? 's' : ''} on` : 'Filter conversations'}>
+            <IconButton
+              size="small"
+              data-testid="chat-filter-button"
+              aria-pressed={filterCount > 0}
+              onClick={(e) => setRecencyMenuAnchor(e.currentTarget)}
+              sx={{
+                position: 'relative',
+                color: filterCount > 0 ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
+                border: `1px solid ${filterCount > 0 ? '#1890ff' : (isDarkMode ? '#555' : '#ccc')}`,
+                width: 32,
+                height: 32,
+                flexShrink: 0
+              }}
+            >
+              {filterCount > 0
+                ? <FilterAltIcon sx={{ fontSize: 18 }} />
+                : <FilterAltOutlinedIcon sx={{ fontSize: 18 }} />}
+              {filterCount > 0 && (
+                <Box component="span" data-testid="chat-filter-count" sx={{
+                  position: 'absolute', top: -6, right: -6, minWidth: 14, height: 14, px: '3px',
+                  borderRadius: '7px', backgroundColor: '#1890ff', color: '#fff',
+                  fontSize: 9, lineHeight: '14px', textAlign: 'center',
+                }}>
+                  {filterCount}
+                </Box>
+              )}
+            </IconButton>
+          </Tooltip>
               <Menu
                 anchorEl={sortMenuAnchor}
                 open={Boolean(sortMenuAnchor)}
@@ -4587,39 +4641,21 @@ const MUIChatHistory = () => {
                   </MenuItem>
                 ))}
               </Menu>
-            </>
-          )}
-          {/* Recency filter — hidden while searching; search has its own
-              sort and the filter does not apply to results. */}
-          {!searchQuery && (
-            <>
-              <Tooltip title={recencyActive ? recencyLabel : 'Show recently active only'}>
-                <IconButton
-                  size="small"
-                  data-testid="recency-filter-button"
-                  aria-pressed={recencyActive}
-                  onClick={(e) => setRecencyMenuAnchor(e.currentTarget)}
-                  sx={{
-                    color: recencyActive ? '#1890ff' : (isDarkMode ? '#888' : '#999'),
-                    border: `1px solid ${recencyActive ? '#1890ff' : (isDarkMode ? '#555' : '#ccc')}`,
-                    width: 32,
-                    height: 32,
-                    flexShrink: 0
-                  }}
-                >
-                  <HistoryIcon sx={{ fontSize: 18 }} />
-                </IconButton>
-              </Tooltip>
               <Menu
                 anchorEl={recencyMenuAnchor}
                 open={Boolean(recencyMenuAnchor)}
                 onClose={() => setRecencyMenuAnchor(null)}
+                MenuListProps={{ dense: true }}
               >
+                <Box component="li" aria-disabled="true" sx={{
+                  px: 2, pt: 0.5, pb: 0.25, fontSize: 10, textTransform: 'uppercase',
+                  color: isDarkMode ? '#888' : '#999', listStyle: 'none',
+                }}>Last active</Box>
                 {RECENCY_WINDOWS.map((w) => (
                   <MenuItem
                     key={w}
                     selected={!recencyCustom && recencyWindow === w}
-                    onClick={() => { setRecencyWindow(w); setRecencyCustom(null); setRecencyMenuAnchor(null); }}
+                    onClick={() => { setRecencyWindow(w); setRecencyCustom(null); }}
                   >
                     {RECENCY_WINDOW_LABELS[w]}
                   </MenuItem>
@@ -4638,6 +4674,73 @@ const MUIChatHistory = () => {
                     <Box component="span" sx={{ fontSize: 11, opacity: 0.6 }}>{recencyLabel}</Box>
                   )}
                 </MenuItem>
+                <MenuItem
+                  data-testid="chat-filter-pinned"
+                  selected={flagFilter.pinned}
+                  onClick={() => setFlagFilter(f => ({ ...f, pinned: !f.pinned }))}
+                  sx={{ borderTop: isDarkMode ? '1px solid #434343' : '1px solid #e8e8e8', display: 'flex', gap: 1 }}
+                >
+                  <PushPinIcon sx={{ fontSize: 14 }} />
+                  <Box component="span" sx={{ flex: 1 }}>Pinned</Box>
+                  <Box component="span" sx={{ fontSize: 11, opacity: 0.6 }}>{flagUsage.pinned}</Box>
+                </MenuItem>
+                <Box component="li" aria-disabled="true" sx={{
+                  px: 2, py: 1, display: 'flex', gap: 1.5, listStyle: 'none',
+                  borderTop: isDarkMode ? '1px solid #434343' : '1px solid #e8e8e8',
+                }}>
+                  {CONVERSATION_FLAG_COLORS.map(c => {
+                    const on = flagFilter.colors.includes(c.id);
+                    const used = flagUsage.colors[c.id] || 0;
+                    return (
+                      <Tooltip key={c.id} title={`${c.label} (${used})`}>
+                        <Box
+                          component="span"
+                          role="checkbox"
+                          aria-checked={on}
+                          data-testid={`chat-filter-color-${c.id}`}
+                          onClick={() => setFlagFilter(f => ({ ...f, colors: toggleId(f.colors, c.id) }))}
+                          sx={{
+                            width: 16, height: 16, borderRadius: '50%', backgroundColor: c.hex, cursor: 'pointer',
+                            outline: on ? '2px solid #1890ff' : 'none', outlineOffset: '2px',
+                            opacity: on || used ? 1 : 0.35,
+                          }}
+                        />
+                      </Tooltip>
+                    );
+                  })}
+                </Box>
+                {CONVERSATION_FLAG_LABELS
+                  .filter(l => showAllFlagLabels || flagUsage.labels[l.id] || flagFilter.labels.includes(l.id))
+                  .map((l, i) => (
+                    <MenuItem
+                      key={l.id}
+                      data-testid={`chat-filter-label-${l.id}`}
+                      selected={flagFilter.labels.includes(l.id)}
+                      onClick={() => setFlagFilter(f => ({ ...f, labels: toggleId(f.labels, l.id) }))}
+                      sx={{
+                        display: 'flex', gap: 1,
+                        ...(i === 0 ? { borderTop: isDarkMode ? '1px solid #434343' : '1px solid #e8e8e8' } : {}),
+                      }}
+                    >
+                      <span>{l.emoji}</span>
+                      <Box component="span" sx={{ flex: 1 }}>{l.label}</Box>
+                      <Box component="span" sx={{ fontSize: 11, opacity: 0.6 }}>{flagUsage.labels[l.id] || 0}</Box>
+                    </MenuItem>
+                  ))}
+                {!showAllFlagLabels && (
+                  <MenuItem onClick={() => setShowAllFlagLabels(true)} sx={{ color: '#1890ff', fontSize: 12 }}>
+                    Show all {CONVERSATION_FLAG_LABELS.length} labels…
+                  </MenuItem>
+                )}
+                {filterCount > 0 && (
+                  <MenuItem
+                    data-testid="chat-filter-clear"
+                    onClick={() => { clearAllFilters(); setRecencyMenuAnchor(null); }}
+                    sx={{ borderTop: isDarkMode ? '1px solid #434343' : '1px solid #e8e8e8', color: '#1890ff', justifyContent: 'flex-end' }}
+                  >
+                    Clear all
+                  </MenuItem>
+                )}
               </Menu>
               <RecencyCustomPopover
                 anchorEl={recencyCustomAnchor}
@@ -4645,8 +4748,6 @@ const MUIChatHistory = () => {
                 onApply={(c) => { setRecencyCustom(c); setRecencyCustomAnchor(null); }}
                 onClose={() => setRecencyCustomAnchor(null)}
               />
-            </>
-          )}
           <Tooltip title="New folder">
             <IconButton
               size="small"
@@ -4679,40 +4780,89 @@ const MUIChatHistory = () => {
           </Tooltip>
         </Box>
 
-        {/* Recency caption: hidden rows are never a mystery, and "show all"
-            is one click away. */}
-        {recencyActive && !searchQuery && (
+        {/* Filter strip: what is narrowing the list, each removable, and
+            while searching the result count, scope and sort. */}
+        {(filterCount > 0 || searchQuery) && (
           <Box
-            data-testid="recency-filter-caption"
+            data-testid="chat-filter-strip"
             sx={{
-              px: 2, py: 0.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+              px: 2, py: 0.5, display: 'flex', flexDirection: 'column', gap: 0.5,
               fontSize: 11, color: isDarkMode ? '#888' : '#999',
               borderBottom: isDarkMode ? '1px solid #303030' : '1px solid #e8e8e8',
             }}
           >
-            <span>
-              {recencyLabel}
-              {recencyFiltered.hiddenConversations > 0 ? ` · ${recencyFiltered.hiddenConversations} hidden` : ''}
-            </span>
-            <Box component="span" onClick={() => { setRecencyWindow('all'); setRecencyCustom(null); }} sx={{ cursor: 'pointer', color: '#1890ff' }}>
-              show all
-            </Box>
+            {searchQuery && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Box component="span" data-testid="chat-search-summary" sx={{ flex: 1 }}>
+                  {isSearching && searchResults.length === 0
+                    ? 'Searching…'
+                    : hiddenSearchResults > 0
+                      ? `${visibleSearchResults.length} of ${searchResults.length} results`
+                      : `${searchResults.length} result${searchResults.length !== 1 ? 's' : ''}`}
+                </Box>
+                <Tooltip title="Switch between this project and all projects">
+                  <Box component="span" data-testid="chat-search-scope"
+                    onClick={() => setSearchAllProjects(prev => !prev)}
+                    sx={{ cursor: 'pointer', color: '#1890ff', whiteSpace: 'nowrap' }}>
+                    {searchAllProjects ? 'All projects' : 'This project'}
+                  </Box>
+                </Tooltip>
+                <Box component="span" data-testid="chat-search-sort"
+                  onClick={(e) => setSortMenuAnchor(e.currentTarget)}
+                  sx={{ cursor: 'pointer', color: '#1890ff', whiteSpace: 'nowrap' }}>
+                  {SEARCH_SORT_LABELS[searchSort]} ▾
+                </Box>
+              </Box>
+            )}
+            {filterCount > 0 && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+                {recencyActive && (
+                  <ChatFilterChip testId="chat-filter-chip-time" isDarkMode={isDarkMode}
+                    onRemove={() => { setRecencyWindow('all'); setRecencyCustom(null); }}>
+                    <HistoryIcon sx={{ fontSize: 12 }} />{recencyChipLabel}
+                  </ChatFilterChip>
+                )}
+                {flagFilter.pinned && (
+                  <ChatFilterChip testId="chat-filter-chip-pinned" isDarkMode={isDarkMode}
+                    onRemove={() => setFlagFilter(f => ({ ...f, pinned: false }))}>
+                    <PushPinIcon sx={{ fontSize: 12 }} />Pinned
+                  </ChatFilterChip>
+                )}
+                {flagFilter.colors.length > 0 && (
+                  <ChatFilterChip testId="chat-filter-chip-colors" isDarkMode={isDarkMode}
+                    onRemove={() => setFlagFilter(f => ({ ...f, colors: [] }))}>
+                    {flagFilter.colors.map(id => (
+                      <Box key={id} component="span" sx={{
+                        width: 8, height: 8, borderRadius: '50%',
+                        backgroundColor: getFlagColorDef(id)?.hex || '#999',
+                      }} />
+                    ))}
+                  </ChatFilterChip>
+                )}
+                {flagFilter.labels.length > 0 && (
+                  <ChatFilterChip testId="chat-filter-chip-labels" isDarkMode={isDarkMode}
+                    onRemove={() => setFlagFilter(f => ({ ...f, labels: [] }))}>
+                    {flagFilter.labels.map(id => CONVERSATION_FLAG_LABELS.find(l => l.id === id)?.emoji || '🏳️').join('')}
+                  </ChatFilterChip>
+                )}
+                <Box component="span" data-testid="chat-filter-totals" sx={{ flex: 1, textAlign: 'right' }}>
+                  {!searchQuery && filterTotals ? `${filterTotals.shown} of ${filterTotals.total}` : ''}
+                </Box>
+                {filterCount > 1 && (
+                  <Box component="span" data-testid="chat-filter-strip-clear" onClick={clearAllFilters}
+                    sx={{ cursor: 'pointer', color: '#1890ff' }}>
+                    Clear
+                  </Box>
+                )}
+              </Box>
+            )}
           </Box>
         )}
 
         {/* Search Results or Tree View */}
         {searchQuery && searchResults.length > 0 ? (
           <Box sx={{ flexGrow: 1, overflow: 'auto', pt: 1 }}>
-            <Box sx={{ p: 2, borderBottom: isDarkMode ? '1px solid #303030' : '1px solid #e8e8e8' }}>
-              <Typography variant="caption" sx={{ color: isDarkMode ? '#888' : '#666' }}>
-                Found {searchResults.reduce((acc, r) => acc + r.totalMatches, 0)} matches in {searchResults.length} conversation{searchResults.length !== 1 ? 's' : ''}
-                {searchAllProjects
-                  ? ' across all projects'
-                  : ` in ${currentProject?.name || 'this project'}`}
-                {` · sorted by ${SEARCH_SORT_LABELS[searchSort].toLowerCase()}`}
-              </Typography>
-            </Box>
-            {searchResults.map((result) => (
+            {visibleSearchResults.map((result) => (
               <Box
                 key={result.conversationId}
                 onClick={async () => {
@@ -4816,6 +4966,15 @@ const MUIChatHistory = () => {
                 )}
               </Box>
             ))}
+            {/* A filter left on must not read as "not found". */}
+            {hiddenSearchResults > 0 && (
+              <Box data-testid="chat-search-hidden" sx={{ p: 2, fontSize: 12, color: isDarkMode ? '#888' : '#666' }}>
+                {hiddenSearchResults} more result{hiddenSearchResults !== 1 ? 's' : ''} hidden by filters ·{' '}
+                <Box component="span" onClick={clearAllFilters} sx={{ cursor: 'pointer', color: '#1890ff' }}>
+                  clear filters
+                </Box>
+              </Box>
+            )}
           </Box>
         ) : searchQuery && !isSearching ? (
           <Box sx={{ p: 4, textAlign: 'center', color: isDarkMode ? '#888' : '#666' }}>

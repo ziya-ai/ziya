@@ -5,9 +5,8 @@
  * conversation list: a set of toggleable label attributes (multi-select)
  * plus a single color flag (like a colored label/tag).  Storage lives on
  * the Conversation record (see Conversation.flags / Conversation.flagColor
- * in utils/types.ts). Filtering and a dedicated "flagged" display surface
- * are intentionally deferred — this slice only adds the ability to set and
- * see flags in the conversation list row + its "..." menu.
+ * in utils/types.ts).  Flags are set from the row's "..." menu and the
+ * sidebar filters on them (utils/chatTreeFlagFilter.ts).
  */
 
 export interface ConversationFlagLabelDef {
