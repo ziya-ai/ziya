@@ -80,3 +80,61 @@ def test_drivers_use_the_isinstance_guard(module_name, method_name):
         f"{module_name}.{cls_name}.{method_name} still uses the unsafe bare "
         f"comparison form of the status guard."
     )
+
+
+def test_print_navigation_does_not_wait_for_network_idle():
+    """/print mounts the full provider stack, which polls /folder-progress
+    every second during a folder scan.  Waiting for "networkidle" made every
+    document PDF export fail in page.goto at 60 s while a 246 s scan ran
+    (reported 2026-12-04).  Readiness is the later wait for the injector.
+    """
+    import asyncio
+
+    from app.services.pdf_exporter import ConversationRenderSession
+
+    class _Stop(Exception):
+        pass
+
+    session = ConversationRenderSession.__new__(ConversationRenderSession)
+    session._base_url = "http://localhost:1"
+    page = MagicMock()
+    page.goto = AsyncMock(side_effect=_Stop())
+
+    with pytest.raises(_Stop):
+        asyncio.run(session._open_and_render(page, {}, timeout_ms=1000))
+
+    # The navigation ran, to /print, and with a wait that polling cannot hold open.
+    page.goto.assert_awaited_once()
+    assert page.goto.await_args.args[0].endswith("/print")
+    kwargs = page.goto.await_args.kwargs
+    assert kwargs["wait_until"] in ("load", "domcontentloaded")
+    assert kwargs["timeout"] == 1000
+
+
+def test_render_navigation_does_not_wait_for_network_idle():
+    """Same dependency in the diagram driver: readiness is the wait for
+    window.__renderDiagram, not a quiet network."""
+    import asyncio
+
+    import app.services.diagram_renderer as mod
+
+    page = AsyncMock()
+    page.on = MagicMock()
+    page.evaluate = AsyncMock(return_value=True)
+    page.get_attribute = AsyncMock(return_value="complete")
+    locator = AsyncMock()
+    locator.screenshot = AsyncMock(return_value=b"\x89PNG_fake")
+    locator.evaluate = AsyncMock(return_value=None)
+    page.locator = MagicMock(return_value=locator)
+    browser = AsyncMock()
+    browser.is_connected.return_value = True
+    browser.new_page = AsyncMock(return_value=page)
+    renderer = mod.DiagramRenderer()
+    renderer._browser = browser
+    renderer._base_url = "http://localhost:1"
+
+    image = asyncio.run(renderer.render_diagram({"type": "mermaid", "definition": "graph LR\n  A-->B"}))
+
+    assert image == b"\x89PNG_fake"                       # the render ran to the end
+    assert page.goto.await_args.args[0].endswith("/render")
+    assert page.goto.await_args.kwargs["wait_until"] in ("load", "domcontentloaded")

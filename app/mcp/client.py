@@ -338,7 +338,20 @@ class MCPClient:
             self.startup_stage = "spawn"
             # Remote server: use the official MCP SDK transports
             if self._is_remote:
-                return await self._connect_remote()
+                ok = await self._connect_remote()
+                if not ok and getattr(self, "_remote_retryable", False):
+                    # One retry for a failure nothing diagnosed (not auth, not
+                    # an SDK mismatch, not a refused URL).  Seen 2026-12-04:
+                    # chorus_mcp initialized, then the tools/list request
+                    # failed opening a new TLS connection, and the server was
+                    # left disconnected although it answered a moment later.
+                    logger.info(
+                        f"Remote MCP server {self.server_config.get('name', 'unknown')}: "
+                        f"connection failed, retrying once")
+                    await asyncio.sleep(getattr(self, "_remote_retry_delay_s", 2.0))
+                    self.startup_failure = None
+                    ok = await self._connect_remote()
+                return ok
 
             # Start the MCP server process
             command = self.server_config.get("command", [])
@@ -869,6 +882,9 @@ class MCPClient:
     async def _connect_remote(self) -> bool:
         """Connect to a remote MCP server via SSE or StreamableHTTP."""
         import contextlib
+        # True only when this attempt ends in the unclassified-failure branch
+        # at the bottom; connect() retries those once.
+        self._remote_retryable = False
         # EGR-03: server_config["url"] can originate from a registry response
         # or a hand-edited mcp_config.json, and was previously handed straight
         # to the SDK transport. On a corp developer desktop internal hosts are
@@ -1062,6 +1078,7 @@ class MCPClient:
             logger.error(f"Failed to connect to remote MCP server {server_name}: {e}", exc_info=True)
             self.logs.append(f"ERROR: Remote connection failed — {e}")
             self.is_connected = False
+            self._remote_retryable = True
             await self._close_stack(stack)
             return False
 

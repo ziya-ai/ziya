@@ -97,9 +97,13 @@ class TestPlaywrightImportGuard:
 
     @pytest.mark.asyncio
     async def test_create_raises_import_error_when_missing(self):
+        # The text is optional_features.headless_browser_unavailable_message:
+        # "PDF export needs the <missing piece>, which is not installed..." or,
+        # on a host where Chromium cannot be installed, "PDF export needs a
+        # headless Chromium, which cannot be installed...".  Match what both share.
         pdf_exporter._playwright_available = False
         try:
-            with pytest.raises(ImportError, match="Playwright is required"):
+            with pytest.raises(ImportError, match="PDF export needs"):
                 await pdf_exporter.ConversationRenderSession.create()
         finally:
             pdf_exporter._playwright_available = None
@@ -111,7 +115,7 @@ class TestPlaywrightImportGuard:
         pdf_exporter._playwright_available = False
         pdf_exporter._session_instance = None
         try:
-            with pytest.raises(ImportError, match="Playwright is required"):
+            with pytest.raises(ImportError, match="PDF export needs"):
                 await pdf_exporter.export_conversation_pdf(
                     messages=[{"role": "human", "content": "hi"}],
                 )

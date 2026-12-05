@@ -979,9 +979,17 @@ class ConversationRenderSession:
         page.on("console", _on_console)
         page.on("pageerror", _on_pageerror)
 
+        # "load", not "networkidle".  /print mounts the full chat-side provider
+        # stack (AppProviders.tsx), which keeps making requests for as long as
+        # the server is busy: FolderContext polls /folder-progress every second
+        # during a folder scan and re-fetches the tree, ChatContext syncs.  On
+        # a project whose scan ran 246 s the network never went quiet for the
+        # 500 ms "networkidle" needs and every export failed in goto at 60 s.
+        # Readiness is the wait for window.__renderConversation below, which
+        # does not depend on the page being quiet.
         response = await page.goto(
             f"{self._base_url}/print",
-            wait_until="networkidle",
+            wait_until="load",
             timeout=timeout_ms,
         )
 

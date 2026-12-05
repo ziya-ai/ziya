@@ -1294,10 +1294,13 @@ class DiagramRenderer:
         page.on("pageerror", _on_pageerror)
 
         try:
-            # Navigate to the render harness page
+            # Navigate to the render harness page.  "load", not "networkidle":
+            # readiness is the wait for window.__renderDiagram below, and a
+            # page that keeps a request open must not fail the render (the
+            # /print driver failed this way; see pdf_exporter._open_and_render).
             response = await page.goto(
                 f"{self._base_url}/render",
-                wait_until="networkidle",
+                wait_until="load",
                 timeout=timeout_ms,
             )
 
