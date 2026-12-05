@@ -4643,6 +4643,12 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     if (!pendingChunk) return;
                     const { conversationId: cid, content: c } = pendingChunk;
                     pendingChunk = null;
+                    // The owner posts its last chunk and then 'streaming-ended',
+                    // so the end is usually handled before this frame.  Writing
+                    // after the release put the turn's whole text back into
+                    // streamedContentMap, where nothing removed it: one copy per
+                    // turn this tab mirrored, for the life of the page.
+                    if (!remoteStreamingIdsRef.current.has(cid)) return;
 
                     if (c) {
                         setStreamedContentMap(prev => {
