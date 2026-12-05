@@ -571,23 +571,26 @@ def read_in_outage(root: Optional[_Root], now: float, cause: str, reason: str,
 
 
 def outage_text(kind: str) -> str:
-    """The note the root's record gets once per outage episode."""
+    """The note the root's record gets once per outage episode.
+
+    A person reads it as well as the model, so it says what happened and
+    what happens next in plain words, not in this module's vocabulary
+    (node, pass, probe)."""
     cred = "authentication" in kind
     lines = [f"{NOTICE_PREFIX}: the model service was unreachable ({kind}) for a turn of "
              "this unattended run. The user did not type this.]",
-             "Turns of this run that die of it are probed, not restarted, and no restart is "
-             "counted against them: one node per pass, at 5, 10, 20, 40 and then every 60 "
-             "minutes, until a probe's turn runs. The run goes on by itself when the service "
-             "is back."]
+             "A conversation of this run whose turn fails this way is not given up. It is "
+             "tried again after 5 minutes, then after 10, 20 and 40, and then every 60 "
+             "minutes, and these attempts do not count toward its restart limit. Only one "
+             "conversation is tried at a time, so a single turn tests whether the service "
+             "is back. The run continues by itself once it is."]
     if cred:
-        lines.append("The credentials have expired. No probe can succeed until they are "
-                     "renewed (run mwinit); the run waits until then. They are checked "
-                     "every minute, and once they are valid every waiting conversation is "
-                     "restarted once, at once. While the check finds them expired, one "
-                     "conversation of the run is probed an hour.")
-    lines.append("To check now and restart the waiting conversations without waiting for "
-                 "the next probe: the button on this notice, or "
-                 'chat_supervise(action="resume").')
+        lines.append("The credentials have expired, so no attempt can succeed until they "
+                     "are renewed (run mwinit). They are checked every minute, and as soon "
+                     "as they are valid every waiting conversation is restarted, one time "
+                     "each. Until then only one conversation is tried per hour.")
+    lines.append('To check now instead of waiting for the next attempt, use the "Check '
+                 'and resume" button on this notice or chat_supervise(action="resume").')
     return "\n".join(lines)
 
 

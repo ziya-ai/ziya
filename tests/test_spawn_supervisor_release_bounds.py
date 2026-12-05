@@ -245,5 +245,12 @@ async def test_the_notice_says_how_often_an_expired_credential_is_probed(env):
     await _pass(T0, poke)
     (note,) = [m for m in _disk(B, parent)["messages"]
                if m.get(sup.NOTICE_FLAG) and "unreachable" in m["content"]]
-    assert "one conversation of the run is probed an hour" in note["content"]
-    assert "restarted once" in note["content"]
+    assert "tried again after 5 minutes" in note["content"]
+    assert "do not count toward its restart limit" in note["content"]
+    assert "only one conversation is tried per hour" in note["content"]
+    assert "restarted, one time each" in note["content"]
+    # A person reads this note: the supervisor's own words for these things
+    # ("node", "pass", "probe", a turn that "dies of" an outage) stay out.
+    body = note["content"].lower()
+    for word in ("probe", "node", "per pass", "die of", "died of"):
+        assert word not in body, word
