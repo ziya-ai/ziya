@@ -488,7 +488,7 @@ def _arm_grace_locked(turn: _Turn) -> None:
 
 
 async def _replay_from_disk(conversation_id: str) -> AsyncGenerator[str, None]:
-    rec = _disk_record(conversation_id)
+    rec = await asyncio.to_thread(_disk_record, conversation_id)
     if rec is None:
         return
     data = await asyncio.to_thread(_store.load_frames, conversation_id, rec["turn_id"])
@@ -673,6 +673,16 @@ def status(conversation_id: str) -> Optional[Dict[str, Any]]:
     return _from_record(rec) if rec else None
 
 
+async def status_async(conversation_id: str) -> Optional[Dict[str, Any]]:
+    """status for code on the event loop: a turn in memory is answered
+    there, a disk record is read on a worker thread."""
+    turn = _turns.get(conversation_id)
+    if turn is not None:
+        return turn.status()
+    rec = await asyncio.to_thread(_disk_record, conversation_id)
+    return _from_record(rec) if rec else None
+
+
 def all_statuses() -> List[Dict[str, Any]]:
     """Status of every turn the relay knows: in memory (running, held, or
     retained after finishing) and, for conversations not in memory, the
@@ -684,17 +694,39 @@ def all_statuses() -> List[Dict[str, Any]]:
     was cancelled -- along with whatever tool wait it was parked in.  A
     reloaded tab reads this list once and resubscribes to all of them.
     """
-    out = {t.conversation_id: t.status() for t in list(_turns.values())}
     try:
         records = _store.list_statuses()
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"📡 CHAT_TURN_RELAY: disk listing failed: {exc!r}")
         records = []
+    return _merge_statuses(records)
+
+
+def _merge_statuses(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """In-memory turns, plus the disk record of every conversation that has
+    none in memory."""
+    out = {t.conversation_id: t.status() for t in list(_turns.values())}
     for rec in records:
         cid = rec.get("conversation_id")
         if cid and cid not in out:
             out[cid] = _from_record(rec)
     return list(out.values())
+
+
+async def all_statuses_async() -> List[Dict[str, Any]]:
+    """all_statuses for code on the event loop.
+
+    The disk listing reads and decrypts one file per retained turn (a week
+    of them by default).  Run on the loop it stopped every request for
+    seconds when other threads were busy (stall reports of 2026-12-04), so
+    it runs on a worker thread; the in-memory turns are read on the loop.
+    """
+    try:
+        records = await asyncio.to_thread(_store.list_statuses)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"📡 CHAT_TURN_RELAY: disk listing failed: {exc!r}")
+        records = []
+    return _merge_statuses(records)
 
 
 def headers_for(conversation_id: str) -> Dict[str, str]:
@@ -703,6 +735,20 @@ def headers_for(conversation_id: str) -> Dict[str, str]:
         return dict(turn.headers)
     rec = _disk_record(conversation_id)
     hdrs = (rec or {}).get("headers")
+    return dict(hdrs) if isinstance(hdrs, dict) else {}
+
+
+async def turn_headers_async(conversation_id: str) -> Optional[Dict[str, str]]:
+    """has_turn and headers_for in one answer, for code on the event loop:
+    the turn's headers, or None when there is no turn.  One disk read, on a
+    worker thread, where the two sync calls made two on the loop."""
+    turn = _turns.get(conversation_id)
+    if turn is not None:
+        return dict(turn.headers)
+    rec = await asyncio.to_thread(_disk_record, conversation_id)
+    if rec is None:
+        return None
+    hdrs = rec.get("headers")
     return dict(hdrs) if isinstance(hdrs, dict) else {}
 
 

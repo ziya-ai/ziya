@@ -304,7 +304,8 @@ def test_real_server_mounts_schedule_routes():
     """The tests above build their own FastAPI app, so they would pass with
     the router never included in app/server.py.  Check the real app."""
     from app.server import app as server_app
-    paths = {getattr(r, "path", "") for r in server_app.routes}
+    from tests.route_listing import mounted_paths
+    paths = mounted_paths(server_app)
     assert "/api/v1/projects/{project_id}/schedules" in paths
     assert "/api/v1/projects/{project_id}/schedules/{card_id}" in paths
     assert "/api/v1/scheduler/status" in paths

@@ -1786,7 +1786,7 @@ async def chat_turn_status(conversation_id: str):
     the relay is the only place that text still exists.
     """
     from app.agents import chat_turn_relay
-    st = chat_turn_relay.status(conversation_id)
+    st = await chat_turn_relay.status_async(conversation_id)
     if st is None:
         return JSONResponse({"conversation_id": conversation_id, "turn_id": None})
     return JSONResponse(st)
@@ -1803,7 +1803,7 @@ async def chat_turns_list():
     was cancelled.
     """
     from app.agents import chat_turn_relay
-    return JSONResponse({"turns": chat_turn_relay.all_statuses()})
+    return JSONResponse({"turns": await chat_turn_relay.all_statuses_async()})
 
 
 @app.get('/api/chat/turns/active')
@@ -1829,12 +1829,13 @@ async def chat_turn_stream(conversation_id: str):
     (app/routes/misc_routes.py), which now cancels the relayed turn.
     """
     from app.agents import chat_turn_relay
-    if not chat_turn_relay.has_turn(conversation_id):
+    turn_headers = await chat_turn_relay.turn_headers_async(conversation_id)
+    if turn_headers is None:
         return JSONResponse({"error": "no turn for conversation"}, status_code=404)
     return StreamingResponse(
         _keepalive_wrapper(chat_turn_relay.subscribe(conversation_id)),
         media_type="text/event-stream",
-        headers={**_SSE_HEADERS, **chat_turn_relay.headers_for(conversation_id)},
+        headers={**_SSE_HEADERS, **turn_headers},
     )
 
 

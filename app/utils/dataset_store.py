@@ -132,10 +132,16 @@ def _vega_type_for(series) -> str:
 
 
 def _coerce_temporal_columns(df):
-    """Convert object columns that look like dates into datetime64."""
+    """Convert text columns that look like dates into datetime64.
+
+    pandas 3 reads text into its own ``str`` dtype rather than ``object``,
+    so a check for ``object`` alone left every date column a string there.
+    """
     import pandas as pd
+    from pandas.api import types as ptypes
     for col in df.columns:
-        if df[col].dtype == object and _vega_type_for(df[col]) == "temporal":
+        text = ptypes.is_object_dtype(df[col]) or ptypes.is_string_dtype(df[col])
+        if text and _vega_type_for(df[col]) == "temporal":
             try:
                 df[col] = pd.to_datetime(df[col], errors="coerce", format="mixed")
             except (TypeError, ValueError):

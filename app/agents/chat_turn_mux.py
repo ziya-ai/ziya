@@ -230,10 +230,13 @@ async def open_mux():
 @router.post("/api/chat/turns/mux/{mux_id}/attach")
 async def attach(mux_id: str, body: AttachBody):
     """Start copying a turn's frames (replay, then live) into the mux."""
+    # Read first: nothing may await between the checks below and the pump
+    # being registered.
+    turn_headers = await chat_turn_relay.turn_headers_async(body.conversation_id)
     mux = _muxes.get(mux_id)
     if mux is None or mux.closed:
         return JSONResponse({"error": "mux stream is closed"}, status_code=410)
-    if not chat_turn_relay.has_turn(body.conversation_id):
+    if turn_headers is None:
         # Same answer as the dedicated stream endpoint.
         return JSONResponse({"error": "no turn for conversation"}, status_code=404)
     if body.attach_id in mux.pumps:
@@ -245,7 +248,7 @@ async def attach(mux_id: str, body: AttachBody):
         name=f"chat-mux-{body.conversation_id[:8]}")
     return JSONResponse(
         {"attach_id": body.attach_id, "conversation_id": body.conversation_id},
-        headers=chat_turn_relay.headers_for(body.conversation_id),
+        headers=turn_headers,
     )
 
 

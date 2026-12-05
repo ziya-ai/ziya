@@ -7,6 +7,7 @@ enhancing context generation with semantic code information.
 
 import os
 import logging
+import threading
 from typing import Dict, List, Optional, Any, Set
 import time
 
@@ -101,6 +102,15 @@ class ZiyaASTEnhancer:
         # regenerates the FULL AST context for all 5 resolution levels). Reset to
         # None whenever ast_cache is rebuilt (process_codebase), recomputed lazily.
         self._estimates_cache: Optional[Dict[str, Dict[str, Any]]] = None
+        # generate_ast_context() output per resolution.  Valid while
+        # project_ast is the object held in _context_anchor and ast_cache has
+        # the same number of files: every index pass and cache hydration
+        # replaces project_ast.  GET /api/ast/status is polled and asks for
+        # the token count each time; uncached, six polls at once each rebuilt
+        # the whole context (stall reports of 2026-12-04).
+        self._context_cache: Dict[str, str] = {}
+        self._context_anchor: Any = None
+        self._context_lock = threading.Lock()
     
     def _register_parsers(self):
         """Register available parsers."""
@@ -511,7 +521,23 @@ class ZiyaASTEnhancer:
             return ""
         if not self.project_ast or not self.project_ast.nodes:
             return ""
+        resolution = self.ast_resolution
+        # The lock makes concurrent callers wait for one build instead of
+        # each doing their own.
+        with self._context_lock:
+            anchor = (self.project_ast, len(self.ast_cache))
+            held = self._context_anchor
+            if held is None or held[0] is not anchor[0] or held[1] != anchor[1]:
+                self._context_cache = {}
+                self._context_anchor = anchor
+            cached = self._context_cache.get(resolution)
+            if cached is None:
+                cached = self._build_ast_context(resolution)
+                self._context_cache[resolution] = cached
+            return cached
 
+    def _build_ast_context(self, resolution: str) -> str:
+        """The summary text for one resolution; see generate_ast_context."""
         lines: list[str] = []
         lines.append("# Code Structure Summary")
 
@@ -522,7 +548,7 @@ class ZiyaASTEnhancer:
             file_types[ext] = file_types.get(ext, 0) + 1
         lines.append(f"Files: {len(self.ast_cache)} | Types: {dict(sorted(file_types.items()))}")
 
-        settings = self.resolution_settings[self.ast_resolution]
+        settings = self.resolution_settings[resolution]
 
         for file_path, ast in list(self.ast_cache.items()):
             rel_path = os.path.relpath(file_path)

@@ -28,6 +28,7 @@ os.environ.setdefault("ZIYA_ENABLE_MCP", "false")
 
 import app.server as server  # noqa: E402
 import app.agents.chat_turn_relay as relay  # noqa: E402
+from tests.route_listing import mounted_routes  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 
 
@@ -256,6 +257,80 @@ class TestRoutesRegistered:
         ("/api/chat/turns/mux/{mux_id}/detach", "POST"),
     ])
     def test_route_mounted(self, path, method):
-        hits = [r for r in server.app.routes
-                if getattr(r, "path", None) == path and method in getattr(r, "methods", set())]
+        hits = [p for p, methods in mounted_routes(server.app)
+                if p == path and method in methods]
         assert hits, f"{method} {path} not mounted"
+
+
+class TestTurnListingOffLoop:
+    """GET /api/chat/turns reads one file per retained turn.  Done on the
+    event loop it stopped every request for seconds (stall reports of
+    2026-12-04: MainThread in chat_turn_store._read under chat_turns_list)."""
+
+    async def test_disk_records_are_read_on_a_worker_thread(self):
+        import threading
+        loop_thread = threading.get_ident()
+        read_on = []
+
+        def fake_list():
+            read_on.append(threading.get_ident())
+            return [{"conversation_id": "disk-1", "turn_id": "t-disk", "active": False}]
+
+        with patch.object(relay._store, "list_statuses", fake_list):
+            resp = await server.chat_turns_list()
+        turns = json.loads(resp.body)["turns"]
+        assert [t["conversation_id"] for t in turns] == ["disk-1"]   # the listing ran
+        assert turns[0]["persisted"] is True
+        assert read_on and read_on[0] != loop_thread
+
+    async def test_a_turn_in_memory_wins_over_its_disk_record(self, gated_stream):
+        gate, _ = gated_stream
+        await server.chat_endpoint(
+            _request("POST", "/api/chat", {"question": "q", "conversation_id": "conv-M"}))
+        stale = [{"conversation_id": "conv-M", "turn_id": "old", "active": False},
+                 {"conversation_id": "disk-2", "turn_id": "t2", "active": False}]
+        with patch.object(relay._store, "list_statuses", lambda: stale):
+            resp = await server.chat_turns_list()
+        by_id = {t["conversation_id"]: t for t in json.loads(resp.body)["turns"]}
+        assert set(by_id) == {"conv-M", "disk-2"}
+        assert by_id["conv-M"]["active"] is True and by_id["conv-M"]["turn_id"] != "old"
+        gate.set()
+
+    @staticmethod
+    def _disk_turn(reads):
+        import threading
+
+        def load_status(conversation_id):
+            reads.append(threading.get_ident())
+            if conversation_id != "disk-9":
+                return None
+            return {"conversation_id": "disk-9", "turn_id": "t9", "active": False,
+                    "headers": {"X-Ziya-Model": "m"}}
+        return load_status
+
+    async def test_status_of_a_turn_on_disk_is_read_off_the_loop(self):
+        import threading
+        loop_thread, reads = threading.get_ident(), []
+        with patch.object(relay._store, "load_status", self._disk_turn(reads)):
+            found = json.loads((await server.chat_turn_status("disk-9")).body)
+            absent = json.loads((await server.chat_turn_status("ghost")).body)
+        assert found["turn_id"] == "t9" and found["persisted"] is True
+        assert absent["turn_id"] is None
+        assert len(reads) == 2 and loop_thread not in reads
+
+    async def test_reattach_to_a_turn_on_disk_reads_nothing_on_the_loop(self):
+        import threading
+        loop_thread, reads = threading.get_ident(), []
+        frames = {"turn_id": "t9", "dropped": 0,
+                  "frames": [sse({"content": "from disk"}), sse({"type": "done"})]}
+        with patch.object(relay._store, "load_status", self._disk_turn(reads)), \
+             patch.object(relay._store, "load_frames", lambda cid, tid: frames):
+            resp = await server.chat_turn_stream("disk-9")
+            assert resp.status_code == 200
+            assert resp.headers["x-ziya-model"] == "m"
+            got: List[str] = []
+            await asyncio.wait_for(_drain(resp, got), 2)
+            assert (await server.chat_turn_stream("ghost")).status_code == 404
+        assert "".join(f["content"] for f in parse_frames(got) if "content" in f) == "from disk"
+        # One read for the route, one for the replay (three before), one for the miss.
+        assert len(reads) == 3 and loop_thread not in reads

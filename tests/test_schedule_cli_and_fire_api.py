@@ -68,7 +68,8 @@ def test_fire_endpoint_starts_a_counted_headless_run(home, project):
 
 def test_real_server_mounts_fire_route():
     from app.server import app as server_app
-    paths = {getattr(r, "path", "") for r in server_app.routes}
+    from tests.route_listing import mounted_paths
+    paths = mounted_paths(server_app)
     assert "/api/v1/projects/{project_id}/schedules/{card_id}/fire" in paths
 
 
