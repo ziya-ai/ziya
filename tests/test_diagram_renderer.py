@@ -288,8 +288,10 @@ class TestConsoleClassification:
     def test_empty_log_returns_empty_buckets(self):
         import app.services.diagram_renderer as mod
 
+        # "rewrites" holds the spec fix-up notes render_diagram reports
+        # (app/utils/chart_rewrites.py; tests/test_chart_rewrites.py).
         result = mod.DiagramRenderer._classify_console_log([])
-        assert result == {"warnings": [], "errors": []}
+        assert result == {"warnings": [], "errors": [], "rewrites": []}
 
     def test_routine_log_types_are_dropped(self):
         """[log]/[info]/[debug] noise must not appear in either bucket."""
@@ -345,7 +347,8 @@ class TestRenderDiagramWithDiagnostics:
             {"type": "mermaid", "definition": "graph LR\n  A-->B"},
         )
         assert image_bytes == b"\x89PNG_fake"
-        assert diagnostics == {"console_warnings": [], "console_errors": [], "pageerrors": []}
+        assert diagnostics == {"console_warnings": [], "console_errors": [],
+                               "console_rewrites": [], "pageerrors": []}
 
     @pytest.mark.asyncio
     async def test_captures_warning_on_successful_render(self):

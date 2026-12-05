@@ -414,6 +414,133 @@ _VARS: List[EnvVar] = [
            "Canary token for deployment verification.", user_facing=False),
     EnvVar("ZIYA_ENCRYPTION_KEY_RAW", str, None, EnvCategory.INTERNAL,
            "Raw encryption key before derivation (internal).", user_facing=False),
+
+    # ── Declared 2026-12-04 ───────────────────────────────────────────────
+    # Read with os.environ in app/ but never declared here, which
+    # tests/test_env_registry.py refuses.  Types and defaults are the ones
+    # the reading code applies.
+
+    # Switches that are on unless set to 0 / false / off / no.
+    EnvVar("ZIYA_AUTO_HANDOFF", bool, True, EnvCategory.FEATURES,
+           "Automatic handoff to a continuation conversation "
+           "(app/utils/auto_handoff.py). Set 0 to turn off."),
+    EnvVar("ZIYA_OVERFLOW_RECOVERY", bool, True, EnvCategory.FEATURES,
+           "Recover a turn that overflowed the context window by removing "
+           "the most recent tool results and resending "
+           "(app/utils/overflow_resend.py). Set 0 to turn off."),
+    EnvVar("ZIYA_OVERFLOW_TOOL_MOVE", bool, True, EnvCategory.FEATURES,
+           "On context overflow, move tool definitions out of the request "
+           "to be loaded on demand (app/utils/overflow_tool_move.py). Set 0 "
+           "to turn off."),
+    EnvVar("ZIYA_SPAWN_SUPERVISOR", bool, True, EnvCategory.FEATURES,
+           "Follow up on chat_spawn children: restart, remind, and resume "
+           "the parent (app/utils/spawn_supervisor.py). Set 0 to turn off."),
+    EnvVar("ZIYA_HOOKS", bool, True, EnvCategory.FEATURES,
+           "Run configured lifecycle hooks (app/utils/lifecycle_hooks.py). "
+           "Set 0 to turn off."),
+    EnvVar("ZIYA_TOOL_GATING", bool, True, EnvCategory.MCP,
+           "Offer some builtin tool categories only when the session needs "
+           "them (app/utils/tool_gating.py). Set 0 to offer all."),
+    EnvVar("ZIYA_TOOL_PRESTART", bool, True, EnvCategory.MCP,
+           "Start a tool call before the model finishes the turn that "
+           "issued it (app/utils/tool_prestart.py). Set 0 to turn off."),
+    EnvVar("ZIYA_NATIVE_DRAG", bool, True, EnvCategory.FEATURES,
+           "Spawn the macOS native drag helper. Set 0 to not spawn it."),
+
+    # Switches that are off unless set.
+    EnvVar("ZIYA_DISABLE_CHAT_SEARCH_INDEX", bool, False, EnvCategory.FEATURES,
+           "Do not use the chat search index (app/utils/chat_search_index.py)."),
+    EnvVar("ZIYA_DISABLE_TOOL_HISTORY_REWRITE", bool, False, EnvCategory.LOGGING,
+           "Replay rendered tool-result blocks in assistant history verbatim "
+           "instead of rewriting them into envelopes. Diagnostic only."),
+    EnvVar("ZIYA_LOG_SYNC", bool, False, EnvCategory.LOGGING,
+           "Write server log lines in the calling thread instead of from "
+           "the log-writer thread."),
+    EnvVar("ZIYA_DEBUG_LOOP", bool, False, EnvCategory.LOGGING,
+           "Put the event loop in asyncio debug mode (only the value 1)."),
+    EnvVar("ZIYA_DEBUG_LOOP_THRESHOLD", float, 0.5, EnvCategory.LOGGING,
+           "Seconds a callback may run before ZIYA_DEBUG_LOOP reports it."),
+    EnvVar("ZIYA_STALL_DUMP", float, None, EnvCategory.LOGGING,
+           "Seconds the event loop or the to_thread executor may be stuck "
+           "before every thread's stack is logged. Unset: off."),
+    EnvVar("ZIYA_AUDIT_CONTEXT_SNAPSHOT", bool, False, EnvCategory.SECURITY,
+           "Add a co-presence context snapshot to each MCP tool audit entry. "
+           "When set, overrides the plugin policy."),
+    EnvVar("ZIYA_ALLOW_PERSISTENT_YOLO", bool, False, EnvCategory.SECURITY,
+           "Allow YOLO_MODE=true to be persisted in the shell configuration; "
+           "otherwise it is refused and YOLO stays off across restarts."),
+    EnvVar("ZIYA_RESET_BEDROCK_RETENTION", bool, False, EnvCategory.AWS,
+           "Reset the Bedrock account-wide data retention mode to inherit "
+           "at startup when the selected model needs none (only the value 1)."),
+    EnvVar("ZIYA_SKIP_CARD_VALIDATION", bool, False, EnvCategory.INTERNAL,
+           "Launch a Task Card without running the launch validator.",
+           user_facing=False),
+
+    # Size and count limits.
+    EnvVar("ZIYA_MAX_FILE_READ_BYTES", int, 16 * 1024 * 1024, EnvCategory.SECURITY,
+           "Most bytes file_read takes from one file."),
+    EnvVar("ZIYA_MAX_HTTP_RESPONSE_BYTES", int, 16 * 1024 * 1024, EnvCategory.SECURITY,
+           "Most bytes read from one HTTP response (app/utils/http_bounded.py)."),
+    EnvVar("ZIYA_MAX_SHELL_OUTPUT_BYTES", int, 512 * 1024, EnvCategory.SECURITY,
+           "Most output bytes kept from one shell command."),
+    EnvVar("ZIYA_MAX_DOCUMENT_DISK_BYTES", int, 200 * 1024 * 1024, EnvCategory.SECURITY,
+           "Largest document file the extractor opens."),
+    EnvVar("ZIYA_MAX_ZIP_UNCOMPRESSED_BYTES", int, 1024 * 1024 * 1024, EnvCategory.SECURITY,
+           "Largest total uncompressed size of a zip-container document "
+           "(docx, xlsx, pptx) the extractor opens."),
+    EnvVar("ZIYA_MAX_ZIP_COMPRESSION_RATIO", int, 200, EnvCategory.SECURITY,
+           "Largest compression ratio of a zip-container document the "
+           "extractor opens."),
+    EnvVar("ZIYA_SHELL_MAX_CONCURRENT", int, 8, EnvCategory.MCP,
+           "Shell commands the shell server runs at once."),
+    EnvVar("ZIYA_SPAWN_MAX_RUNNING", int, None, EnvCategory.MCP,
+           "Spawned child turns that may run at once under one lineage "
+           "root. A positive integer replaces both built-in defaults."),
+    EnvVar("ZIYA_TASK_MAX_CONCURRENCY", int, None, EnvCategory.MCP,
+           "Concurrency of a Repeat block that sets none. 0 or less means "
+           "unbounded. Unset: the built-in default."),
+    EnvVar("ZIYA_TASK_MAX_CONSECUTIVE_TOOL_FAILURES", int, 12, EnvCategory.MCP,
+           "Consecutive failed tool calls after which a Task block stops."),
+    EnvVar("ZIYA_TASK_IMPROVE_RUN_MAX", int, 10, EnvCategory.MCP,
+           "Run-wide ceiling on self-improvement card edits across every "
+           "improving level of one task run."),
+    EnvVar("ZIYA_TASK_INFRA_GATE_RATIO", float, 0.34, EnvCategory.MCP,
+           "Ratio used by the Task Card infrastructure-failure gate "
+           "(app/utils/infra_gate.py)."),
+    EnvVar("ZIYA_HANDOFF_NUDGE_RATIO", float, 0.9, EnvCategory.FEATURES,
+           "Share of the context window at which the model is told to "
+           "start a handoff draft (app/utils/handoff_prelude.py)."),
+
+    # Rendering and export.
+    EnvVar("ZIYA_HTML_EXPORT_MODE", str, "auto", EnvCategory.FEATURES,
+           "HTML export mode: 'route', 'python' or 'auto' (route when "
+           "Playwright is importable, else python)."),
+    EnvVar("ZIYA_LATEX_EXTRA_TEXINPUTS", str, "", EnvCategory.PATHS,
+           "Extra TeX input directories for the LaTeX renderer, separated "
+           "by the path separator; searched first."),
+    EnvVar("ZIYA_SHADOW_TINT", str, "#1a2230", EnvCategory.FEATURES,
+           "Terminal background tint of a `ziya shadow` session being observed."),
+    EnvVar("ZIYA_SHADOW_TINT_CONTROL", str, "#2a2010", EnvCategory.FEATURES,
+           "Terminal background tint of a `ziya shadow` session under control."),
+    EnvVar("ZIYA_SHADOW_CURSOR_CONTROL", str, "#e0a020", EnvCategory.FEATURES,
+           "Cursor colour of a `ziya shadow` session under control."),
+
+    # Paths for the approval tooling, and startup plumbing.
+    EnvVar("ZIYA_APPROVE_CONFIG", str, None, EnvCategory.INTERNAL,
+           "Path of the configuration file ziya-approve reads, replacing "
+           "the default location.", user_facing=False),
+    EnvVar("ZIYA_APPROVE_PRIVKEY", str, None, EnvCategory.INTERNAL,
+           "Path of the private key that signs scope approvals, replacing "
+           "the default location.", user_facing=False),
+    EnvVar("ZIYA_APPROVE_PROJECTS_DIR", str, None, EnvCategory.INTERNAL,
+           "Projects directory ziya-approve reads task cards from, "
+           "replacing the invoking user's Ziya home.", user_facing=False),
+    EnvVar("ZIYA_SCOPE_APPROVALS_DIR", str, None, EnvCategory.INTERNAL,
+           "Directory holding scope approvals, replacing the default "
+           "location.", user_facing=False),
+    EnvVar("ZIYA_AWS_REGION", str, None, EnvCategory.INTERNAL,
+           "The --region given on the command line, kept so a model reset "
+           "restores it to AWS_REGION.", user_facing=False),
 ]
 
 
