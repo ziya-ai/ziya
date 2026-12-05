@@ -684,7 +684,10 @@ def get_folder_structure(directory: str, ignored_patterns: List[Tuple[str, str]]
         'directories_scanned': 0,
         'files_processed': 0,
         'start_time': time.time(),
-        'slow_directories': []
+        'slow_directories': [],
+        # Set where a limit actually stops the walk.  Run time alone does not
+        # mean the tree is partial: a scan may finish after the limit.
+        'timed_out': False,
     }
     
     # Update global progress
@@ -815,9 +818,11 @@ def get_folder_structure(directory: str, ignored_patterns: List[Tuple[str, str]]
             if dirs_since > 0:
                 last_progress_check = {'time': current_time, 'directories': scan_stats['directories_scanned']}
             elif elapsed > max_scan_time:
+                scan_stats['timed_out'] = True
                 return {'token_count': 0, 'timeout': True}
 
         if elapsed > max_scan_time * 2:
+            scan_stats['timed_out'] = True
             return {'token_count': 0, 'timeout': True}
 
         nonlocal last_progress_time
@@ -1029,6 +1034,7 @@ def get_folder_structure(directory: str, ignored_patterns: List[Tuple[str, str]]
         elapsed = time.time() - scan_stats['start_time']
         if elapsed > max_scan_time * 2:
             logger.warning(f"Timeout during BFS phase 2 at {elapsed:.1f}s, {len(deferred_dirs)} dirs remaining")
+            scan_stats['timed_out'] = True
             break
         parent_children, entry_name, entry_path, depth, eff_max, hops = deferred_dirs.pop(0)
         # Fill the existing placeholder in place so polls of the live tree
@@ -1140,13 +1146,12 @@ def get_folder_structure(directory: str, ignored_patterns: List[Tuple[str, str]]
     # Print completion message to stdout for visibility
     print(f"✅ Folder scan completed: {scan_stats['directories_scanned']} dirs, {scan_stats['files_processed']} files in {total_time:.1f}s")
     
-    if total_time >= max_scan_time:
-        logger.warning(f"Folder scan timed out after {max_scan_time}s")
+    if scan_stats['timed_out']:
         logger.debug(f"Partial results: {scan_stats['directories_scanned']} dirs, {scan_stats['files_processed']} files")
         # Ensure we return whatever we have so far
         if not root_result.get('children'):
             logger.error("No partial results available after timeout")
-            return {"error": f"Scan timed out after {max_scan_time}s with no results", "timeout": True}
+            return {"error": f"Scan timed out after {total_time:.0f}s with no results", "timeout": True}
     
     if scan_stats['slow_directories']:
         logger.debug(f"Found {len(scan_stats['slow_directories'])} slow operations:")
@@ -1158,8 +1163,12 @@ def get_folder_structure(directory: str, ignored_patterns: List[Tuple[str, str]]
     logger.debug(f"root_result has {len(root_result.get('children', {}))} children")
     
     # Add metadata flags at the top level, not inside children
-    if total_time >= max_scan_time:
-        logger.warning(f"Folder scan timed out after {max_scan_time}s, returning partial results with {len(result)} entries")
+    if scan_stats['timed_out']:
+        logger.warning(
+            f"Folder scan stopped at its time limit after {total_time:.0f}s "
+            f"(ZIYA_SCAN_TIMEOUT: {max_scan_time}s without progress, "
+            f"{max_scan_time * 2}s overall), returning partial results with "
+            f"{len(result)} top-level entries")
         # Return metadata alongside children, not inside children
         return {
             **result,
