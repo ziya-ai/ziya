@@ -15,9 +15,10 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
 from app.utils import dataset_store as ds
+from app.utils.display_executor import encode_json, run_for_display
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 
@@ -61,16 +62,20 @@ async def get_rows(
 ):
     _validate_id(dataset_id)
     cols = _split_columns(columns)
+    # On the display pool, body included: a chart is waiting for these rows,
+    # and encoding 50,000 of them on the event loop took 428 ms idle
+    # (app/utils/display_executor.py).
     try:
         if format == "csv":
-            text = await asyncio.to_thread(ds.rows_as_csv, dataset_id, limit=limit, columns=cols)
+            text = await run_for_display(ds.rows_as_csv, dataset_id, limit=limit, columns=cols)
             return PlainTextResponse(
                 text, media_type="text/csv",
                 headers={"Content-Disposition": f'attachment; filename="{dataset_id}.csv"'},
             )
-        return await asyncio.to_thread(
-            ds.read_rows, dataset_id, limit=limit, offset=offset, columns=cols,
-        )
+        body = await run_for_display(
+            lambda: encode_json(ds.read_rows(dataset_id, limit=limit, offset=offset,
+                                             columns=cols)))
+        return Response(content=body, media_type="application/json")
     except ds.DatasetError as e:
         msg = str(e)
         if msg.startswith("Unknown dataset") or "has no data file" in msg:

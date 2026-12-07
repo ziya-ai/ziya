@@ -26,6 +26,7 @@ from typing import Optional, List, Dict, Any
 from app.utils.logging_utils import logger
 from app.config.env_registry import ziya_env
 from app.utils.directory_util import get_ignored_patterns
+from app.utils.display_executor import json_response
 from app.services.folder_service import (
     _folder_cache, _cache_lock, _explicit_external_paths,
     invalidate_folder_cache, is_path_explicitly_allowed,
@@ -567,7 +568,11 @@ async def get_folders_cached():
         # Import here to avoid circular imports
         from app.utils.directory_util import _folder_cache as du_folder_cache, _token_cache, _cache_lock
         
-        # First check if we have any cached data at all
+        # First check if we have any cached data at all.  Chosen under the
+        # lock, sent after it is released: the body is built on the display
+        # pool (app/utils/display_executor.py), and the lock must not be
+        # held across that await.
+        found = None
         with _cache_lock:
             cache_key = f"{user_codebase_dir}:{max_depth}:{hash(str(ignored_patterns))}"
             
@@ -577,20 +582,23 @@ async def get_folders_cached():
                 result = _token_cache[cache_key]
                 if "_accurate_tokens" in result:
                     result["_accurate_token_counts"] = result["_accurate_tokens"]
-                return result
-                
-            # Fall back to directory_util's folder cache
-            dir_entry = du_folder_cache.get(user_codebase_dir)
-            if dir_entry and dir_entry.get('data') is not None:
-                logger.info("🚀 Returning basic folder cache from directory_util (instant)")
-                return dir_entry['data']
+                found = result
+            else:
+                # Fall back to directory_util's folder cache
+                dir_entry = du_folder_cache.get(user_codebase_dir)
+                if dir_entry and dir_entry.get('data') is not None:
+                    logger.info("🚀 Returning basic folder cache from directory_util (instant)")
+                    found = dir_entry['data']
         
         # Also check server.py's _folder_cache (scan results land here too)
-        abs_dir = os.path.abspath(user_codebase_dir)
-        server_entry = _folder_cache.get(abs_dir)
-        if server_entry and server_entry.get('data') is not None:
-            logger.info("🚀 Returning basic folder cache from server cache (instant)")
-            return server_entry['data']
+        if found is None:
+            abs_dir = os.path.abspath(user_codebase_dir)
+            server_entry = _folder_cache.get(abs_dir)
+            if server_entry and server_entry.get('data') is not None:
+                logger.info("🚀 Returning basic folder cache from server cache (instant)")
+                found = server_entry['data']
+        if found is not None:
+            return await json_response(found)
                 
         # No cache available
         return {"error": "No cached data available"}
@@ -619,7 +627,9 @@ async def get_folders_with_accurate_tokens():
         
         # Check if we have cached accurate token counts
         from app.utils.directory_util import get_cached_folder_structure_with_tokens
-        result = get_cached_folder_structure_with_tokens(user_codebase_dir, ignored_patterns, max_depth)
+        # Off the event loop: it was called inline here.
+        result = await asyncio.to_thread(
+            get_cached_folder_structure_with_tokens, user_codebase_dir, ignored_patterns, max_depth)
         
         if result:
             result["_has_accurate_tokens"] = True
@@ -627,7 +637,7 @@ async def get_folders_with_accurate_tokens():
             if "_accurate_tokens" in result:
                 result["_accurate_token_counts"] = result["_accurate_tokens"]
                 logger.info(f"Returning folder structure with {len(result['_accurate_tokens'])} accurate token counts")
-            return result
+            return await json_response(result)
             
         # Get regular folder structure
         regular_result = await api_get_folders()
@@ -829,7 +839,8 @@ async def api_get_folders(refresh: bool = False, project_path: str = Query(None)
             logger.debug("No files with token counts found in folder structure")
         
         # The _scanning flag is already set by get_cached_folder_structure when appropriate
-        return result
+        # Body built on the display pool, not by FastAPI on the event loop.
+        return await json_response(result)
     except Exception as e:
         logger.error(f"Error in api_get_folders: {e}")
         return {"error": f"Unexpected error: {str(e)}"}
