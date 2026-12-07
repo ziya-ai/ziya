@@ -388,13 +388,28 @@ a one-time install.
 **`validate_run_command()`** — argv[0] must be a bare allowlisted launcher
 (`npx`, `node`, `python`, `python3`, `uv`, `uvx`, `docker`), an absolute path
 resolving inside the service's own installation directory, or a BuilderToolbox
-tool that really resolves to a file under `~/.toolbox/bin`. A relative path
+tool that really resolves to a file under `~/.toolbox/bin` (on Windows, found
+through its `.exe`, `.cmd` or `.bat` suffix). A relative path
 whose basename is allowlisted (`../../tmp/evil/npx`) is refused, because the
 manager hands the value to `subprocess` verbatim and resolves it against Ziya's
 cwd at every start. Registry-supplied run *args* are filtered against
 per-launcher code-execution flags (`python -c`, `node -e/--eval/-p`, and
 docker's `-v/--mount/--privileged/--network`): `python3` is a legitimate
-launcher, but a persisted `python3 -c <payload>` is durable RCE.
+launcher, but a persisted `python3 -c <payload>` is durable RCE. On Windows the
+filter reads `python.exe` as `python`, for a toolbox tool and for an
+interpreter inside the installation directory alike.
+
+**Windows batch launchers.** On Windows `npx`, `npm` and many toolbox commands
+are `.cmd` files. Windows runs those through `cmd.exe`, which parses their
+arguments as part of a command line, so an argument such as `pkg&calc` would
+run `calc`. An argument bound for a `.cmd` or `.bat` file is refused when it
+contains `"`, `%`, `&`, `<`, `>`, `^`, `|` or a newline (`spawn_command` in
+`app/utils/process_utils.py`). This applies when an MCP server is started,
+when a registry install step runs, and when `npm install` is run for a
+registry package. A server refused this way is not started, and its details
+give the reason and the position of the argument (not its value). The same
+argument is passed unchanged to an `.exe`, so pointing `command` at `node` and
+the script path is the way to keep such an argument.
 
 **`validate_install_argv()`** — argv[0] must be a **bare-name** allowlisted
 package manager. A path-qualified `/tmp/evil/pip` is refused even though its

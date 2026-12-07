@@ -19,7 +19,7 @@ import time
 from app.utils.logging_utils import logger
 from app.config.env_registry import ziya_env
 from app.utils import mcp_sdk_compat as sdk_compat
-from app.utils.process_utils import resolve_command, resolve_executable
+from app.utils.process_utils import BatchArgumentError, resolve_executable, spawn_command
 # Upper bound on the unmatched-response buffer so a misbehaving server
 # (late responses, unknown ids) cannot grow it without limit.
 _MAX_RESPONSE_BUFFER = 256
@@ -523,8 +523,36 @@ class MCPClient:
             # (ASR F-003)
             full_env = build_mcp_subprocess_env(process_env)
 
+            try:
+                spawn_argv = spawn_command(final_popen_command, full_env.get('PATH'))
+            except BatchArgumentError as e:
+                self.startup_failure = {
+                    "code": "batch_argument_unsafe",
+                    "summary": (
+                        f"Unsafe argument for the batch launcher "
+                        f"'{final_popen_command[0]}'"
+                    ),
+                    "detail": (
+                        f"{e}. cmd.exe would read it as part of a command "
+                        f"line, so no process was created."
+                    ),
+                    "hint": (
+                        "Remove that character from this server's 'args', or "
+                        "set 'command' to an .exe (for example node and the "
+                        "script path) instead of a .cmd launcher."
+                    ),
+                }
+                logger.error(
+                    f"MCP server '{self.server_config.get('name', 'unknown')}' "
+                    f"not started: {self.startup_failure['summary']} — {e}"
+                )
+                self.logs.append(f"ERROR: {self.startup_failure['summary']}")
+                self.logs.append(f"INFO: {self.startup_failure['detail']}")
+                self.is_connected = False
+                return False
+
             self.process = await asyncio.create_subprocess_exec(
-                *resolve_command(final_popen_command, full_env.get('PATH')),
+                *spawn_argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

@@ -22,7 +22,7 @@ from app.mcp.registry.command_policy import (
 )
 from app.mcp.registry.installation_helper import InstallationHelper
 from app.utils.logging_utils import logger
-from app.utils.process_utils import resolve_executable
+from app.utils.process_utils import spawn_command
 
 
 class GitHubRegistryProvider(RegistryProvider):
@@ -230,7 +230,7 @@ class GitHubRegistryProvider(RegistryProvider):
                     npm_package, source=f"github:{service_id}",
                 )
                 result = await asyncio.to_thread(
-                    subprocess.run, [resolve_executable('npm'), 'install', npm_package],
+                    subprocess.run, spawn_command(['npm', 'install', npm_package]),
                     cwd=str(install_dir), capture_output=True, text=True)
                 if result.returncode != 0:
                     raise RuntimeError(f"npm install failed: {result.stderr}")

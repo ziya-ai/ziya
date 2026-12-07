@@ -100,3 +100,36 @@ def resolve_command(command: Sequence[str], path: Optional[str] = None) -> list:
     if not command:
         return []
     return [resolve_executable(command[0], path), *command[1:]]
+
+
+# Windows runs a .bat/.cmd file through cmd.exe, which parses the command
+# line a second time, and subprocess does not quote for it.
+_BATCH_SUFFIXES = (".bat", ".cmd")
+_BATCH_UNSAFE_CHARS = re.compile(r'["%&<>^|\r\n]')
+
+
+class BatchArgumentError(ValueError):
+    """An argument cmd.exe would reinterpret was bound for a batch file."""
+
+
+def spawn_command(command: Sequence[str], path: Optional[str] = None) -> list:
+    """resolve_command, refusing arguments a batch file cannot take safely.
+
+    On Windows ``npx`` resolves to ``npx.cmd``.  cmd.exe reads that file's
+    arguments as part of a command line, so ``&``, ``|``, ``<``, ``>``,
+    ``^``, ``"``, ``%`` or a newline in one can run a command the caller
+    never named.  Use this wherever the arguments are not constants.  The
+    error names the argument by position, never by value: it may be a
+    secret.  Off Windows this is resolve_command.
+    """
+    resolved = resolve_command(command, path)
+    if (sys.platform == "win32" and resolved
+            and str(resolved[0]).lower().endswith(_BATCH_SUFFIXES)):
+        for index, arg in enumerate(resolved[1:], start=1):
+            if isinstance(arg, str) and _BATCH_UNSAFE_CHARS.search(arg):
+                raise BatchArgumentError(
+                    f"{command[0]} is a batch file on Windows; argument "
+                    f"{index} contains one of \" % & < > ^ | or a newline, "
+                    f"which a batch file cannot take safely"
+                )
+    return resolved

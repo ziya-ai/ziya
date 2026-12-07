@@ -12,7 +12,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from app.mcp.registry.interface import InstallationType
 from app.utils.logging_utils import logger
-from app.utils.process_utils import resolve_executable
+from app.utils.process_utils import spawn_command
 
 
 class InstallationHelper:
