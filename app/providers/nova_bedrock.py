@@ -380,7 +380,9 @@ class NovaBedrockProvider(LLMProvider):
             return ErrorType.THROTTLE
         if any(x in s for x in ("Input is too long", "too large", "prompt is too long")):
             return ErrorType.CONTEXT_LIMIT
-        if any(x in s for x in ("Read timed out", "ReadTimeoutError")) or "timeout" in lo:
+        from app.utils.infra_errors import is_connection_drop_text
+        if (any(x in s for x in ("Read timed out", "ReadTimeoutError")) or "timeout" in lo
+                or is_connection_drop_text(s)):
             return ErrorType.READ_TIMEOUT
         if "overloaded" in lo or "529" in s or "ServiceUnavailableException" in s:
             return ErrorType.OVERLOADED

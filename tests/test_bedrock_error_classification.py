@@ -84,6 +84,36 @@ def test_botocore_connection_family_retryable(err):
     assert _classify(err) in _RETRYABLE
 
 
+# The strings above were written by hand.  str() of the real exception does
+# not contain its class name: "ConnectionClosedError: Connection was closed"
+# never occurs, so that case passed while the real error was UNKNOWN and
+# ended the turn unretried (2026-12-06).
+def _botocore_connection_errors():
+    from botocore import exceptions as bx
+    url = "https://bedrock-runtime.us-west-2.amazonaws.com/model/x/invoke-with-response-stream"
+    return [
+        bx.ConnectionClosedError(endpoint_url=url),
+        bx.EndpointConnectionError(endpoint_url=url),
+        bx.ConnectTimeoutError(endpoint_url=url),
+        bx.ReadTimeoutError(endpoint_url=url),
+        bx.ProxyConnectionError(proxy_url=url),
+    ]
+
+
+@pytest.mark.parametrize("exc", _botocore_connection_errors(),
+                         ids=lambda e: type(e).__name__)
+def test_real_botocore_connection_exceptions_are_retryable(exc):
+    text = str(exc)
+    assert type(exc).__name__ not in text          # why the class-name lists miss it
+    assert _classify(text) == ErrorType.READ_TIMEOUT
+    from app.providers.nova_bedrock import NovaBedrockProvider
+    from app.providers.openai_bedrock import OpenAIBedrockProvider
+    assert NovaBedrockProvider._classify_error(text) == ErrorType.READ_TIMEOUT
+    assert OpenAIBedrockProvider._classify_error(text) == ErrorType.READ_TIMEOUT
+    # Control: an unrelated message is still unknown.
+    assert _classify("ValidationException: malformed input") == ErrorType.UNKNOWN
+
+
 # ---------------------------------------------------------------------------
 # Throttle family.
 # ---------------------------------------------------------------------------

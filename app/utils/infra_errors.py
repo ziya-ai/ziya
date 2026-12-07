@@ -112,6 +112,26 @@ def is_provider_timeout_text(text: Optional[str]) -> bool:
     )
 
 
+# str() of botocore's connection exceptions.  The class name is never part
+# of the message, so a classifier that looks for "ConnectionClosedError" or
+# "EndpointConnectionError" does not match the real error (2026-12-06: a
+# closed connection was classified UNKNOWN and ended the turn unretried).
+_CONNECTION_DROP_PHRASES = (
+    "connection was closed before we received a valid response",  # ConnectionClosedError
+    "could not connect to the endpoint url",                      # EndpointConnectionError
+    "connect timeout on endpoint url",                            # ConnectTimeoutError
+    "failed to connect to proxy url",                             # ProxyConnectionError
+)
+
+
+def is_connection_drop_text(text: Optional[str]) -> bool:
+    """True when ``text`` is botocore reporting that the connection to the
+    endpoint could not be made or was closed before a response arrived.
+    Nothing was received, so sending the request again is safe."""
+    lowered = (text or "").lower()
+    return any(p in lowered for p in _CONNECTION_DROP_PHRASES)
+
+
 def is_network_failure_text(text: Optional[str]) -> bool:
     """True when ``text`` describes a dropped/unreachable network, whatever
     else (credential words included) it also says.  False when it shows the

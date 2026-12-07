@@ -1554,7 +1554,7 @@ class BedrockProvider(LLMProvider):
 
     @staticmethod
     def _classify_error(error_str: str) -> ErrorType:
-        from app.utils.infra_errors import is_provider_timeout_text
+        from app.utils.infra_errors import is_connection_drop_text, is_provider_timeout_text
         if is_provider_timeout_text(error_str):
             return ErrorType.READ_TIMEOUT
         lowered = error_str.lower()
@@ -1605,7 +1605,10 @@ class BedrockProvider(LLMProvider):
             return ErrorType.UNKNOWN
         # Connection-quality drops (flaky/unreliable networks): TLS socket severed
         # mid-handshake or mid-stream. Transient and retriable, NOT auth failures.
-        if any(s in error_str for s in (
+        # is_connection_drop_text matches botocore's real messages: the class
+        # names below ("ConnectionClosedError", "EndpointConnectionError")
+        # never appear in str(exc).
+        if is_connection_drop_text(error_str) or any(s in error_str for s in (
             "UNEXPECTED_EOF_WHILE_READING", "EOF occurred in violation of protocol",
             "SSL validation failed", "SSLError", "Connection reset by peer",
             "ConnectionResetError", "Connection aborted", "Connection broken",

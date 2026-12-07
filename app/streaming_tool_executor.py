@@ -18,7 +18,13 @@ from app.utils.install_integrity import missing_install_message
 # a pruned install has broken TLS, and a lazy import there masked the fault.
 from app.utils.provider_error_chunks import build_provider_error_chunk
 from app.providers.base import ErrorType, ProviderStreamError
-from app.utils.infra_errors import is_provider_timeout_text
+from app.utils.infra_errors import is_connection_drop_text, is_provider_timeout_text
+# How long a turn keeps retrying, with backoff, when the connection to the
+# model endpoint cannot be made or is dropped.  Per fault episode: a
+# completed call starts a new one.  Other retryable faults keep the
+# attempt-count budget (throttle_state['max_retries']).
+CONNECTION_RETRY_SECONDS = 900
+CONNECTION_RETRY_MAX_DELAY = 30
 from app.config.env_registry import ziya_env
 from app.utils.sanitizer_util import sanitize_message_content
 from app.hallucination import scannable_line_indices
@@ -2155,6 +2161,9 @@ class StreamingToolExecutor:
         is_connection_error = any(ind in error_str for ind in [
             "Connection aborted", "Connection broken", "EndpointConnectionError",
             "ConnectionClosedError", "ConnectionResetError", "Connection reset by peer"])
+        # The connection itself failed (as opposed to a slow response).
+        # botocore's messages do not carry the class names listed above.
+        is_connection_drop = is_connection_error or is_connection_drop_text(error_str)
         is_transient = any(ind in error_str for ind in [
             "internalServerException", "ServiceUnavailableException",
             "The system encountered an unexpected error",
@@ -2204,6 +2213,9 @@ class StreamingToolExecutor:
             is_connection_error = is_read_timeout
             is_transient = provider_type in (ErrorType.OVERLOADED, ErrorType.SERVER_ERROR)
         elif is_provider_timeout_text(error_str):
+            is_read_timeout = True
+            is_connection_error = True
+        if is_connection_drop and not is_throttling:
             is_read_timeout = True
             is_connection_error = True
 
@@ -2262,11 +2274,15 @@ class StreamingToolExecutor:
                 throttle_state['last_cache_efficiency'] = last_usage.cache_hit_rate
         
         throttle_state['retry_count'] += 1
+        if throttle_state['retry_count'] == 1:
+            throttle_state['episode_started'] = time.monotonic()
         if is_model_output_glitch:
             throttle_state['model_output_retries'] += 1
         
         # Calculate backoff delay
-        if is_read_timeout:
+        if is_connection_drop:
+            time_delay = min(throttle_state['base_delay'] * (2 ** (throttle_state['retry_count'] - 1)), CONNECTION_RETRY_MAX_DELAY)
+        elif is_read_timeout:
             time_delay = min(throttle_state['base_delay'] * (2 ** (throttle_state['retry_count'] - 1)), 15)
         else:
             time_delay = min(throttle_state['base_delay'] * (2 ** throttle_state['retry_count']), 30)
@@ -2285,9 +2301,17 @@ class StreamingToolExecutor:
         reduced_max = max(int(current_max * reduction), 2048)
         throttle_state['max_output_tokens_override'] = reduced_max
         
+        # A dropped connection is retried for a period, not a number of
+        # attempts: each attempt fails at once, so five of them span under
+        # a minute, which a flaky link does not recover in.
+        if is_connection_drop:
+            _episode_age = time.monotonic() - throttle_state.get('episode_started', time.monotonic())
+            within_budget = _episode_age < CONNECTION_RETRY_SECONDS
+        else:
+            within_budget = throttle_state['retry_count'] <= throttle_state['max_retries']
         should_retry_internally = (
             (is_read_timeout or is_transient) and
-            throttle_state['retry_count'] <= throttle_state['max_retries'] and
+            within_budget and
             (not is_model_output_glitch or
              throttle_state['model_output_retries']
              <= throttle_state['max_model_output_retries'])
@@ -2308,6 +2332,13 @@ class StreamingToolExecutor:
         elif is_transient:
             error_type = 'transient_service_error'
             retry_msg = f"AWS service temporarily unavailable after {len(tool_results)} tool execution(s). Retrying..."
+        elif is_connection_drop:
+            error_type = 'connection_error'
+            if should_retry_internally:
+                retry_msg = f"Could not reach the model endpoint. Retrying in {time_delay}s... (attempt {throttle_state['retry_count']})"
+            else:
+                retry_msg = (f"Could not reach the model endpoint after {throttle_state['retry_count']} attempts "
+                             f"over {CONNECTION_RETRY_SECONDS // 60} minutes.")
         elif is_connection_error:
             error_type = 'connection_error'
             retry_msg = f"Could not reach the model endpoint. Retrying in {time_delay}s... (attempt {throttle_state['retry_count']}/{throttle_state['max_retries']})"
@@ -6474,7 +6505,10 @@ Please retry the tool call with valid JSON. Ensure:
                         'timestamp': f"{int((time.time() - iteration_start_time) * 1000)}ms"
                     }
                     
-                    if assistant_text.strip():
+                    # Said for the first attempts only: a connection episode
+                    # can run to dozens, and each line stays in the answer.
+                    if (assistant_text.strip()
+                            and throttle_state['retry_count'] <= throttle_state['max_retries']):
                         label = 'Service temporarily unavailable' if error_info['type'] == 'transient' else 'Connection timed out'
                         yield {
                             'type': 'text',
