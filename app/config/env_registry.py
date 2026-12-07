@@ -227,6 +227,9 @@ _VARS: List[EnvVar] = [
            "Timeout in seconds for full AST indexing pass."),
     EnvVar("ZIYA_AST_FILE_CAP", int, 50000, EnvCategory.FEATURES,
            "Maximum number of files the AST indexer will process."),
+    EnvVar("ZIYA_AST_INDEX_IN_PROCESS", bool, False, EnvCategory.FEATURES,
+           "Parse files for the AST index in the server process instead of "
+           "a child process (the child keeps parsing off the server's GIL)."),
     EnvVar("ZIYA_EPHEMERAL_MODE", bool, False, EnvCategory.FEATURES,
            "Don't persist conversations or data beyond the current session.",
            cli_flag="--ephemeral"),
@@ -255,6 +258,10 @@ _VARS: List[EnvVar] = [
            "Largest request body accepted by /chats/bulk-sync, in MB. Other "
            "routes keep the 20 MB limit. The browser batches sync to ~8 MB, so "
            "this matters only for a single conversation over 20 MB."),
+    EnvVar("ZIYA_DATASET_MAX_ROWS", int, 1_000_000, EnvCategory.FEATURES,
+           "Most rows one dataset may hold: a file or inline rows given to "
+           "dataset_register, and the result of an analyze query. A positive "
+           "integer replaces the built-in limit."),
 
     # ── Diff Application ──────────────────────────────────────────────────
     EnvVar("ZIYA_ENABLE_DIFF_VALIDATION", bool, True, EnvCategory.DIFF,

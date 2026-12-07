@@ -8,13 +8,14 @@ enhancing context generation with semantic code information.
 import os
 import logging
 import threading
-from typing import Dict, List, Optional, Any, Set
+from typing import Callable, Dict, List, Optional, Any, Set
 import time
 
 logger = logging.getLogger(__name__)
 
 from .registry import ParserRegistry
 from .unified_ast import UnifiedAST
+from .. import background_pace
 from .query_engine import ASTQueryEngine
 from .python_parser import PythonASTParser
 from .typescript_parser import TypeScriptASTParser
@@ -268,6 +269,9 @@ class ZiyaASTEnhancer:
 
         # Process collected files
         for file_path in eligible_files:
+            # On the background indexing thread, pause between files so the
+            # event loop gets the GIL (app/utils/background_pace.py).
+            background_pace.checkpoint()
             rel_file_path = os.path.relpath(file_path, codebase_dir)
             parser_class = self.parser_registry.get_parser(file_path)
             if not parser_class:
@@ -349,7 +353,9 @@ class ZiyaASTEnhancer:
         else:
             save_cache(abs_codebase, _CacheEntries(self.ast_cache, self._file_meta))
 
-    def process_codebase(self, codebase_dir: str, ignored_patterns: Optional[List[str]] = None, max_depth: int = 15) -> Dict[str, Any]:
+    def process_codebase(self, codebase_dir: str, ignored_patterns: Optional[List[str]] = None, max_depth: int = 15,
+                         on_progress: Optional[Callable[[int, int, int], None]] = None,
+                         build_context: bool = True) -> Dict[str, Any]:
         """
         Process the entire codebase and build AST representations.
 
@@ -372,16 +378,7 @@ class ZiyaASTEnhancer:
         
         # Bail out for directories that are too broad to index usefully
         abs_dir = os.path.abspath(codebase_dir)
-        home_dir = os.path.expanduser("~")
-        hostile_dirs = {
-            os.path.abspath(home_dir),
-            "/",
-            os.path.abspath("/tmp"),
-            os.path.abspath("/var"),
-        }
-        # Any filesystem root, including a Windows drive root such as C:\
-        is_root = os.path.dirname(abs_dir) == abs_dir
-        if is_root or abs_dir in hostile_dirs:
+        if self._too_broad(abs_dir):
             logger.warning(
                 f"AST indexing skipped: '{abs_dir}' is too broad to index. "
                 f"Open a specific project directory for full AST support."
@@ -422,11 +419,23 @@ class ZiyaASTEnhancer:
                 logger.debug(f"Progress update: {processed}/{total} files ({percentage}%)")
             except Exception as e:
                 logger.error(f"Error updating progress: {e}")
+            if on_progress is not None:
+                try:
+                    on_progress(processed, total, percentage)
+                except Exception as e:  # noqa: BLE001 -- progress is cosmetic
+                    logger.debug(f"AST progress hook failed: {e}")
         
         try:
             # Process files
-            self._process_directory(codebase_dir, should_ignore_fn, max_depth, progress_callback)
+            self._indexing = True
+            try:
+                self._process_directory(codebase_dir, should_ignore_fn, max_depth, progress_callback)
+            finally:
+                self._indexing = False
             
+            if not build_context:
+                # The index worker: the server builds the context it serves.
+                return {"files_processed": len(self.ast_cache), "file_list": []}
             # Generate AST context
             ast_context = self.generate_ast_context()
             
@@ -464,6 +473,132 @@ class ZiyaASTEnhancer:
                 "file_list": list(self.ast_cache.keys()),
             }
     
+    @staticmethod
+    def _too_broad(abs_dir: str) -> bool:
+        """Home, a filesystem root, /tmp or /var: too broad to index."""
+        hostile_dirs = {
+            os.path.abspath(os.path.expanduser("~")),
+            "/",
+            os.path.abspath("/tmp"),
+            os.path.abspath("/var"),
+        }
+        # Any filesystem root, including a Windows drive root such as C:\
+        return os.path.dirname(abs_dir) == abs_dir or abs_dir in hostile_dirs
+
+    @staticmethod
+    def _cache_stamp(path) -> Optional[tuple]:
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
+    def index_codebase(self, codebase_dir: str, ignored_patterns: Optional[List[str]] = None,
+                       max_depth: int = 15) -> Dict[str, Any]:
+        """``process_codebase`` with the walk and the parsing in a child process.
+
+        Parsing is pure Python (6.2 s for 690 files) and held the GIL
+        against the event loop for all of it, paced or not (stall reports
+        of 2026-12-06).  The child (app/utils/ast_parser/index_worker.py)
+        runs process_codebase, which writes the disk cache; this process
+        then loads from the cache only the files that changed.  Until the
+        child is done the last cache is served.
+
+        In this process instead when ZIYA_AST_INDEX_IN_PROCESS is set or the
+        child fails.  When the child runs out of time the last cache is kept:
+        doing the same work here would bring the stall back.
+        """
+        from . import index_worker
+        abs_dir = os.path.abspath(codebase_dir)
+        if index_worker.in_process_requested() or self._too_broad(abs_dir):
+            return self.process_codebase(codebase_dir, ignored_patterns, max_depth)
+        from .disk_cache import _cache_path, iter_cache
+        self._estimates_cache = None
+        start_time = time.time()
+        if not self.ast_cache:
+            self._file_meta = {}
+            self._hydrate_from_cache(iter_cache(abs_dir))
+        before = self._cache_stamp(_cache_path(abs_dir))
+
+        def progress(processed: int, total: int, percentage: int) -> None:
+            try:
+                from app.utils.context_enhancer import _ast_indexing_status
+                _ast_indexing_status.update({
+                    'indexed_files': processed, 'total_files': total,
+                    'completion_percentage': percentage,
+                    'elapsed_seconds': time.time() - start_time,
+                })
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"AST progress update failed: {e}")
+
+        try:
+            index_worker.run_index_subprocess(abs_dir, max_depth, self.ast_resolution,
+                                              on_progress=progress)
+        except index_worker.IndexWorkerTimeout as e:
+            logger.warning(f"AST: {e}; serving the last indexed state")
+        except index_worker.IndexWorkerError as e:
+            logger.warning(f"AST: {e}; indexing in this process instead")
+            return self.process_codebase(codebase_dir, ignored_patterns, max_depth)
+        else:
+            if not self.ast_cache or self._cache_stamp(_cache_path(abs_dir)) != before:
+                self._indexing = True
+                try:
+                    self._load_changes_from_cache(abs_dir)
+                finally:
+                    self._indexing = False
+
+        ast_context = self.generate_ast_context() or "# AST Analysis\n\nNo files processed for AST analysis."
+        token_count = int(len(ast_context) / 4.1)
+        logger.info(f"✅ AST indexed {len(self.ast_cache)} files in {time.time() - start_time:.1f}s "
+                    f"(parsed in a worker process; {len(ast_context)} chars, ~{token_count} tokens)")
+        return {
+            "files_processed": len(self.ast_cache),
+            "ast_context": ast_context,
+            "token_count": max(token_count, 1),
+            "context_length": len(ast_context),
+            "file_list": list(self.ast_cache.keys()),
+        }
+
+    def _load_changes_from_cache(self, abs_dir: str) -> int:
+        """Bring the index in memory up to the disk cache the worker wrote:
+        load the entries whose file changed, drop files the cache no longer
+        lists, rebuild the project AST.  Returns the number of files changed."""
+        from .disk_cache import iter_cache
+        seen: Set[str] = set()
+        changed = 0
+        for file_path, entry in iter_cache(abs_dir):
+            background_pace.checkpoint()
+            seen.add(file_path)
+            meta = self._file_meta.get(file_path)
+            if (meta and file_path in self.ast_cache
+                    and meta.get("mtime") == entry.get("mtime")
+                    and meta.get("size") == entry.get("size")):
+                continue
+            try:
+                unified_ast = UnifiedAST.from_compact(entry["ast"])
+                new_meta = {"mtime": entry["mtime"], "size": entry["size"]}
+            except Exception as e:  # noqa: BLE001 — one bad entry must not block the rest
+                logger.debug(f"AST: cache entry for {file_path} unusable: {e}")
+                continue
+            self.ast_cache[file_path] = unified_ast
+            self._file_meta[file_path] = new_meta
+            self.query_engines.pop(file_path, None)
+            changed += 1
+        if seen:
+            for stale in [fp for fp in self.ast_cache if fp not in seen]:
+                self.ast_cache.pop(stale, None)
+                self.query_engines.pop(stale, None)
+                self._file_meta.pop(stale, None)
+                changed += 1
+        if changed or not dict.__contains__(self.query_engines, 'project'):
+            project_ast = UnifiedAST()
+            for unified_ast in list(self.ast_cache.values()):
+                background_pace.checkpoint()
+                project_ast.merge(unified_ast)
+            self.project_ast = project_ast
+            self.query_engines['project'] = ASTQueryEngine(project_ast)
+        return changed
+
     def calculate_resolution_estimates(self) -> Dict[str, Dict[str, Any]]:
         """
         Calculate estimated token counts for each resolution level.

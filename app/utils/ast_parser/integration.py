@@ -146,8 +146,10 @@ def initialize_ast_capabilities(codebase_path: str, exclude_patterns: Optional[L
             _enhancers[abs_path] = enhancer
         
         # Process the codebase, one project at a time (see _index_gate).
+        # The parsing runs in a child process, off this process's GIL
+        # (ZiyaASTEnhancer.index_codebase).
         with _index_gate:
-            result = enhancer.process_codebase(codebase_path, exclude_patterns or [], max_depth)
+            result = enhancer.index_codebase(codebase_path, exclude_patterns or [], max_depth)
 
         # Evict oldest enhancer instances if over the cap
         with _enhancer_lock:

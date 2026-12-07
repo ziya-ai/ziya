@@ -149,12 +149,14 @@ Retention can be scoped to a Bedrock *project* instead of the account, but **not
 |---|---|---|---|---|
 | `ZIYA_ENABLE_AST` | bool | `false` | `--ast` | Enable AST-based code understanding |
 | `ZIYA_AST_RESOLUTION` | str | `medium` | `--ast-resolution` | AST context level: `disabled`, `minimal`, `medium`, `detailed`, `comprehensive` |
+| `ZIYA_AST_INDEX_IN_PROCESS` | bool | `false` | — | Parse files for the AST index in the server process. By default a lower-priority child process parses them and writes the AST cache, and the server loads only what changed, so indexing does not hold up the server |
 | `ZIYA_EPHEMERAL_MODE` | bool | `false` | `--ephemeral` | Don't persist conversations beyond the current session |
 | `ZIYA_ENABLE_NOVA_GROUNDING` | bool | `false` | — | Enable the Nova Web Grounding tool for web search |
 | `ZIYA_WHISPER_MODEL` | str | `base` | — | Local faster-whisper model used for voice transcription |
 | `ZIYA_WHISPER_DEVICE` | str | `cpu` | — | Voice-transcription device: `cpu`, `cuda`, or `auto` |
 | `ZIYA_WHISPER_COMPUTE_TYPE` | str | `int8` | — | CTranslate2 compute type used for voice transcription |
 | `ZIYA_TRANSCRIBE_MAX_MB` | int | `1024` | — | Largest audio file accepted for voice transcription, in MB (fits a 30-minute 48 kHz stereo WAV) |
+| `ZIYA_DATASET_MAX_ROWS` | int | `1000000` | — | Most rows one dataset may hold: a file or inline rows given to `dataset_register`, and the result of an `analyze` query (a result is stored as a dataset, so both follow this one limit). A positive integer replaces the built-in limit; any other value is ignored with a warning in the server log. Ingest loads the rows into the server's memory, so a higher limit costs memory in proportion |
 | `ZIYA_BULK_SYNC_MAX_MB` | int | `256` | — | Largest request body accepted by the conversation sync endpoint (`/chats/bulk-sync`), in MB. Every other route keeps the 20 MB limit. The browser batches sync requests to about 8 MB, so only a single conversation larger than 20 MB (typically one carrying many images) needs this |
 | `ZIYA_NATIVE_DRAG` | str | unset | — | Set to `0` to not spawn the macOS native drag helper (`ziya-install-extras --drag`), which rewrites the drag pasteboard so a diagram or table dragged out of the chat drops into Slack desktop as a PNG file |
 | `ZIYA_EXTRAS_AUTO_REFRESH` | str | unset | — | Set to `0` to stop startup from re-installing optional extras you had opted into that went missing after an upgrade (e.g. the Chromium build after a Playwright bump). They are then only announced in the log and on the System Information page |

@@ -58,7 +58,8 @@ CSV / xlsx / JSON / tool output
 Paths go through the same `_resolve_and_validate` + readable-prefix
 allowlist used by `file_read` and `pdf_*`.
 
-Row cap on ingest: 500k rows (refuse above with a clear message). Rows
+Row cap on ingest: 1M rows, or `ZIYA_DATASET_MAX_ROWS` when set (refuse
+above with a clear message; 500k until 2026-12-05). Rows
 served per request: default 50k, max 100k, `truncated` flag in the
 response so the frontend can warn.
 

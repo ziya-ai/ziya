@@ -24,7 +24,6 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from .guard import GuardResult, SqlRejected, check_sql
 
-MAX_RESULT_ROWS = 500_000  # the phase-1 ingest cap
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_MEMORY_LIMIT = "2GB"
 DEFAULT_THREADS = 4
@@ -38,6 +37,16 @@ _READERS = {
     ".ndjson": "read_json",
     ".json": "read_json",
 }
+
+
+def result_row_limit() -> int:
+    """Most rows a query may return when the caller passes no ``max_rows``.
+
+    A result is stored as a dataset, so this is the dataset store's ingest
+    limit (``ZIYA_DATASET_MAX_ROWS``, 1,000,000 unless set), read per call.
+    """
+    from app.utils.dataset_store import ingest_row_limit
+    return ingest_row_limit()
 
 
 class AnalyticsError(Exception):
@@ -104,7 +113,7 @@ def run_query(
     macro_names: Iterable[str] = (),
     macro_table_args: Optional[Mapping[str, Sequence[int]]] = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
-    max_rows: int = MAX_RESULT_ROWS,
+    max_rows: Optional[int] = None,
     memory_limit: str = DEFAULT_MEMORY_LIMIT,
     threads: int = DEFAULT_THREADS,
     skip_guard: bool = False,
@@ -114,9 +123,13 @@ def run_query(
     ``macros`` are CREATE MACRO statements installed by the server after the
     lock; ``macro_names`` are the table macros the guard should permit.
     ``skip_guard`` exists only so tests can prove the engine layer holds on
-    its own; no production caller sets it.
+    its own; no production caller sets it.  ``max_rows`` unset means
+    ``result_row_limit()``.
     """
     import duckdb
+
+    if max_rows is None:
+        max_rows = result_row_limit()
 
     resolved: Dict[str, Path] = {}
     for alias, raw in inputs.items():

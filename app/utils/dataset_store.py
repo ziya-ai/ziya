@@ -36,7 +36,9 @@ from app.utils.paths import get_ziya_home
 DATASET_ID_RE = re.compile(r"^ds_[0-9a-f]{16}$")
 DATASET_URL_SCHEME = "ziya://dataset/"
 
-MAX_INGEST_ROWS = 500_000
+# Built-in row limit per dataset.  ZIYA_DATASET_MAX_ROWS replaces it; read
+# the limit in force with ingest_row_limit(), not this constant.
+MAX_INGEST_ROWS = 1_000_000
 MAX_INGEST_TEXT_BYTES = 50 * 1024 * 1024  # csv_text / records payload ceiling
 DEFAULT_SERVE_ROWS = 50_000
 MAX_SERVE_ROWS = 100_000
@@ -58,6 +60,25 @@ CSV_NA_VALUES = [
 
 class DatasetError(Exception):
     """User-facing dataset error (bad id, bad source, too large)."""
+
+
+def ingest_row_limit() -> int:
+    """Most rows one dataset may hold: ``ZIYA_DATASET_MAX_ROWS`` when it is
+    a positive integer, else ``MAX_INGEST_ROWS``.  Read on every call.
+
+    The ``analyze`` engine caps a result at the same number
+    (``analytics.engine.result_row_limit``), since a result is stored as a
+    dataset.
+    """
+    raw = (os.environ.get("ZIYA_DATASET_MAX_ROWS") or "").strip()
+    if raw:
+        try:
+            if int(raw) > 0:
+                return int(raw)
+        except ValueError:
+            pass
+        logger.warning(f"ZIYA_DATASET_MAX_ROWS={raw!r} is not a positive integer - ignoring")
+    return MAX_INGEST_ROWS
 
 
 def is_valid_dataset_id(dataset_id: Any) -> bool:
@@ -358,10 +379,12 @@ def _read_csv_text(text: Any) -> Any:
 
 
 def _finalize(df):
-    if len(df) > MAX_INGEST_ROWS:
+    limit = ingest_row_limit()
+    if len(df) > limit:
         raise DatasetError(
-            f"Dataset has {len(df):,} rows; the ingest limit is {MAX_INGEST_ROWS:,}. "
-            "Pre-aggregate or filter the source first."
+            f"Dataset has {len(df):,} rows; the ingest limit is {limit:,}. "
+            f"Pre-aggregate or filter the source first, or raise ZIYA_DATASET_MAX_ROWS "
+            "in the server's environment."
         )
     df.columns = [str(c) for c in df.columns]
     return _coerce_temporal_columns(df)

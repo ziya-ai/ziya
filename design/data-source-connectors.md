@@ -324,7 +324,7 @@ data-source pitfalls; they belong to the job runner (item 4).
 - Pitfall notes are model-proposable but enter prompts only once accepted,
   because they are injected into future task prompts and would otherwise be a
   prompt-injection path from a malicious result row into later runs.
-- Size caps on inline results, dataset ingest (dataset store's 500k-row cap)
+- Size caps on inline results, dataset ingest (the dataset store's row cap)
   and observation inline payloads (ledger's 64 KB).
 - `allow_tables` / `deny_tables` give projects a way to keep a broad
   credential pointed at only the tables an investigation needs.

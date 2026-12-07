@@ -180,24 +180,32 @@ def save_cache(project_root: str, file_entries: Dict[str, Any]) -> None:
     for, so a caller can build entries on demand.
     """
     path = _cache_path(project_root)
+    # Written beside the cache and renamed over it: a reader (the server
+    # loading what the index worker wrote, another server) sees the old
+    # cache or the new one, never part of one, and drops no files because
+    # of a cache cut short.
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         start = time.monotonic()
         # One json.dumps per entry: the C encoder (json.dump to a file uses
         # the much slower pure-Python one), without holding the GIL for the
         # whole document.
         dumps = json.dumps
-        with gzip.open(path, "wt", encoding="utf-8", compresslevel=3) as f:
+        from app.utils.background_pace import checkpoint
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as f:
             f.write('{"version":%d,"files":{' % CACHE_VERSION)
             first = True
             for file_path, entry in file_entries.items():
+                checkpoint()
                 f.write(("" if first else ",") + dumps(file_path) + ":"
                         + dumps(entry, separators=(",", ":")))
                 first = False
             f.write("}}")
         try:
-            os.chmod(path, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        os.replace(tmp, path)
         elapsed = time.monotonic() - start
         size_kb = path.stat().st_size / 1024
         logger.info(
@@ -205,6 +213,10 @@ def save_cache(project_root: str, file_entries: Dict[str, Any]) -> None:
             f"{size_kb:.0f} KB, {elapsed:.1f}s"
         )
     except Exception as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
         logger.warning(f"AST cache save failed: {e}")
 
 

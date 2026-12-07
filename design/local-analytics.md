@@ -91,14 +91,15 @@ the dataset store). Layered, so no single check is load-bearing:
    `lock_configuration=true`. `memory_limit` 2 GB, `threads` 4, temp
    directory inside the call's scratch dir.
 3. **Limits.** Wall-clock 120 s (interrupted via `con.interrupt()`), result
-   cap 500k rows (the phase-1 ingest cap), scratch directory removed after
-   the call.
+   cap equal to the dataset store's ingest cap (1M rows, or
+   `ZIYA_DATASET_MAX_ROWS`; 500k until 2026-12-05), scratch directory
+   removed after the call.
 
 **To verify when building** (DuckDB-version dependent, so pinned in tests
 rather than assumed): that a view over a Parquet file registered *before*
 `enable_external_access=false` remains readable after it, and that
 `query_table` honours the setting. If views over files do not survive,
-inputs are loaded as Arrow/pandas relations instead (bounded by the 500k
+inputs are loaded as Arrow/pandas relations instead (bounded by the ingest
 row cap) and the spec is amended.
 
 ### Primitives (table macros)
