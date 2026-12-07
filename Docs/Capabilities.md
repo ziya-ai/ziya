@@ -852,6 +852,8 @@ The `render_diagram` builtin tool renders a diagram specification server-side an
 
 This is particularly useful for validating the rendering pipeline itself — systematically testing each diagram type and fixing any rendering issues discovered.
 
+The image shown in the chat is a bounded copy: a render over about 300 KB is scaled to at most 1600 px on its long edge and re-encoded as WebP. The model receives the original, and a file written with `save_path` is the original.
+
 The tool uses the same headless Chromium renderer as the export API, running through the full frontend D3Renderer pipeline with all plugins and post-render enhancers.
 
 Alongside the image, the text result lists the changes the fix-up passes made to the spec before rendering (for example `LOG-SCALE-FIX: Converted x log scale to symlog (has zero values)`), so the model can tell a deliberate repair from a bug in its spec instead of re-rendering blind. Renderer warnings and errors are listed too. A clean render has neither section.

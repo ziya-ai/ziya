@@ -795,7 +795,11 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                         _src = _block.get('source', {})
                         if _src.get('type') == 'base64' and _src.get('data'):
                             _media = _src.get('media_type', 'image/png')
-                            _image_data_uri = f"data:{_media};base64,{_src['data']}"
+                            # The transcript's copy is bounded: the URI becomes
+                            # part of the message text (app/utils/display_image.py).
+                            from app.utils.display_image import display_data_uri
+                            _image_data_uri = await asyncio.to_thread(
+                                display_data_uri, _media, _src['data'])
                             break
             else:
                 _display_str = result_text
