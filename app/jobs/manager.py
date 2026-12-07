@@ -199,6 +199,10 @@ class Job:
         # Final state, once known.  An exited job cannot change again, so the
         # sidebar poll must not re-read status.json for it on every tick.
         self._final: Optional[Dict[str, Any]] = None
+        # Serialises this job's exit record.  Hashing its declared outputs
+        # can take minutes; under the manager's lock that held up every job
+        # call on the server.
+        self._exit_lock = threading.Lock()
 
     @property
     def id(self) -> str:
@@ -585,7 +589,7 @@ class JobManager:
         """
         if job.meta.get("obs_id"):
             return job.meta["obs_id"]
-        with self._lock:
+        with job._exit_lock:
             if job.meta.get("obs_id"):
                 return job.meta["obs_id"]
             try:
