@@ -35,6 +35,7 @@ those showing up as a permanent deck entry was noise.  ``persist=True``
 files the card in the deck instead, and the tile's "Save to deck"
 promotes a conversation-only card later without changing its ids.
 """
+import asyncio
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
@@ -87,6 +88,13 @@ class TaskCardStageTool(BaseMCPTool):
     InputSchema = TaskCardStageInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        # Off the event loop: saving a card prunes stale drafts, which reads
+        # every card and every conversation's bindings in the project
+        # (stall report of 2026-12-06).  to_thread keeps the request context
+        # (project root, conversation id).
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         root = kwargs.get("root")
         if root is None:
             return self._grammar_response()

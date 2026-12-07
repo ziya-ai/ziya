@@ -21,6 +21,7 @@ the card to operate on; an optional ``bound_to_current_chat`` filter
 narrows the list to cards launched in this conversation (via the
 TaskBinding records) for the "fix the card above" flow.
 """
+import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
@@ -153,6 +154,11 @@ class TaskCardListTool(BaseMCPTool):
     InputSchema = TaskCardListInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        # Card storage reads every card file; not on the event loop
+        # (stall report of 2026-12-06).  The same for each tool below.
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         res = _resolve_card_storage()
         if not res["ok"]:
             return {"error": True, "message": res["error"]}
@@ -290,6 +296,9 @@ class TaskCardReadTool(BaseMCPTool):
     InputSchema = TaskCardReadInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         card_id = (kwargs.get("card_id") or "").strip()
         if not card_id:
             return {"error": True, "message": "card_id is required"}
@@ -386,6 +395,9 @@ class TaskCardWriteTool(BaseMCPTool):
     InputSchema = TaskCardWriteInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         card_id = (kwargs.get("card_id") or "").strip()
         if not card_id:
             return {"error": True, "message": "card_id is required"}
@@ -577,6 +589,11 @@ class TaskCardValidateTool(BaseMCPTool):
     InputSchema = TaskCardValidateInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         root = kwargs.get("root")
         card_id = (kwargs.get("card_id") or "").strip()
         if root is None and not card_id:
