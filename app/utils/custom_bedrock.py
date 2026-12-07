@@ -268,31 +268,32 @@ class CustomBedrockClient:
                     f"extended-context attempt; caller retries at the standard tier"
                 )
                 raise
+            # A dropped connection says nothing about the size of the
+            # request.  It used to be rewritten below into "content is too
+            # large even for extended context", which is not retried and
+            # told the user to remove files.  Hand it back as it is so the
+            # caller classifies it as a connection failure and retries, and
+            # forget the "extended context already tried" mark: the attempt
+            # never reached the model.
+            from app.utils.infra_errors import is_connection_drop_text
+            if is_connection_drop_text(retry_error_str):
+                self._extended_context_failures.pop(conversation_id, None)
+                logger.warning(
+                    f"🚀 EXTENDED_CONTEXT: connection dropped on the extended-context "
+                    f"attempt; caller retries: {retry_error_str[:200]}")
+                raise
             logger.error(f"🚀 EXTENDED_CONTEXT: Retry failed with error: {retry_error_str}")
             
-            # Enhanced error handling for extended context failures
-            if "timeout" in retry_error_str.lower():
-                logger.warning("🔄 EXTENDED_CONTEXT: Extended context request timed out - substantial content may have been generated")
-                enhanced_error = Exception(f"Extended context request timed out: {retry_error_str}")
-                enhanced_error.response_metadata = {
-                    'has_preserved_content': True,
-                    'preserved_content': 'Extended context generation was interrupted by timeout but likely produced substantial content before interruption.',
-                    'suggestion': 'Try reducing context size or breaking the request into smaller parts.'
-                }
-                raise enhanced_error
-            
-            # If it's still a validation error or connection error, convert to a user-friendly message
-            # But preserve inference profile errors
-            if "inference profile" in retry_error_str.lower() or "on-demand throughput" in retry_error_str.lower():
-                logger.error(f"Extended context retry failed with inference profile error: {retry_error_str}")
-                raise retry_error
-            elif ("Input is too long" in retry_error_str or "prompt is too long" in retry_error_str or 
-                "Connection was closed" in retry_error_str or
-                "ValidationException" in retry_error_str):
+            # Only an error the provider itself reports as an over-large
+            # input is named as one.  Everything else (a timeout, another
+            # ValidationException, an inference-profile error, anything
+            # unrecognised) goes back as it arrived: a cause this layer
+            # guessed was shown to the user as fact and decided whether the
+            # caller retried.
+            if is_context_overflow_error(retry_error_str):
                 logger.error("Extended context retry failed - content may be too large even for extended context")
                 raise Exception("The selected content is too large even for extended context. Please reduce the number of files or select smaller files.")
-            else:
-                raise retry_error
+            raise
     
     def _create_custom_invoke_streaming(self):
         """Create a custom implementation of invoke_model_with_response_stream."""

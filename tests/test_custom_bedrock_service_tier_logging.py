@@ -139,3 +139,53 @@ def test_extended_context_retry_still_rewrites_a_real_overflow(logged):
         _ext_retry(client, "conv-tier-ext-2")
     assert "too large even for extended context" in str(excinfo.value)
     assert any(lvl == "error" and "Retry failed" in m for lvl, m in logged)
+
+
+def test_extended_context_retry_passes_a_dropped_connection_through_unchanged(logged):
+    # 2026-12-06: "Connection was closed" on this attempt was rewritten into
+    # "content is too large even for extended context": not retried, and the
+    # user was told to remove files for a network fault.
+    from botocore.exceptions import ConnectionClosedError
+    from app.providers.base import ErrorType
+    from app.providers.bedrock import BedrockProvider
+    dropped = str(ConnectionClosedError(
+        endpoint_url="https://bedrock-runtime.us-west-2.amazonaws.com/model/x"))
+    client = _Client(dropped)
+    wrapped = CustomBedrockClient(client, model_config=EXT_CONFIG)
+    wrapped._extended_context_failures["conv-drop-ext"] = 1.0e12   # as the caller sets it
+    with pytest.raises(Exception) as excinfo:
+        wrapped._retry_with_extended_context(
+            {"modelId": EXT_CONFIG["model_id"],
+             "body": json.dumps({"messages": [], "max_tokens": 100})},
+            "Input is too long for requested model.", "conv-drop-ext")
+    assert client.calls == 1                                   # the attempt was made
+    assert str(excinfo.value) == dropped
+    assert "too large" not in str(excinfo.value)
+    # What the provider makes of it: retryable.
+    assert BedrockProvider._classify_error(str(excinfo.value)) == ErrorType.READ_TIMEOUT
+    # The attempt never reached the model, so it does not count as
+    # "extended context already tried" for the retry.
+    assert "conv-drop-ext" not in wrapped._extended_context_failures
+    assert any(lvl == "warning" and "connection dropped" in m for lvl, m in logged)
+
+
+@pytest.mark.parametrize("message", [
+    OTHER_REJECT,                                   # a ValidationException about something else
+    'Read timeout on endpoint URL: "https://bedrock-runtime.us-west-2.amazonaws.com/model/x"',
+    "An error occurred (ValidationException): Invocation of model ID x with on-demand "
+    "throughput isn't supported. Retry your request with the ID or ARN of an inference profile",
+    "something nobody has seen before",
+])
+def test_extended_context_retry_does_not_name_a_cause_it_was_not_given(logged, message):
+    # A cause guessed here was shown as fact: any ValidationException became
+    # "content is too large", and a timeout claimed content had been produced
+    # by a call that never started streaming.
+    client = _Client(message)
+    with pytest.raises(Exception) as excinfo:
+        _ext_retry(client, "conv-ext-unknown")
+    assert client.calls == 1
+    assert str(excinfo.value) == message
+    assert "too large" not in str(excinfo.value)
+    assert not hasattr(excinfo.value, "response_metadata")
+    # Control: the path ran, and a real overflow is still named (the test above).
+    assert any(lvl == "error" and "Retry failed" in m for lvl, m in logged)
