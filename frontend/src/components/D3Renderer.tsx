@@ -11,6 +11,7 @@ import { parseD3Spec } from '../utils/d3SpecParser';
 import { unwrapDiagramEnvelope } from '../utils/d3EnvelopeUnwrap';
 import { pluginDimensionProps, resolveContainerDimensions, resolveFixedContainerWidth, resolveRenderContainerBox } from '../utils/pluginDimensions';
 import { attachDiagramDrag } from '../utils/diagramDrag';
+import { SLOW_RENDER, watchSlowRender } from '../utils/slowRender';
 
 type RenderType = 'auto' | 'vega-lite' | 'd3';
 
@@ -177,6 +178,10 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
     const mounted = useRef(true);
     const isRenderingRef = useRef(false);
     const isLoadingPluginRef = useRef(false);
+    // A render that outlasted its time limit and is still running, with the
+    // spec it is for.  Its result is shown when it finishes, and the same
+    // spec is not rendered again meanwhile (utils/slowRender.ts).
+    const lateRenderRef = useRef<{ key: string; work: Promise<unknown> } | null>(null);
     const lastSpecRef = useRef<any>(null);
     const specHashRef = useRef<string>('');
     const streamingContentRef = useRef<string | null>(null);
@@ -498,6 +503,12 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
             console.info('🔧 D3RENDERER: Skipping render - already successfully rendered and not forcing');
             return;
         }
+
+        if (lateRenderRef.current?.key === cacheKey && !forceRender) {
+            console.info('🔧 D3RENDERER: Earlier render of this spec is still running, not starting another');
+            return;
+        }
+        lateRenderRef.current = null;
 
         // Prevent concurrent plugin loading
         if (isLoadingPluginRef.current) {
@@ -908,8 +919,7 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
                         // A plugin that ownsSpecDimensions gets neither key: its
                         // spec's width/height are document properties.
                         const pluginDims = pluginDimensionProps(currentPlugin, sanitizedParsed, width, height);
-                        const renderPromise = Promise.race([
-                            currentPlugin.render(tempContainer, currentD3, {
+                        const work = Promise.resolve(currentPlugin.render(tempContainer, currentD3, {
                                 ...sanitizedParsed,
                                 ...pluginDims,
                                 // tempContainer is detached until this render
@@ -920,11 +930,37 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
                                 isStreaming: isStreaming,
                                 isMarkdownBlockClosed: isMarkdownBlockClosed,
                                 forceRender: forceRender,
-                            }, isDarkModeRef.current),
-                            new Promise((_, reject) =>
-                                setTimeout(() => reject(new Error('Plugin render timeout after 10s')), 10000)
-                            )
-                        ]);
+                            }, isDarkModeRef.current));
+                        const renderPromise = watchSlowRender(work, late => {
+                            const entry = { key: cacheKey, work: late };
+                            lateRenderRef.current = entry;
+                            late.then(() => {
+                                if (lateRenderRef.current !== entry) return;
+                                lateRenderRef.current = null;
+                                if (!mounted.current || hasSuccessfulRenderRef.current) return;
+                                console.info('🔧 D3RENDERER: Slow render finished, showing it');
+                                const lateCleanup = (tempContainer as any).__vizCleanup;
+                                if (typeof lateCleanup === 'function') {
+                                    cleanupFunctionsRef.current.push(lateCleanup);
+                                }
+                                container.innerHTML = '';
+                                container.appendChild(tempContainer);
+                                setIsLoading(false);
+                                setRenderError(null);
+                                hasSuccessfulRenderRef.current = true;
+                                setHasSuccessfulRender(true);
+                                setShowRawContent(false);
+                                onLoad?.();
+                                globalRenderCache.set(cacheKey, { rendered: true, timestamp: Date.now() });
+                            }, (lateError: any) => {
+                                if (lateRenderRef.current !== entry) return;
+                                lateRenderRef.current = null;
+                                if (!mounted.current || hasSuccessfulRenderRef.current) return;
+                                const lateMessage = lateError?.message || 'Render failed';
+                                setRenderError(lateMessage);
+                                setErrorDetails([lateMessage]);
+                            });
+                        }, SLOW_RENDER.ms);
 
                         console.info('🔧 D3RENDERER: Awaiting plugin render...');
                         await renderPromise;
@@ -952,8 +988,8 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
                         // If it was a timeout, show helpful message
                         if (errorMessage.includes('timeout')) {
                             setErrorDetails([
-                                'Rendering timed out - this diagram may be too complex or malformed',
-                                'Try simplifying the diagram or check the definition for errors'
+                                'Rendering is taking longer than expected. It is still running and will be shown here if it finishes.',
+                                'A renderer library or data request may be waiting behind other requests to the server; otherwise the diagram may be too complex or malformed.'
                             ]);
                         }
                     }
@@ -998,7 +1034,10 @@ export const D3Renderer: React.FC<D3RendererProps> = ({
                     cursor: pointer;
                     display: block;
                 `;
-                    retryButton.onclick = () => initializeVisualization();
+                    retryButton.onclick = () => {
+                        lateRenderRef.current = null;
+                        initializeVisualization();
+                    };
                     container.appendChild(retryButton);
                 }
 
