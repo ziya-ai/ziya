@@ -66,7 +66,10 @@ _BM25_B = 0.75
 
 # A per-process lock protecting index builds so concurrent callers don't
 # duplicate work on the same PDF.
-_BUILD_LOCKS: Dict[str, threading.Lock] = {}
+# Reentrant: ensure_full() and build_light() call build() while holding the
+# key's lock.  With a plain Lock that thread waited on itself for the life
+# of the server, and every later reader of the PDF queued behind it.
+_BUILD_LOCKS: Dict[str, Any] = {}
 _BUILD_LOCKS_MUTEX = threading.Lock()
 
 
@@ -527,7 +530,7 @@ class PdfIndex:
 
         # Serialise concurrent builds for the same key.
         with _BUILD_LOCKS_MUTEX:
-            lock = _BUILD_LOCKS.setdefault(key, threading.Lock())
+            lock = _BUILD_LOCKS.setdefault(key, threading.RLock())
         with lock:
             # Another thread may have finished while we were waiting.
             existing = cls.load(path)
@@ -600,7 +603,7 @@ class PdfIndex:
             return None
         key, cache_dir = _cache_key_for(path)
         with _BUILD_LOCKS_MUTEX:
-            lock = _BUILD_LOCKS.setdefault(key, threading.Lock())
+            lock = _BUILD_LOCKS.setdefault(key, threading.RLock())
         with lock:
             existing = cls.load(path)
             if existing is not None:
@@ -691,7 +694,7 @@ class PdfIndex:
             return self
         key, _ = _cache_key_for(self.path)
         with _BUILD_LOCKS_MUTEX:
-            lock = _BUILD_LOCKS.setdefault(key, threading.Lock())
+            lock = _BUILD_LOCKS.setdefault(key, threading.RLock())
         with lock:
             # Re-check after acquiring lock — another thread may have promoted.
             reloaded = PdfIndex.load(self.path)
@@ -717,11 +720,10 @@ class PdfIndex:
         # under the per-key _BUILD_LOCKS before rebuilding, so a concurrent
         # read here can hit a half-deleted cache (FileNotFoundError) or read a
         # torn file. Take the SAME per-key lock so a read and a promotion never
-        # overlap. read_pages does not call ensure_full/build, so the
-        # (non-reentrant) lock cannot self-deadlock.
+        # overlap.
         key, _ = _cache_key_for(self.path)
         with _BUILD_LOCKS_MUTEX:
-            lock = _BUILD_LOCKS.setdefault(key, threading.Lock())
+            lock = _BUILD_LOCKS.setdefault(key, threading.RLock())
         with lock:
             return self._read_pages_locked(start_page, end_page)
 
