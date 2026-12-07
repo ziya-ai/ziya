@@ -81,6 +81,13 @@ class RegistryProvider(ABC):
     async def validate_service(service_id: str) -> bool
 ```
 
+A provider whose services install through a command-line tool of its own also
+sets `cli_executables`, a tuple of the tool's names with the preferred one
+first. The engine names no such tool. The prerequisite check for
+`InstallationType.MCP_REGISTRY` and `GET /api/mcp/registry/check-binary` look
+for the names the registered providers declare, and report none available
+when no provider declares one.
+
 ### Layer 2: Aggregator (Deduplication & Merging)
 
 The `RegistryAggregator` combines results from all providers:

@@ -201,7 +201,7 @@ export interface FindHit {
     version?: string; requires?: string[];
     /** Registry support level -- a badge on a hit, never a gate. */
     support_level?: string | null;
-    /** Skills in a package hit (AIM) or tools in an MCP server hit that matched. */
+    /** Skills in a package hit or tools in an MCP server hit that matched. */
     matched?: string[];
     /** MCP server hits: the registry's tags for the server. */
     tags?: string[];
@@ -222,7 +222,7 @@ export interface FindResults { q: string; per_source: FindColumn[]; }
 export type FindResponse = FindHome | FindResults;
 export const isFindResults = (r: FindResponse): r is FindResults => 'per_source' in r;
 /** The MCP registry's column id; its hits link to the registry panel rather than installing here. */
-export const MCP_FIND_COLUMN = 'mcp-registry';
+export const MCP_FIND_COLUMN = 'mcp-servers';
 
 export async function fetchBenchFind(projectId: string, q: string, n = 8, registriesOff?: string[]): Promise<FindResponse> {
     const off = registriesOff && registriesOff.length

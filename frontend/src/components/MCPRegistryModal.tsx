@@ -53,8 +53,8 @@ interface RegistryProvider {
     stats?: {
         totalServices: number;
         lastError?: boolean;
-        // Actual failure reason from the provider (e.g. "mcp-registry CLI
-        // not available. Install with: toolbox install mcp-registry").
+        // Actual failure reason from the provider (e.g. "Registry CLI not
+        // available").
         // Populated by GET /api/mcp/registry/providers.
         errorMessage?: string | null;
         lastFetched?: string;
@@ -1861,7 +1861,7 @@ const MCPRegistryModal: React.FC<MCPRegistryModalProps> = ({ visible, onClose })
                                         showIcon
                                         style={{ marginTop: 8 }}
                                         message="Limited detail"
-                                        description="This record came from the mcp-registry CLI fallback, which carries no install bundle."
+                                        description="This record came from the registry CLI fallback, which carries no install bundle."
                                     />
                                 )}
                             </Card>

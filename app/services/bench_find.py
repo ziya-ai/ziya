@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # Column id of the MCP registry; its hits link to the registry panel rather
 # than installing through the skill path.
-MCP_COLUMN = "mcp-registry"
+MCP_COLUMN = "mcp-servers"
 
 
 def _installed_skills(project_id: str) -> List[Any]:
@@ -59,7 +59,7 @@ def _requires_of(skill: Any) -> List[str]:
 
 def _hit(l: ss.SkillListing, installed: set) -> Dict[str, Any]:
     d = ss.listing_dict(l)
-    # A package hit (AIM) counts as installed when one of its matched skills is.
+    # A package hit counts as installed when one of its matched skills is.
     d["installed"] = l.name in installed or any(m in installed for m in l.matched)
     d["missing_requires"] = ss.missing_requirements(l.requires)
     return d

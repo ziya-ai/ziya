@@ -33,7 +33,7 @@ class InstallationHelper:
             'git': InstallationType.GIT,
             'remote': InstallationType.REMOTE,
             'binary': InstallationType.BINARY,
-            'mcp-registry': InstallationType.MCP_REGISTRY,
+            'registry-cli': InstallationType.MCP_REGISTRY,
             'registry': InstallationType.MCP_REGISTRY
         }
         
@@ -47,8 +47,19 @@ class InstallationHelper:
             InstallationType.PYPI: ('python', 'python --version'),
             InstallationType.DOCKER: ('docker', 'docker --version'),
             InstallationType.GIT: ('git', 'git --version'),
-            InstallationType.MCP_REGISTRY: ('mcp-registry', 'mcp-registry --version')
         }
+
+        if install_type is InstallationType.MCP_REGISTRY:
+            # The tool belongs to a registry provider, which declares it.
+            names = InstallationHelper.registry_cli_executables()
+            if not names:
+                return False, (
+                    "No registry provider that installs through a "
+                    "command-line tool is loaded."
+                )
+            if InstallationHelper.find_registry_cli() is None:
+                return False, f"{names[0]} is not installed. Please install it first."
+            return True, ""
         
         if install_type not in checks:
             return True, ""
@@ -59,13 +70,42 @@ class InstallationHelper:
             return False, f"{tool} is not installed. Please install it first."
         
         return True, ""
+
+    @staticmethod
+    def registry_cli_executables() -> Tuple[str, ...]:
+        """Command-line tools the registered registry providers install through.
+
+        In provider order, then each provider's order of preference
+        (``RegistryProvider.cli_executables``).  The engine names none
+        itself, so this is empty unless a plugin registers such a provider.
+        """
+        try:
+            from app.plugins import get_registry_providers
+            providers = get_registry_providers()
+        except Exception:  # noqa: BLE001 -- no plugin registry means no tools
+            return ()
+        names: List[str] = []
+        for provider in providers:
+            for name in getattr(provider, "cli_executables", ()) or ():
+                if name not in names:
+                    names.append(name)
+        return tuple(names)
+
+    @staticmethod
+    def find_registry_cli() -> Optional[Tuple[str, str]]:
+        """(name, path) of the first declared registry CLI on PATH, or None."""
+        for name in InstallationHelper.registry_cli_executables():
+            path = shutil.which(name)
+            if path:
+                return name, path
+        return None
     
     @staticmethod
     def install_npm_package(package: str, install_dir: Path) -> Dict[str, Any]:
         """Install NPM package."""
         try:
             result = subprocess.run(
-                [resolve_executable('npm'), 'install', package],
+                spawn_command(['npm', 'install', package]),
                 cwd=str(install_dir),
                 capture_output=True,
                 text=True,

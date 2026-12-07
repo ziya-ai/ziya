@@ -17,31 +17,30 @@ import shutil
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 
+from app.mcp.registry.installation_helper import InstallationHelper
 from app.mcp.registry.registry import get_provider_registry
 from app.mcp.registry_manager import get_registry_manager
 from app.utils.logging_utils import logger
 
-router = APIRouter(prefix="/api/mcp/registry", tags=["mcp-registry"])
+router = APIRouter(prefix="/api/mcp/registry", tags=["mcp"])
 
 
 @router.get("/check-binary")
 def check_mcp_registry_binary():
-    """Check if the registry CLI is available in PATH.
+    """Check if a registry provider's command-line tool is on PATH.
 
-    'aim' is the rebranded 'mcp-registry' (same toolbox binary); the provider
-    installs through whichever is present, so a machine with only 'aim' was
-    wrongly reported here as having no registry CLI.
+    Providers declare their own tool names, preferred first, and the first
+    one found is reported.  With no such provider loaded none is available.
     """
     try:
-        for name in ('mcp-registry', 'aim'):
-            binary_path = shutil.which(name)
-            if binary_path:
-                return {"available": True, "path": binary_path, "binary": name}
+        found = InstallationHelper.find_registry_cli()
+        if found:
+            return {"available": True, "path": found[1], "binary": found[0]}
         return {
             "available": False, "path": None, "binary": None,
         }
     except Exception as e:
-        logger.error(f"Error checking mcp-registry binary: {e}")
+        logger.error(f"Error checking the registry CLI: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

@@ -65,23 +65,23 @@ it('palette rows mark their kind', () => {
 
 it('Find columns and hits mark their kind; the MCP registry is the only server column', async () => {
     expect(columnKind('mcp')).toBe('mcp');
-    for (const k of ['folder', 'git', 'aim']) expect(columnKind(k)).toBe('skill');
+    for (const k of ['folder', 'git', 'pkg']) expect(columnKind(k)).toBe('skill');
     const hit = (source: string, id: string) => ({ source, id, name: id, description: '', installed: false, missing_requires: [] });
     const find = jest.fn(async (q: string) => (q
         ? { q, per_source: [
-            { source: 'aim', name: 'AIM', kind: 'aim', total: 1, hits: [hit('aim', 'SetA')] },
-            { source: 'mcp-registry', name: 'MCP registry', kind: 'mcp', total: 1, hits: [hit('mcp-registry', 'svc-1')] } ] }
+            { source: 'pkg', name: 'Packages', kind: 'pkg', total: 1, hits: [hit('pkg', 'SetA')] },
+            { source: 'mcp-servers', name: 'MCP registry', kind: 'mcp', total: 1, hits: [hit('mcp-servers', 'svc-1')] } ] }
         : { needs: [], updates: [], pairs_with: [hit('local', 'gamma')] }));
     render(<BenchFind model={{ find, lens: 'project' }} />);
     expect(mark(await screen.findByTestId('hit-local:gamma'))).toHaveAttribute('data-kind', 'skill');   // pairs-with are skills
     fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'x' } });
     await screen.findByTestId('find-columns', {}, { timeout: DEBOUNCE_MS + 1000 });
-    const aim = screen.getByTestId('find-col-aim');
-    const mcp = screen.getByTestId('find-col-mcp-registry');
-    expect(aim).toHaveAttribute('data-kind', 'skill');
+    const pkg = screen.getByTestId('find-col-pkg');
+    const mcp = screen.getByTestId('find-col-mcp-servers');
+    expect(pkg).toHaveAttribute('data-kind', 'skill');
     expect(mcp).toHaveAttribute('data-kind', 'mcp');
-    expect(mark(screen.getByTestId('hit-aim:SetA'))).toHaveAttribute('data-kind', 'skill');
-    expect(mark(screen.getByTestId('hit-mcp-registry:svc-1'))).toHaveAttribute('data-kind', 'mcp');
-    expect(aim).toHaveTextContent('skills · aim');
+    expect(mark(screen.getByTestId('hit-pkg:SetA'))).toHaveAttribute('data-kind', 'skill');
+    expect(mark(screen.getByTestId('hit-mcp-servers:svc-1'))).toHaveAttribute('data-kind', 'mcp');
+    expect(pkg).toHaveTextContent('skills · pkg');
     expect(mcp).toHaveTextContent('servers');
 });

@@ -26,13 +26,13 @@ const HOME: FindHome = {
 };
 const RESULTS: FindResults = { q: 'jira', per_source: [
     { source: 'local', name: 'Local', kind: 'folder', total: 1, hits: [hit('local', 'jira-notes')] },
-    { source: 'aim', name: 'Amazon · AIM', kind: 'aim', total: 1451,
-      hits: [hit('aim', 'SetA', { support_level: 'Recommended', matched: ['jira-search', 'jira-write'], installed: true }),
-             hit('aim', 'SetB', { missing_requires: ['mcp:jira-mcp'] })] },
-    { source: 'mcp-registry', name: 'MCP registry', kind: 'mcp', total: 3,
+    { source: 'pkg', name: 'Packages', kind: 'pkg', total: 1451,
+      hits: [hit('pkg', 'SetA', { support_level: 'Recommended', matched: ['jira-search', 'jira-write'], installed: true }),
+             hit('pkg', 'SetB', { missing_requires: ['mcp:jira-mcp'] })] },
+    { source: 'mcp-servers', name: 'MCP registry', kind: 'mcp', total: 3,
       registries: [{ id: 'amazon-internal', name: 'Amazon', selected: true },
                    { id: 'awesome-lists', name: 'Awesome lists', selected: false }],
-      hits: [hit('mcp-registry', 'svc-1', { name: 'jira-mcp', matched: ['search_issues'], provider: 'amazon-internal',
+      hits: [hit('mcp-servers', 'svc-1', { name: 'jira-mcp', matched: ['search_issues'], provider: 'amazon-internal',
                                               tags: ['issues', 'tracker'] })] },
     { source: 'dead', name: 'Dead', kind: 'git', total: null, hits: [], error: 'down' },
 ] };
@@ -93,12 +93,12 @@ describe('query: per-source columns', () => {
         await type('jira');
         expect(find).toHaveBeenLastCalledWith('jira', 8);
         expect(screen.getAllByTestId(/^find-col-/)).toHaveLength(4);
-        const aim = screen.getByTestId('find-col-aim');
-        expect(within(aim).getByTestId('hit-aim:SetA')).toHaveTextContent('jira-search, jira-write');
-        expect(within(aim).getByTestId('hit-installed-SetA')).toBeInTheDocument();
-        expect(within(aim).getByTestId('hit-support')).toHaveTextContent('Recommended');
-        expect(within(aim).getByTestId('hit-needs-SetB')).toHaveTextContent('needs mcp:jira-mcp');
-        expect(within(aim).getByTestId('find-more-aim')).toHaveTextContent('+1449 more');
+        const pkg = screen.getByTestId('find-col-pkg');
+        expect(within(pkg).getByTestId('hit-pkg:SetA')).toHaveTextContent('jira-search, jira-write');
+        expect(within(pkg).getByTestId('hit-installed-SetA')).toBeInTheDocument();
+        expect(within(pkg).getByTestId('hit-support')).toHaveTextContent('Recommended');
+        expect(within(pkg).getByTestId('hit-needs-SetB')).toHaveTextContent('needs mcp:jira-mcp');
+        expect(within(pkg).getByTestId('find-more-pkg')).toHaveTextContent('+1449 more');
         expect(screen.getByTestId('find-col-dead')).toHaveTextContent('unavailable: down');
         expect(fetchSpy).not.toHaveBeenCalled();
     });
@@ -109,7 +109,7 @@ describe('query: per-source columns', () => {
         await type('jira');
         expect(screen.queryByRole('button', { name: 'Install SetA on hand' })).toBeNull();     // already installed
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Install SetB within reach' })); });
-        expect(install).toHaveBeenCalledWith('aim', 'SetB', 'ondemand');
+        expect(install).toHaveBeenCalledWith('pkg', 'SetB', 'ondemand');
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Install jira-notes on hand' })); });
         expect(install).toHaveBeenCalledWith('local', 'jira-notes', 'always');
         expect(screen.getByRole('status')).toHaveTextContent('jira-notes installed → on hand');
@@ -127,7 +127,7 @@ describe('query: per-source columns', () => {
         setup({ install: jest.fn(), actions: { openRegistry } });
         await screen.findByTestId('find-home');
         await type('jira');
-        const mcp = screen.getByTestId('find-col-mcp-registry');
+        const mcp = screen.getByTestId('find-col-mcp-servers');
         expect(within(mcp).queryByRole('button', { name: /Install/ })).toBeNull();
         expect(within(mcp).getByTestId('hit-provider-svc-1')).toHaveTextContent('amazon-internal');
         expect(screen.queryByTestId('hit-provider-SetA')).toBeNull();     // skill hits name no registry
@@ -152,7 +152,7 @@ describe('MCP registries: shown on hits, selectable, shared with the registry pa
         expect(screen.queryByTestId('hit-tags-SetA')).toBeNull();
         expect(screen.getByTestId('find-registry-amazon-internal')).toHaveAttribute('aria-checked', 'true');
         expect(screen.getByTestId('find-registry-awesome-lists')).toHaveAttribute('aria-checked', 'false');
-        expect(within(screen.getByTestId('find-col-aim')).queryByTestId('find-registries')).toBeNull();
+        expect(within(screen.getByTestId('find-col-pkg')).queryByTestId('find-registries')).toBeNull();
     });
     it('switching a registry off asks again without it and remembers the choice', async () => {
         const { find } = setup();
@@ -183,7 +183,7 @@ describe('MCP hits install directly', () => {
         await screen.findByTestId('find-home');
         await type('jira');
         const asked = find.mock.calls.length;
-        const mcp = screen.getByTestId('find-col-mcp-registry');
+        const mcp = screen.getByTestId('find-col-mcp-servers');
         expect(within(mcp).queryByText('open registry ▸')).toBeNull();      // the button replaces the per-row link
         await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Install jira-mcp' })); });
         expect(installServer).toHaveBeenCalledWith('svc-1', 'amazon-internal');
@@ -204,7 +204,7 @@ describe('MCP hits install directly', () => {
         await screen.findByTestId('find-home');
         await type('jira');
         expect(screen.queryByTestId('hit-install-svc-1')).toBeNull();
-        expect(within(screen.getByTestId('find-col-mcp-registry')).getByText('open registry ▸')).toBeInTheDocument();
+        expect(within(screen.getByTestId('find-col-mcp-servers')).getByText('open registry ▸')).toBeInTheDocument();
     });
 });
 

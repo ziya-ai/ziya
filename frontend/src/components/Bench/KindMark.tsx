@@ -39,5 +39,5 @@ export const KindMark: React.FC<{ kind: CapabilityKind | string; compact?: boole
 };
 
 /** A Find column's kind: the MCP registry answers with servers; every skill
- *  source (folder, git, aim) answers with skills. */
+ *  source (folder, git, package) answers with skills. */
 export const columnKind = (sourceKind: string): CapabilityKind => (sourceKind === 'mcp' ? 'mcp' : 'skill');

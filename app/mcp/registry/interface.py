@@ -5,7 +5,7 @@ Abstract interface for MCP Registry providers.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional, Any, AsyncGenerator
+from typing import Dict, List, Optional, Any, AsyncGenerator, Tuple
 from enum import Enum
 from urllib.parse import urlparse
 
@@ -62,7 +62,8 @@ class InstallationType(Enum):
     GIT = "git"
     REMOTE = "remote"
     BINARY = "binary"
-    MCP_REGISTRY = "mcp-registry"
+    # Installs through the registry provider's own command-line tool.
+    MCP_REGISTRY = "registry-cli"
     UNKNOWN = "unknown"
 
 
@@ -189,6 +190,16 @@ class RegistryProvider(ABC):
     def supports_search(self) -> bool:
         """Whether this provider supports tool search functionality."""
         pass
+
+    @property
+    def cli_executables(self) -> Tuple[str, ...]:
+        """Executables of this registry's own command-line tool, preferred first.
+
+        Empty for a provider that installs without one.  The engine names no
+        such tool: the prerequisite check for a registry-CLI install and the
+        registry-CLI status routes ask the registered providers.
+        """
+        return ()
     
     @abstractmethod
     async def list_services(

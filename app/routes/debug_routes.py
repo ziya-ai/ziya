@@ -263,8 +263,8 @@ def get_system_info(request: Request):
         # MCP Registry status
         if info['features']['mcp_enabled']:
             try:
-                import shutil
-                info['features']['mcp_registry_installed'] = shutil.which('mcp-registry') is not None
+                from app.mcp.registry.installation_helper import InstallationHelper
+                info['features']['mcp_registry_installed'] = InstallationHelper.find_registry_cli() is not None
             except Exception:
                 info['features']['mcp_registry_installed'] = False
         
