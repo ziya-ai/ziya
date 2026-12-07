@@ -801,6 +801,16 @@ def idle_info(conversation_id: Optional[str]) -> Optional[Tuple[float, bool]]:
     return time.time() - turn.last_frame_at, bool(turn.holds)
 
 
+def frame_info(conversation_id: Optional[str]) -> Optional[Tuple[float, List[str]]]:
+    """``(time of the last frame, hold reasons)`` for any turn running in
+    this process, browser- or server-started; None otherwise.  Read by the
+    tree status (app/utils/spawn_digest.py)."""
+    turn = _turns.get(conversation_id) if conversation_id else None
+    if turn is None or turn.done:
+        return None
+    return turn.last_frame_at, sorted(turn.holds)
+
+
 def has_viewer(conversation_id: Optional[str]) -> bool:
     """False only for a running server-authored turn with no subscriber.
 

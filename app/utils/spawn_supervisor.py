@@ -300,6 +300,10 @@ def _log(root_id: Optional[str], action: str, **fields: Any) -> None:
     """One line per action.  Ids and counts only, so it is not encrypted."""
     if not root_id:
         return
+    if fields.get("node"):
+        # The tree status's activity time (app/utils/spawn_digest.py).
+        from app.utils import spawn_digest
+        spawn_digest.note_activity(str(fields["node"]))
     try:
         line = json.dumps({"at": int(time.time() * 1000), "action": action, **fields},
                           ensure_ascii=False, default=str)

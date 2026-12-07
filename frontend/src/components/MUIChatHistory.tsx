@@ -33,10 +33,13 @@ import { stableIdSet } from '../utils/chatPins';
 import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded, rollUpFolderStatus } from '../utils/chatTreeFolderBadge';
 import type { FolderStatusRollup } from '../utils/chatTreeFolderBadge';
 import {
-  expandAllDescendants, hiddenSummaryParts, loadChildFolds, saveChildFolds,
+  expandAllDescendants, hiddenSummaryParts, latestActivity, loadChildFolds, saveChildFolds,
   splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../utils/chatTreeChildren';
-import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary } from '../utils/chatTreeChildren';
+import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary, LatestActivity } from '../utils/chatTreeChildren';
+import {
+  childActivityTime, childIsActive, conversationRollup, rollUpConversationChildren,
+} from '../utils/chatTreeActivity';
 import {
   CONVERSATION_STEP_EVENT, ConversationStepDetail,
   allConversationIds, listedConversationIds, stepConversationId,
@@ -1181,6 +1184,8 @@ interface FlatNode {
   // isDivider is set on it too, so nothing takes it for a conversation.
   hiddenChildren?: ChildSummary;
   hiddenChildrenOf?: string;
+  // Newest activity among those hidden children, at any depth.
+  hiddenLatest?: LatestActivity | null;
   // Segment of a handoff chain (utils/handoffChains): drives the bracket.
   chain?: HandoffChainInfo;
   // Synthetic line standing for the folded middle of a long chain.
@@ -1272,6 +1277,7 @@ function flattenVisibleNodes(
             id: `__hidden-children-${node.id}`, name: '', depth: depth + 1, isFolder: false,
             isExpanded: false, hasChildren: false, node: null, isDivider: true,
             hiddenChildren: summarizeNodes(split.hidden, childFolding.ctx), hiddenChildrenOf: node.id,
+            hiddenLatest: latestActivity(split.hidden),
           });
         }
       }
@@ -3567,7 +3573,7 @@ const MUIChatHistory = () => {
         if (node.folder && newChildren) {
           let maxTime = 0;
           for (const child of newChildren) {
-            const t = child.conversation?.lastAccessedAt || child.lastActivityTime || 0;
+            const t = childActivityTime(child);
             if (t > maxTime) maxTime = t;
           }
           if (maxTime !== node.lastActivityTime) {
@@ -3585,21 +3591,24 @@ const MUIChatHistory = () => {
         // than gated behind conversationChanged/childrenChanged, otherwise a
         // stream starting inside an already-built subtree would never float
         // its containing folder.
+        // A conversation with children takes the same roll-up, so a parent
+        // whose spawned child or grandchild is running rises with it
+        // (utils/chatTreeActivity).  Children were cloned first, so their
+        // fields are current.
+        const convParent = !node.folder && !node.taskPlan && !!node.conversation && !!newChildren?.length;
         let newHasActiveDescendant = false;
-        if (node.folder && newChildren) {
-          for (const child of newChildren) {
-            if (child.folder) {
-              if (child.hasActiveDescendant) { newHasActiveDescendant = true; break; }
-            } else if (child.conversation?.id && activeConvIds.has(child.conversation.id)) {
-              newHasActiveDescendant = true;
-              break;
-            }
-          }
+        if ((node.folder || convParent) && newChildren) {
+          newHasActiveDescendant = newChildren.some((c: any) => childIsActive(c, activeConvIds));
         }
-        const activeDescendantChanged = node.folder && newHasActiveDescendant !== !!node.hasActiveDescendant;
+        const activeDescendantChanged = (node.folder || convParent)
+          && newHasActiveDescendant !== !!node.hasActiveDescendant;
+        const newDescendantTime = convParent
+          ? conversationRollup(newChildren, activeConvIds).time : node.descendantActivityTime;
+        const descendantTimeChanged = convParent && newDescendantTime !== node.descendantActivityTime;
 
         // If nothing changed, reuse the original node reference
-        if (!conversationChanged && !childrenChanged && !activityChanged && !pinChanged && !activeDescendantChanged) {
+        if (!conversationChanged && !childrenChanged && !activityChanged && !pinChanged && !activeDescendantChanged
+          && !descendantTimeChanged) {
           return node;
         }
 
@@ -3619,6 +3628,9 @@ const MUIChatHistory = () => {
         }
         if (activeDescendantChanged) {
           copy.hasActiveDescendant = newHasActiveDescendant;
+        }
+        if (descendantTimeChanged) {
+          copy.descendantActivityTime = newDescendantTime;
         }
         return copy;
       };
@@ -3959,7 +3971,7 @@ const MUIChatHistory = () => {
             const childTime = rollUpLastActivityTime(child, _depth + 1);
             if (childTime > maxTime) maxTime = childTime;
           } else if (child.conversation) {
-            const convTime = child.conversation.lastAccessedAt || 0;
+            const convTime = childActivityTime(child);
             if (convTime > maxTime) maxTime = convTime;
           }
         }
@@ -3981,7 +3993,7 @@ const MUIChatHistory = () => {
         for (const child of node.children) {
           if (child.folder) {
             if (rollUpActiveDescendant(child, _depth + 1)) anyActive = true;
-          } else if (child.conversation?.id && activeConvIds.has(child.conversation.id)) {
+          } else if (childIsActive(child, activeConvIds)) {
             anyActive = true;
           }
         }
@@ -3990,6 +4002,9 @@ const MUIChatHistory = () => {
       return anyActive;
     };
 
+    // Conversation children first (spawned, forked, handed off), so the
+    // folder roll-ups below see activity anywhere under a conversation.
+    rollUpConversationChildren(rootItems, activeConvIds);
     // Apply roll-up before sorting
     rootItems.forEach(item => { if (item.folder) { rollUpConversationCount(item); rollUpLastActivityTime(item); rollUpActiveDescendant(item); } });
 
@@ -5092,6 +5107,20 @@ const MUIChatHistory = () => {
                         <span key={part.kind} style={{ color: partColor[part.kind] }}>{part.text}</span>
                       ))}
                       <span style={{ color: 'var(--z-text-faint)' }}>hidden</span>
+                      {flat.hiddenLatest && (
+                        <span data-testid="hidden-children-latest"
+                          title={`Newest activity among them: “${flat.hiddenLatest.title || 'untitled'}”, ${formatAbsolute(flat.hiddenLatest.at)}`}
+                          style={{ marginLeft: 'auto', color: 'var(--z-text-faint)', fontVariantNumeric: 'tabular-nums' }}>
+                          ↳ {formatRelativeShort(flat.hiddenLatest.at)}
+                        </span>
+                      )}
+                      {flat.hiddenLatest && (
+                        <span data-testid="hidden-children-latest"
+                          title={`Newest activity among them: “${flat.hiddenLatest.title || 'untitled'}”, ${formatAbsolute(flat.hiddenLatest.at)}`}
+                          style={{ marginLeft: 'auto', color: 'var(--z-text-faint)', fontVariantNumeric: 'tabular-nums' }}>
+                          ↳ {formatRelativeShort(flat.hiddenLatest.at)}
+                        </span>
+                      )}
                     </div>
                   );
                 }

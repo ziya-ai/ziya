@@ -87,6 +87,10 @@ class _Child:
     # (it is still working, or its turn was cut off and is being restarted;
     # the parent does not wait for it), "done" (nothing more to follow).
     after: str = ""
+    # Id of its turn that was running when the server was stopped
+    # (spawn_supervisor.note_shutdown).  After the restart that turn is
+    # resumed at once, with no restart counted.
+    halted: str = ""
 
 
 def owes_nothing(state: str, child: "_Child") -> bool:
@@ -126,6 +130,8 @@ def _reset_for_tests() -> None:
     _turn_modes.clear()
     from app.utils import spawn_supervisor
     spawn_supervisor._reset_for_tests()
+    from app.utils import spawn_digest
+    spawn_digest._reset_for_tests()
 
 
 def root_of(conversation_id: Optional[str]) -> str:
@@ -252,6 +258,8 @@ def note_report(source_id: str, target_id: str) -> Optional[Dict[str, int]]:
     """A post from ``source_id`` landed on ``target_id``.  If that is a
     child reporting to a parent with a pending join, count it."""
     source_id, target_id = _current(source_id), _current(target_id)
+    from app.utils import spawn_digest
+    spawn_digest.note_activity(source_id)
     from app.utils import spawn_supervisor
     spawn_supervisor.on_addendum(source_id, target_id)
     join = _joins.get(target_id)

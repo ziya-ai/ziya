@@ -191,3 +191,34 @@ export function hiddenSummaryParts(hidden: ChildSummary): Array<{ kind: 'running
   if (hidden.idle > 0) parts.push({ kind: 'idle', text: `${hidden.idle} idle` });
   return parts;
 }
+
+export interface LatestActivity {
+  /** Epoch milliseconds. */
+  at: number;
+  id: string;
+  title: string;
+}
+
+/**
+ * The newest activity among the conversations in `nodes` and everything
+ * under them, for the line under a folded parent.  It is a record's
+ * lastActiveAt (when something last happened in it), not lastAccessedAt
+ * (when it was last opened).  null when none carries one.  2026-12-06: a
+ * tree folded above its one active conversation looked idle for days.
+ */
+export function latestActivity(nodes: ReadonlyArray<TreeNode>): LatestActivity | null {
+  let best: LatestActivity | null = null;
+  const stack: Array<{ n: TreeNode; depth: number }> = nodes.map(n => ({ n, depth: 0 }));
+  while (stack.length) {
+    const { n, depth } = stack.pop()!;
+    if (depth > 30) continue;
+    const c = n.conversation as { id: string; lastActiveAt?: number; title?: string } | null | undefined;
+    const raw = c?.lastActiveAt ?? 0;
+    if (c && raw > 0) {
+      const at = raw < 1e12 ? raw * 1000 : raw;
+      if (!best || at > best.at) best = { at, id: c.id, title: c.title || (n as any).name || '' };
+    }
+    n.children?.forEach(child => stack.push({ n: child, depth: depth + 1 }));
+  }
+  return best;
+}

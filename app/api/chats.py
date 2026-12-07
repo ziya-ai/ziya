@@ -1134,9 +1134,18 @@ async def post_to_chat_endpoint(chat_id: str, body: ChatPostBody):
 
 @router.get("/api/v1/chats/{chat_id}/supervisor/wait")
 def child_wait_endpoint(chat_id: str):
-    """Read-only composer status; no record access or supervisor actions."""
+    """Read-only composer status; no supervisor actions.  ``tree`` is what
+    each conversation under this one is doing and when it last did anything
+    (app/utils/spawn_digest.py; a child's record is read at most once),
+    null when it waits on none."""
     from ..utils.spawn_join import wait_status
-    return wait_status(chat_id)
+    from ..utils import spawn_digest
+    body = wait_status(chat_id)
+    try:
+        body["tree"] = spawn_digest.digest(chat_id)
+    except Exception:  # noqa: BLE001 -- the count is still worth showing
+        body["tree"] = None
+    return body
 
 
 @router.post("/api/v1/chats/{chat_id}/supervisor/resume-outage")

@@ -8,7 +8,7 @@
  */
 import {
   CHILD_FOLD_MAX_ENTRIES, CHILD_FOLD_STORAGE_KEY,
-  expandAllDescendants, hiddenSummaryParts, loadChildFolds, parseChildFolds,
+  expandAllDescendants, hiddenSummaryParts, latestActivity, loadChildFolds, parseChildFolds,
   saveChildFolds, splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../chatTreeChildren';
 
@@ -150,5 +150,23 @@ describe('fold state', () => {
     expect(back.n0).toBe('finished');
     expect(back.n1).toBeUndefined();
     expect(back[`n${CHILD_FOLD_MAX_ENTRIES + 4}`]).toBe('collapsed');
+  });
+});
+
+describe('the newest activity among hidden children (2026-12-06)', () => {
+  it('is the newest lastActiveAt at any depth, not when a row was opened', () => {
+    const hidden = [
+      // Opened recently, but nothing happened in it since: does not count.
+      conv('a', [], { lastActiveAt: 1_700_000_001_000, lastAccessedAt: 1_800_000_000_000 }),
+      conv('c', [conv('c2', [], { lastActiveAt: 1_700_000_009_000, title: 'Deep' })],
+        { lastActiveAt: 1_700_000_000_500 }),
+    ];
+    expect(latestActivity(hidden)).toEqual({ at: 1_700_000_009_000, id: 'c2', title: 'Deep' });
+  });
+
+  it('reads seconds as well as milliseconds, and is null with nothing to show', () => {
+    expect(latestActivity([conv('s', [], { lastActiveAt: 1_700_000_009 })])?.at).toBe(1_700_000_009_000);
+    expect(latestActivity([conv('none')])).toBeNull();
+    expect(latestActivity([])).toBeNull();
   });
 });

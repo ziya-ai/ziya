@@ -22,9 +22,12 @@
  *      floats to this tier via the caller-computed `hasActiveDescendant`
  *      flag, so the containing folder rises with it rather than requiring
  *      the user to expand every folder to notice the activity.
+ *      A conversation whose child conversations (spawned, forked, handed
+ *      off) hold an active one carries the same flag (utils/chatTreeActivity).
  *   3. Delegate orchestrator ordering (when both sides carry delegateMeta)
  *   4. Activity time (folders: rolled-up lastActivityTime; conversations:
- *      max of lastAccessedAt / lastActiveAt / taskPlan boost), newest first
+ *      max of lastAccessedAt / lastActiveAt / taskPlan boost / the newest
+ *      time under it, descendantActivityTime), newest first
  *   5. Folders above conversations, then timestamp / id tiebreak
  */
 export function sortComparator(
@@ -77,7 +80,8 @@ export function sortComparator(
     const boost = item.conversation?.id ? (taskPlanBoost.get(item.conversation.id) || 0) : 0;
     // Server summaries use lastActiveAt; IDB-hydrated conversations use lastAccessedAt.
     const serverTs = item.conversation?.lastActiveAt ?? 0;
-    return Math.max(ct, serverTs, boost);
+    // A spawn tree sorts by the newest activity anywhere in it.
+    return Math.max(ct, serverTs, boost, item.descendantActivityTime || 0);
   };
   const aT = getTime(a), bT = getTime(b);
   if (aT > 0 && bT > 0) return bT - aT;

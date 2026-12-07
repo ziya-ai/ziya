@@ -502,7 +502,11 @@ and its hashes are untouched. Folds are stored per parent in localStorage
 (`ZIYA_CHAT_CHILD_FOLDS`) and are only ever set by the user. A folded
 parent gets a synthetic row counting its hidden children by state; the
 child holding the open conversation, and any task-plan folder, is never
-hidden.
+hidden. The row ends with the newest activity among the hidden children at
+any depth ("↳ 4m"). Activity also rolls up through conversation children
+for sorting (`utils/chatTreeActivity.ts`): a conversation sorts by the
+newest time under it and rises to the active group while anything under
+it runs, and the folders above it do the same.
 
 ### Null-Safety in Sidebar Tree Rendering
 
@@ -511,8 +515,12 @@ shows “Waiting for N children · You can keep chatting.” It counts outstandi
 reports, not running turns: children that already reported or were given up
 on no longer count. Sending messages remains available. The indicator polls
 the read-only `/api/v1/chats/{id}/supervisor/wait` endpoint while the tab is
-visible, and clears when no reports remain. Reduced-motion settings stop
-the animation.
+visible, and clears when no reports remain and nothing under the parent is
+still working. The line also says when anything under the parent last did
+something, and "Show tree" lists every conversation under it with its
+state, last activity, what its turn is held on, and recent supervisor
+actions (`app/utils/spawn_digest.py`). The tree is never written to the
+transcript. Reduced-motion settings stop the animation.
 
 The chat sidebar (`MUIChatHistory`) computes a tree from conversations and folders inside a `useMemo`. A lightweight FNV-1a hash detects whether inputs have changed. Because `useMemo` runs during rendering, any unhandled exception here crashes the entire page — React error boundaries don't catch errors thrown during the render phase of hooks.
 
