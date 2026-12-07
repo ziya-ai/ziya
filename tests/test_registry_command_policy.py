@@ -44,8 +44,8 @@ def isolated_toolbox_root(tmp_path, monkeypatch):
     file under ``~/.toolbox/bin`` (the toolbox-vended slice of the internal
     registry names its run command as a bare tool name). Without this fixture
     the outcome depends on what the developer happens to have installed --
-    ``mcp-registry`` and ``aim`` are present on an Amazon laptop and absent on
-    CI, so the same assertion would be green in one place and red in the other.
+    a tool present on one laptop and absent on CI would make the same
+    assertion green in one place and red in the other.
     Isolate it so every case here is deterministic; the exemption itself is
     covered explicitly in TestToolboxRunExemption.
     """
@@ -134,14 +134,14 @@ class TestRunExecutableAllowlist:
             validate_run_command("/usr/local/bin/npx", source=SRC)
 
     def test_extra_executables_widens_only_for_that_call(self):
-        """The internal plugin's toolbox/aim launchers are opt-in per call and
-        must not leak into the shared default allowlist."""
+        """A plugin's own launchers are opt-in per call and must not leak
+        into the shared default allowlist."""
         assert validate_run_command(
-            "mcp-registry", source=SRC,
-            extra_executables=frozenset({"mcp-registry"}),
-        ) == ["mcp-registry"]
+            "acme-launcher", source=SRC,
+            extra_executables=frozenset({"acme-launcher"}),
+        ) == ["acme-launcher"]
         with pytest.raises(RegistryCommandRejected):
-            validate_run_command("mcp-registry", source=SRC)
+            validate_run_command("acme-launcher", source=SRC)
 
     @pytest.mark.parametrize("bad", [None, "", "   ", []])
     def test_empty_or_missing_command_rejected(self, bad):
@@ -453,6 +453,34 @@ class TestToolboxRunExemption:
         tool.write_text("#!/bin/sh\n")
         with pytest.raises(RegistryCommandRejected):
             validate_run_command("python3", source=SRC, args=["-c", "evil()"])
+
+    def test_windows_tool_resolves_through_its_executable_suffix(
+        self, isolated_toolbox_root, monkeypatch
+    ):
+        """BuilderToolbox names a Windows command <tool>.exe; the registry
+        entry names the bare tool. Windows is simulated by sys.platform."""
+        tool = isolated_toolbox_root / "bin" / "aae-atlas.exe"
+        tool.write_text("")
+        monkeypatch.setattr(sys, "platform", "linux")
+        with pytest.raises(RegistryCommandRejected):
+            validate_run_command("aae-atlas", source=SRC)
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert validate_run_command("aae-atlas", source=SRC) == [str(tool)]
+        assert validate_run_command(str(tool), source=SRC) == [str(tool)]
+
+    def test_windows_suffix_does_not_skip_the_arg_guard(
+        self, isolated_toolbox_root, monkeypatch
+    ):
+        """python3.exe is python3 to the guard. Named by path, so the toolbox
+        branch is the one that answers (a bare python3 is allowlisted first)."""
+        tool = isolated_toolbox_root / "bin" / "python3.exe"
+        tool.write_text("")
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert validate_run_command(
+            str(tool), source=SRC, args=["-m", "server"]
+        ) == [str(tool), "-m", "server"]
+        with pytest.raises(RegistryCommandRejected):
+            validate_run_command(str(tool), source=SRC, args=["-c", "evil()"])
 
 
 class TestRejectionIsRecoverable:

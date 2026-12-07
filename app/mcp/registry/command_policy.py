@@ -17,6 +17,7 @@ silently reintroduce the gap.
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, FrozenSet, List, Optional, Sequence, Union
 
@@ -101,6 +102,10 @@ _S3_URI_RE = re.compile(
 # command as a bare tool name ("aae-atlas") or as $HOME/.toolbox/bin/<tool>.
 _TOOLBOX_DIRNAME = ".toolbox"
 
+# BuilderToolbox names every Windows command <tool>.exe (the file behind it
+# may be a .cmd), while a registry entry names the bare tool.
+_WINDOWS_EXECUTABLE_SUFFIXES = (".exe", ".cmd", ".bat")
+
 
 class RegistryCommandRejected(ValueError):
     """Raised when a registry-supplied executable or argv is refused."""
@@ -113,6 +118,27 @@ def _basename(candidate: str) -> str:
 def _toolbox_root() -> Path:
     """Root of the BuilderToolbox install tree."""
     return Path.home() / _TOOLBOX_DIRNAME
+
+
+def _toolbox_candidates(target: str) -> List[str]:
+    """*target* as named, then on Windows with each executable suffix."""
+    if sys.platform != "win32" or target.lower().endswith(_WINDOWS_EXECUTABLE_SUFFIXES):
+        return [target]
+    return [target] + [target + suffix for suffix in _WINDOWS_EXECUTABLE_SUFFIXES]
+
+
+def _launcher_name(path: str) -> str:
+    """The name the run-arg guard keys on: the basename, less a Windows suffix.
+
+    Without this a toolbox ``python3.exe`` is not recognised as ``python3``
+    and its ``-c`` passes unfiltered.
+    """
+    name = _basename(path)
+    if sys.platform == "win32":
+        stem, suffix = os.path.splitext(name)
+        if suffix.lower() in _WINDOWS_EXECUTABLE_SUFFIXES:
+            return stem.lower()
+    return name
 
 
 def _resolve_toolbox_tool(candidate: str) -> Optional[str]:
@@ -146,13 +172,15 @@ def _resolve_toolbox_tool(candidate: str) -> Optional[str]:
 
     try:
         root_real = os.path.realpath(str(root))
-        target_real = os.path.realpath(target)
-        # A name that is not installed yet resolves to nothing: refuse rather
-        # than persist a command we cannot see on disk.
-        if not os.path.isfile(target_real):
+        for candidate in _toolbox_candidates(target):
+            target_real = os.path.realpath(candidate)
+            # A name that is not installed yet resolves to nothing: refuse
+            # rather than persist a command we cannot see on disk.
+            if not os.path.isfile(target_real):
+                continue
+            if target_real == root_real or target_real.startswith(root_real + os.sep):
+                return candidate
             return None
-        if target_real == root_real or target_real.startswith(root_real + os.sep):
-            return target
     except OSError:
         return None
     return None
