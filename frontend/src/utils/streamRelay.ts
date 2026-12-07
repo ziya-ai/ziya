@@ -34,6 +34,20 @@ const systemClock: StreamRelayClock = {
   clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
+/** Characters of stream text relayed per second, at most.  Each post copies
+ *  the whole text (structured clone), whether or not another tab listens. */
+export const RELAY_CHARS_PER_SECOND = 2 * 1024 * 1024;
+
+/**
+ * Time between posts for a stream of `length` characters: `intervalMs`,
+ * or longer once the text is large enough that posting it that often would
+ * copy more than RELAY_CHARS_PER_SECOND.  A 96 MB stream posted every
+ * 300 ms copied 320 MB a second (flight report of 2026-12-07).
+ */
+export function relayInterval(length: number, intervalMs: number): number {
+  return Math.max(intervalMs, Math.ceil(length / RELAY_CHARS_PER_SECOND * 1000));
+}
+
 export function createStreamRelay(
   post: (content: string) => void,
   intervalMs: number,
@@ -57,7 +71,7 @@ export function createStreamRelay(
       if (closed || !content) return;
       latest = content;
       if (content === lastSent) return;
-      const wait = intervalMs - (clock.now() - lastSentAt);
+      const wait = relayInterval(content.length, intervalMs) - (clock.now() - lastSentAt);
       if (wait <= 0) { sendLatest(); return; }
       if (timer === null) {
         timer = clock.setTimeout(() => { timer = null; sendLatest(); }, wait);
