@@ -647,6 +647,33 @@ export function normalizeInitDirectiveJson(text: string): string | null {
 }
 
 /**
+ * Curly double quotes become straight ones only where they can act as
+ * delimiters: outside a straight-quoted string (`A[“x”]` => `A["x"]`).
+ * Inside a straight-quoted string they are text and are kept; a straight
+ * quote there would end the string early (`got 'STR'`). Curly single
+ * quotes always become `'`, which never delimits. Quote state is per line.
+ */
+export function straightenSmartQuotes(definition: string): string {
+  return definition.split('\n').map(line => {
+    let inString = false;
+    let out = '';
+    for (const ch of line) {
+      if (ch === '"') {
+        inString = !inString;
+        out += ch;
+      } else if (ch === '\u201C' || ch === '\u201D') {
+        out += inString ? ch : '"';
+      } else if (ch === '\u2018' || ch === '\u2019') {
+        out += "'";
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }).join('\n');
+}
+
+/**
  * G-09 / D-037: rewrite every `%%{init: {...}}%%` directive whose JSON is a
  * near-miss into strict JSON. A directive that cannot be repaired is left
  * byte-for-byte unchanged (degrade, never corrupt).
@@ -2702,8 +2729,7 @@ export function initMermaidEnhancer(): void {
       // Replace other problematic Unicode characters
       result = result.replace(/[\u2022\u2023\u2043]/g, '-'); // Various bullet chars
       result = result.replace(/[\u2013\u2014]/g, '-'); // En dash, Em dash
-      result = result.replace(/[\u201C\u201D]/g, '"'); // Smart quotes
-      result = result.replace(/[\u2018\u2019]/g, "'"); // Smart single quotes
+      result = straightenSmartQuotes(result);
 
       // Fix incomplete connections that end abruptly
       const lines = result.split('\n');
