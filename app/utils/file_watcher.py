@@ -2,7 +2,7 @@ import os
 import time
 import platform
 import threading
-from typing import Dict, Set, Optional, Callable
+from typing import Dict, Set, Optional, Callable, Tuple
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 from app.utils.logging_utils import logger
@@ -33,10 +33,14 @@ class FileChangeHandler(FileSystemEventHandler):
         self._last_cleanup = time.time()
         # Pending-deletion debouncer. Editor saves can manifest as a delete
         # followed shortly by a create/modify; we hold deletes for a short
-        # grace period and cancel them if a create/modify lands first. The
-        # timer runs on its own thread, so dispatch is non-blocking.
-        self._pending_deletes: Dict[str, threading.Timer] = {}
+        # grace period and cancel them if a create/modify lands first.
+        # rel_path -> (deadline, abs_path), committed by ONE sweeper thread.
+        # A Timer thread per delete started hundreds of threads for one
+        # checkout or clean (stall report of 2026-12-06).
+        self._pending_deletes: Dict[str, Tuple[float, str]] = {}
         self._pending_deletes_lock = threading.Lock()
+        self._pending_wakeup = threading.Event()
+        self._sweeper: Optional[threading.Thread] = None
         
         # Initialize gitignore patterns lazily — scanning for .gitignore files
         # across a large home directory is expensive and blocks startup.
@@ -447,32 +451,52 @@ class FileChangeHandler(FileSystemEventHandler):
         """
         delay = 0.2  # 200 ms grace window — covers vim/git/make rewrite gaps
         with self._pending_deletes_lock:
-            existing = self._pending_deletes.pop(rel_path, None)
-            if existing is not None:
-                existing.cancel()
-            timer = threading.Timer(
-                delay,
-                self._commit_pending_delete,
-                args=(rel_path, abs_path),
-            )
-            timer.daemon = True
-            self._pending_deletes[rel_path] = timer
-            timer.start()
+            self._pending_deletes[rel_path] = (time.monotonic() + delay, abs_path)
+            if self._sweeper is None or not self._sweeper.is_alive():
+                self._sweeper = threading.Thread(
+                    target=self._sweep_pending_deletes, name="watcher-deletes", daemon=True)
+                self._sweeper.start()
+        self._pending_wakeup.set()
+
+    def _sweep_pending_deletes(self) -> None:
+        """Commit each pending delete once its grace period has passed.
+        Exits when nothing is pending; the next delete starts it again."""
+        while True:
+            with self._pending_deletes_lock:
+                if not self._pending_deletes:
+                    self._sweeper = None
+                    return
+                now = time.monotonic()
+                due = [(rel, abs_path) for rel, (deadline, abs_path)
+                       in self._pending_deletes.items() if deadline <= now]
+                for rel, _abs in due:
+                    del self._pending_deletes[rel]
+                next_at = min((d for d, _ in self._pending_deletes.values()),
+                              default=now)
+                self._pending_wakeup.clear()
+            for rel, abs_path in due:
+                try:
+                    self._commit_pending_delete(rel, abs_path)
+                except Exception as e:  # noqa: BLE001 -- one bad path must not stop the rest
+                    logger.debug(f"Pending delete commit failed for {rel}: {e}")
+            if not due:
+                self._pending_wakeup.wait(max(0.0, next_at - time.monotonic()))
 
     def _cancel_pending_delete(self, rel_path: str) -> None:
         """Cancel a deferred delete commit if one is pending."""
         with self._pending_deletes_lock:
-            timer = self._pending_deletes.pop(rel_path, None)
-        if timer is not None:
-            timer.cancel()
+            pending = self._pending_deletes.pop(rel_path, None)
+        if pending is not None:
             logger.debug(f"Cancelled pending delete for {rel_path} (atomic save)")
 
     def _commit_pending_delete(self, rel_path: str, abs_path: str) -> None:
-        """Timer callback: commit the deletion if the file is still gone."""
+        """Sweeper callback: commit the deletion if the file is still gone."""
         with self._pending_deletes_lock:
-            # Drop our entry; if a fresh delete fires after us, it'll
-            # schedule a new timer.
-            self._pending_deletes.pop(rel_path, None)
+            # The sweeper already removed this entry.  One that is pending
+            # again (a fresh delete) has a later deadline and is kept.
+            pending = self._pending_deletes.get(rel_path)
+            if pending is not None and pending[0] <= time.monotonic():
+                del self._pending_deletes[rel_path]
 
         # Final existence check before committing. The 200 ms grace window
         # handles delete-then-create editor patterns; this check still
