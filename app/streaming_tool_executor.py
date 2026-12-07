@@ -3225,8 +3225,13 @@ class StreamingToolExecutor:
             mcp_manager.reset_turn_tool_count(
                 _fb_key if self._background_turn else conversation_id)
 
-        # Build conversation from messages
-        conversation, system_content = self._build_conversation_from_messages(messages)
+        # Build conversation from messages, on the turn pool: every message
+        # goes through the garbled-text sanitizer, pure Python at about
+        # 116 ms per MB of history, which on the event loop held every
+        # other request at the start of each turn (stall report of 2026-12-06).
+        from app.utils.turn_executor import run_on_turn_executor
+        conversation, system_content = await run_on_turn_executor(
+            self._build_conversation_from_messages, messages)
         logger.debug(f"🔍 STREAMING_TOOL_EXECUTOR: Built conversation with {len(conversation)} messages")
 
         # Applies made since the model's last turn (app/utils/apply_ledger.py).

@@ -32,6 +32,7 @@ scan every tick.  The gate then decides whether work actually happens.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass, field
@@ -130,7 +131,9 @@ async def tick_system_jobs(now_ms: Optional[int] = None) -> List[str]:
         rec["last_check_ms"] = now_ms
         dirty = True
         try:
-            should = bool(job.gate())
+            # Off the event loop: a gate reads stores (memory organize
+            # validates every memory, twice; stall report of 2026-12-06).
+            should = bool(await asyncio.to_thread(job.gate))
         except Exception as e:
             logger.warning(f"⏰ system-job {job.name!r} gate failed (skip): {e}")
             continue
