@@ -1847,11 +1847,11 @@ async def run_post_conversation_extraction(
         f"triage_disabled={triage_disabled} across {human_turns} human turns"
     )
 
-    # Load existing memories for dedup
+    # Load existing memories for dedup, in a worker thread: it validates
+    # and re-serializes every active memory (6,965 in one store), and on
+    # the event loop that stalled the server (stall report of 2026-12-06).
     try:
-        from app.storage.memory import get_memory_storage
-        store = get_memory_storage()
-        existing = [m.model_dump() for m in store.list_memories(status="active")]
+        existing = await asyncio.to_thread(_load_existing_memories)
     except Exception as e:
         logger.warning(f"Memory extraction: could not load existing: {e}")
         existing = []
@@ -2191,6 +2191,13 @@ async def run_post_conversation_extraction(
         "proposed": proposed,
         "references": references_proposed,
     }
+
+
+def _load_existing_memories() -> List[Dict[str, Any]]:
+    """Every active memory as a dict, the dedup context for extraction.
+    Sync; run off the event loop."""
+    from app.storage.memory import get_memory_storage, read_only_memories
+    return [m.model_dump() for m in read_only_memories(get_memory_storage(), status="active")]
 
 
 def _summarize_existing(
