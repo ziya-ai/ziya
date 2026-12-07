@@ -894,15 +894,22 @@ async def lifespan(app: FastAPI):
     # job directory with no status.json and a live wrapper pid (start time
     # matching) is still ``running``; one whose wrapper is gone is ``lost``.
     # Only the launch project is known here; other projects are scanned on
-    # first use by JobManager._ensure_scanned.
-    try:
-        from app.jobs.manager import get_job_manager
-        _root = os.environ.get("ZIYA_USER_CODEBASE_DIR") or os.getcwd()
-        _n = get_job_manager().scan(_root)
-        if _n:
-            logger.info(f"🧵 re-attached {_n} managed job record(s) under {_root}")
-    except Exception as e:  # noqa: BLE001 -- never block startup
-        logger.debug(f"Managed job re-attach skipped: {e}")
+    # first use by JobManager._ensure_scanned.  The first scan reads every
+    # job.json (2,773 in one project); on the event loop that stalled
+    # startup (stall report of 2026-12-06), so it runs in a worker thread
+    # and startup does not wait for it.  A job call that comes first scans
+    # by itself; scan attaches each job once, under the manager's lock.
+    async def _reattach_jobs() -> None:
+        try:
+            from app.jobs.manager import get_job_manager
+            _root = os.environ.get("ZIYA_USER_CODEBASE_DIR") or os.getcwd()
+            _n = await asyncio.to_thread(get_job_manager().scan, _root)
+            if _n:
+                logger.info(f"🧵 re-attached {_n} managed job record(s) under {_root}")
+        except Exception as e:  # noqa: BLE001 -- never block startup
+            logger.debug(f"Managed job re-attach skipped: {e}")
+
+    asyncio.create_task(_reattach_jobs())
 
     # Task-run zombie reconciliation.  A TaskRun is launched as a
     # fire-and-forget asyncio task; if the server is restarted (or
