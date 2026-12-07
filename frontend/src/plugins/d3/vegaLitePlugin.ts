@@ -4,6 +4,8 @@ import { applyHeightFloor, applySizing, isCompositeSpec, resolveAutosize, resolv
 import { estimateChartWidthPx, fitNarrowConcatCellLegends, legendWidthPx, relocateOverflowingSideLegend, repairTinyLegendLabelLimits } from './vegaLegendPlacement';
 import { fixUnparsedDateFormatting } from './vegaDateExpr';
 import { fixTemporalZoneMismatch } from './vegaTemporalZone';
+import { slantTopEdgeLabels } from './vegaEdgeLabels';
+import { type LogScaleFilters, NO_LOG_SCALE_FILTERS, logScaleFiltersAt, logScaleRowKept } from './vegaLogScaleGuards';
 import {
   MAX_AXIS_LABEL_LIMIT,
   applySharedAxisDefaults,
@@ -923,6 +925,9 @@ export function clipZeroBaselineMarksToDomain(view: any, inheritedEncoding?: any
 // Only inline data.values and numeric datums are inspected. Values produced
 // by transforms (calculate, fold, aggregate) are not visible here.
 //
+// A row the spec's own filter removes (`datum.v > 0` guarding a log scale)
+// never reaches the scale and is not counted; see vegaLogScaleGuards.
+//
 // Returns one message per converted scale.
 const LOG_SCALE_CHANNELS: ReadonlyArray<[string, string]> = [['x', 'x2'], ['y', 'y2']];
 
@@ -939,6 +944,7 @@ interface LogScaleMember {
   node: any;
   effective: any;
   data: any[] | undefined;
+  filters: LogScaleFilters;
 }
 
 function collectLogScaleGroups(
@@ -948,10 +954,12 @@ function collectLogScaleGroups(
   channel: string,
   members: LogScaleMember[],
   groups: LogScaleMember[][],
+  inheritedFilters: LogScaleFilters = NO_LOG_SCALE_FILTERS,
 ): void {
   const nodeData = Array.isArray(node.data?.values) ? node.data.values : data;
   const effective = { ...(inheritedEncoding || {}), ...(node.encoding || {}) };
-  members.push({ node, effective, data: nodeData });
+  const filters = logScaleFiltersAt(node, inheritedFilters);
+  members.push({ node, effective, data: nodeData, filters });
   if (!Array.isArray(node.layer)) return;
   const independent = node.resolve?.scale?.[channel] === 'independent';
   node.layer.forEach((child: any) => {
@@ -959,9 +967,9 @@ function collectLogScaleGroups(
     if (independent) {
       const own: LogScaleMember[] = [];
       groups.push(own);
-      collectLogScaleGroups(child, nodeData, effective, channel, own, groups);
+      collectLogScaleGroups(child, nodeData, effective, channel, own, groups, filters);
     } else {
-      collectLogScaleGroups(child, nodeData, effective, channel, members, groups);
+      collectLogScaleGroups(child, nodeData, effective, channel, members, groups, filters);
     }
   });
 }
@@ -984,6 +992,7 @@ function convertLogScaleGroup(
       }
       if (typeof def.field === 'string' && m.data) {
         for (const row of m.data) {
+          if (!logScaleRowKept(row, m.filters)) continue;
           const n = logScaleNumber(row?.[def.field]);
           if (n !== null && n < min) min = n;
         }
@@ -1016,16 +1025,18 @@ function convertLogScaleGroup(
 
 export function fixLogScales(
   view: any, inheritedData?: any[], inheritedEncoding?: any, path = 'top level',
+  inheritedFilters: LogScaleFilters = NO_LOG_SCALE_FILTERS,
 ): string[] {
   if (!view || typeof view !== 'object') return [];
   const rewrites: string[] = [];
   const data = Array.isArray(view.data?.values) ? view.data.values : inheritedData;
+  const filters = logScaleFiltersAt(view, inheritedFilters);
   const sub = (key: string) => (path === 'top level' ? key : `${path}.${key}`);
 
   if (view.mark !== undefined || Array.isArray(view.layer)) {
     for (const [channel, secondary] of LOG_SCALE_CHANNELS) {
       const groups: LogScaleMember[][] = [[]];
-      collectLogScaleGroups(view, inheritedData, inheritedEncoding, channel, groups[0], groups);
+      collectLogScaleGroups(view, inheritedData, inheritedEncoding, channel, groups[0], groups, inheritedFilters);
       for (const group of groups) {
         const msg = convertLogScaleGroup(group, channel, secondary, path);
         if (msg) rewrites.push(msg);
@@ -1035,12 +1046,12 @@ export function fixLogScales(
   ['hconcat', 'vconcat', 'concat'].forEach(key => {
     if (Array.isArray(view[key])) {
       view[key].forEach((child: any, i: number) => {
-        rewrites.push(...fixLogScales(child, data, undefined, sub(`${key}[${i}]`)));
+        rewrites.push(...fixLogScales(child, data, undefined, sub(`${key}[${i}]`), filters));
       });
     }
   });
   if (view.spec && typeof view.spec === 'object') {
-    rewrites.push(...fixLogScales(view.spec, data, view.encoding, sub('spec')));
+    rewrites.push(...fixLogScales(view.spec, data, view.encoding, sub('spec'), filters));
   }
   return rewrites;
 }
@@ -3087,6 +3098,10 @@ export const vegaLitePlugin: D3RenderPlugin = {
       // browser's zone: make the shared scale, timeUnits and tooltips UTC
       // on every layer (see vegaTemporalZone).
       fixTemporalZoneMismatch(spec).forEach(msg => { console.info(`🔧 VEGA-PREPROCESS: ${msg}`); });
+
+      // Fix 3.74: a vertical label pinned to the top edge of the plot is
+      // redrawn as a slanted header above it (see vegaEdgeLabels).
+      slantTopEdgeLabels(spec).forEach(msg => { console.info(`🔧 VEGA-PREPROCESS: ${msg}`); });
 
       // Fix 3.75: A bar/area on a log scale must not be auto-stacked.
       //

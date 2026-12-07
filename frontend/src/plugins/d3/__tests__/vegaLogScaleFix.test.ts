@@ -202,6 +202,175 @@ describe('fixLogScales: traversal', () => {
   });
 });
 
+/**
+ * A filter that removes the rows a log scale cannot draw (2026-12-06,
+ * "Outage-free UL loss on 11.4 passes, per hour (bp, log scale)"): the spec
+ * filtered `datum.loss_bp > 0` and asked for a log y scale; the one 0 bp row
+ * the filter removes still converted the scale to symlog, so the axis ran
+ * from 0 and the lower half of the plot was empty.
+ *
+ * DIRECTION: before the fix `guarded()` converts (the pass read unfiltered
+ * rows). Every "keeps log" case is paired with one that must still convert.
+ */
+describe('fixLogScales: rows the spec filters out are not on the scale', () => {
+  const rows = [
+    { t: '2026-12-04T06:00:00-08:00', d: 'ul', loss_bp: 41.5 },
+    { t: '2026-12-05T16:00:00-08:00', d: 'ul', loss_bp: 0 },
+    { t: '2026-12-05T18:00:00-08:00', d: 'ul', loss_bp: 184.4 },
+  ];
+  const guarded = (filter: any, transformAt: 'top' | 'layer' = 'top'): any => {
+    const line: any = {
+      mark: 'line',
+      encoding: {
+        x: { field: 't', type: 'temporal' },
+        y: { field: 'loss_bp', type: 'quantitative', scale: { type: 'log' } },
+      },
+    };
+    const spec: any = {
+      data: { values: rows.map(r => ({ ...r })) },
+      layer: [
+        line,
+        {
+          data: { values: [{ t: '2026-12-04T08:04:00Z', e: 'DFA-U Tuk' }] },
+          layer: [{ mark: 'rule', encoding: { x: { field: 't', type: 'temporal' } } }],
+        },
+      ],
+    };
+    if (filter !== undefined) (transformAt === 'top' ? spec : line).transform = [{ filter }];
+    return spec;
+  };
+  const yType = (spec: any) => spec.layer[0].encoding.y.scale.type;
+
+  it('converts without a filter (the 0 is on the scale)', () => {
+    const spec = guarded(undefined);
+    expect(fixLogScales(spec)).toHaveLength(1);
+    expect(yType(spec)).toBe('symlog');
+  });
+
+  it('keeps log on the reported filter', () => {
+    const spec = guarded("datum.d == 'ul' && datum.loss_bp > 0 && datum.t >= '2026-12-04T06:00:00'");
+    expect(fixLogScales(spec)).toEqual([]);
+    expect(yType(spec)).toBe('log');
+  });
+
+  it.each([
+    ['datum.loss_bp > 0'],
+    ["datum['loss_bp'] >= 0.5"],
+    ['datum["loss_bp"] > 0'],
+    ['0 < datum.loss_bp'],
+    ['1e-3 <= datum.loss_bp'],
+    ["(datum.d == 'ul') && (datum.loss_bp > 0)"],
+    ["(datum.d == 'ul' && (datum.loss_bp > 0))"],
+    [{ field: 'loss_bp', gt: 0 }],
+    [{ field: 'loss_bp', gte: 1 }],
+    [{ field: 'loss_bp', range: [1, 1000] }],
+    [{ and: ["datum.d == 'ul'", { field: 'loss_bp', gt: 0 }] }],
+  ])('keeps log when the filter is %j', (filter) => {
+    const spec = guarded(filter);
+    expect(fixLogScales(spec)).toEqual([]);
+    expect(yType(spec)).toBe('log');
+  });
+
+  it.each([
+    ['datum.loss_bp >= 0'],                          // keeps the 0
+    ['datum.loss_bp > -1'],
+    ["datum.d == 'ul'"],                             // another field
+    ["datum.d == 'dl' || datum.loss_bp > 0"],        // not required of every row
+    ["datum.d == 'ul' ? datum.loss_bp > 0 : true"],
+    ['!(datum.loss_bp > 0)'],
+    ['abs(datum.loss_bp) > 0'],
+    ["indexof(['ul'], datum.d) >= 0 && (datum.d == 'x' || datum.loss_bp > 0)"],
+    ['datum.weight > 0'],                            // a field the rows do not carry
+    [{ field: 'loss_bp', gte: 0 }],
+    [{ field: 'loss_bp', lt: 1000 }],
+    [{ or: [{ field: 'loss_bp', gt: 0 }, { field: 'd', equal: 'ul' }] }],
+    [{ not: { field: 'loss_bp', gt: 0 } }],
+    [{ param: 'brush' }],
+  ])('still converts when the filter is %j', (filter) => {
+    const spec = guarded(filter);
+    expect(fixLogScales(spec)).toHaveLength(1);
+    expect(yType(spec)).toBe('symlog');
+  });
+
+  it('honours a filter on the layer that draws the mark', () => {
+    const spec = guarded('datum.loss_bp > 0', 'layer');
+    expect(fixLogScales(spec)).toEqual([]);
+    expect(yType(spec)).toBe('log');
+  });
+
+  it('a filter on one layer does not cover a sibling that plots the same rows', () => {
+    const spec = guarded('datum.loss_bp > 0', 'layer');
+    spec.layer.push({ mark: 'point', encoding: { y: { field: 'loss_bp', type: 'quantitative' } } });
+    expect(fixLogScales(spec)).toHaveLength(1);
+    expect(yType(spec)).toBe('symlog');
+  });
+
+  it('a parent filter does not reach a layer with its own data', () => {
+    const spec = guarded('datum.loss_bp > 0');
+    spec.layer[1].layer.push({
+      data: { values: [{ loss_bp: 0 }] },
+      mark: 'point',
+      encoding: { y: { field: 'loss_bp', type: 'quantitative' } },
+    });
+    expect(fixLogScales(spec)).toHaveLength(1);
+    expect(yType(spec)).toBe('symlog');
+  });
+
+  it('a row removed by the filter does not count through another field either', () => {
+    const spec: any = {
+      data: { values: [{ lo: 5, hi: 900 }, { lo: 0, hi: -3 }] },
+      transform: [{ filter: 'datum.lo > 0' }],
+      mark: 'rule',
+      encoding: { x: { field: 'lo', type: 'quantitative', scale: { type: 'log' } }, x2: { field: 'hi' } },
+    };
+    expect(fixLogScales(spec)).toEqual([]);
+    expect(spec.encoding.x.scale.type).toBe('log');
+    const kept: any = JSON.parse(JSON.stringify(spec));
+    kept.data.values[0].hi = 0; // a kept row still carries a 0 on x2
+    expect(fixLogScales(kept)).toHaveLength(1);
+    expect(kept.encoding.x.scale.type).toBe('symlog');
+  });
+
+  it('ignores a bound on a field a transform writes, and any bound once rows are reshaped', () => {
+    const point = (): any => ({ mark: 'point', encoding: { x: { field: 'v', type: 'quantitative', scale: { type: 'log' } } } });
+    const written: any = {
+      data: { values: [{ v: 0 }, { v: 7 }] },
+      transform: [{ calculate: 'datum.v - 1', as: 'v' }, { filter: 'datum.v > 0' }],
+      ...point(),
+    };
+    expect(fixLogScales(written)).toHaveLength(1);
+    const windowed: any = {
+      data: { values: [{ v: 0 }, { v: 7 }] },
+      transform: [{ window: [{ op: 'sum', field: 'v', as: 'v' }] }, { filter: 'datum.v > 0' }],
+      ...point(),
+    };
+    expect(fixLogScales(windowed)).toHaveLength(1);
+    const aggregated: any = {
+      data: { values: [{ v: 0, g: 'a' }, { v: 7, g: 'a' }] },
+      transform: [{ filter: 'datum.v > 0' }, { aggregate: [{ op: 'count', as: 'n' }], groupby: ['g', 'v'] }],
+      ...point(),
+    };
+    expect(fixLogScales(aggregated)).toHaveLength(1);
+  });
+
+  it('carries a top-level filter into concat children and facet sub-specs', () => {
+    const child = (): any => ({ mark: 'point', encoding: { x: { field: 'v', type: 'quantitative', scale: { type: 'log' } } } });
+    const concat: any = { data: { values: [{ v: 0 }, { v: 7 }] }, transform: [{ filter: 'datum.v > 0' }], hconcat: [child()] };
+    expect(fixLogScales(concat)).toEqual([]);
+    expect(concat.hconcat[0].encoding.x.scale.type).toBe('log');
+    const facet: any = {
+      data: { values: [{ v: 0, g: 'a' }, { v: 7, g: 'a' }] },
+      transform: [{ filter: 'datum.v > 0' }],
+      facet: { field: 'g', type: 'nominal' },
+      spec: child(),
+    };
+    expect(fixLogScales(facet)).toEqual([]);
+    expect(facet.spec.encoding.x.scale.type).toBe('log');
+    delete concat.transform;
+    expect(fixLogScales(concat)).toHaveLength(1);
+  });
+});
+
 describe('convertManualLogAxes (Fix 3.8)', () => {
   const preLogged = (axis?: any): any => ({
     data: { values: [{ n: 10 }, { n: 10000 }] },
@@ -249,6 +418,12 @@ describe('vegaLitePlugin wiring', () => {
   it('calls fixLogScales and convertManualLogAxes from the preprocess pipeline', () => {
     expect(code).toMatch(/fixLogScales\(spec\)/);
     expect(code).toMatch(/convertManualLogAxes\(spec\)/);
+  });
+
+  it('consults the filter guards when it reads rows', () => {
+    expect(code).toMatch(/from '\.\/vegaLogScaleGuards'/);
+    expect(code).toMatch(/if \(!logScaleRowKept\(row, m\.filters\)\) continue;/);
+    expect(code).toMatch(/const filters = logScaleFiltersAt\(view, inheritedFilters\);/);
   });
 
   it('no longer removes a log scale for a small range', () => {
