@@ -106,3 +106,42 @@ class TestRestartRecovery:
         assert swept.status == "held"
         assert swept.held_reason == "awaiting_human_input"
         assert swept.held_at_block_id == "b-loop"
+
+
+# -- startup cost (stall report of 2026-12-06) ---------------------------------
+# The sweep validated and held every run in a project's history to find the
+# live ones, on the event loop: 1.4 GB of records stalled startup.
+
+def test_only_live_runs_are_built_into_a_taskrun(storage, monkeypatch):
+    import app.storage.task_runs as tr
+    live = _stranded_run(storage)
+    for _ in range(3):
+        done = storage.create(TaskRunCreate(card_id="c"))
+        storage.update_status(done.id, "done")
+    built = []
+    real = tr.TaskRun
+
+    def counting(**kw):
+        built.append(kw.get("id"))
+        return real(**kw)
+
+    monkeypatch.setattr(tr, "TaskRun", counting)
+    assert storage.reconcile_stale_runs() == 1          # control: the live one is swept
+    assert built == [live.id]
+    monkeypatch.setattr(tr, "TaskRun", real)
+    assert storage.get(live.id).status == "held"
+
+
+def test_startup_sweep_runs_in_a_worker_thread_before_the_server_serves():
+    src = (Path(tr_module().__file__).parents[1] / "server.py").read_text()
+    body = src[src.index("async def lifespan("):]
+    fn = body.index("def _reconcile_task_runs() -> int:")
+    call = body.index("storage.reconcile_stale_runs()")
+    hop = body.index("await asyncio.to_thread(_reconcile_task_runs)")
+    assert fn < call < hop < body.index("\n    yield\n")
+    assert body.count("storage.reconcile_stale_runs()") == 1
+
+
+def tr_module():
+    import app.storage.task_runs as tr
+    return tr

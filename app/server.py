@@ -920,32 +920,41 @@ async def lifespan(app: FastAPI):
     # rows "held" (reason "server_restart") with the block they stopped
     # in, so the recovery banner can offer resume-from-block.  Rows whose
     # executor lock is held by a live sibling server are left alone.
-    try:
+    # It reads every run record of every project (1,565 records, 1.4 GB in
+    # one install); on the event loop that stalled startup (stall report of
+    # 2026-12-06), so it runs in a worker thread.  It is still awaited
+    # before ``yield``: no run is launched until it has finished.
+    def _reconcile_task_runs() -> int:
         from pathlib import Path as _Path
         from app.storage.task_runs import TaskRunStorage
         from app.utils.paths import get_ziya_home as _get_ziya_home
 
         projects_root = _Path(_get_ziya_home()) / "projects"
-        if projects_root.exists():
-            total_reconciled = 0
-            for project_dir in projects_root.iterdir():
-                if not project_dir.is_dir():
-                    continue
-                runs_dir = project_dir / "task_runs"
-                if not runs_dir.exists():
-                    continue
-                try:
-                    storage = TaskRunStorage(project_dir)
-                    n = storage.reconcile_stale_runs()
-                    if n:
-                        logger.info(
-                            f"Reconciled {n} stranded task run(s) in {project_dir.name}"
-                        )
-                        total_reconciled += n
-                except Exception as e:
-                    logger.warning(f"Reconciliation failed for {project_dir.name}: {e}")
-            if total_reconciled:
-                logger.info(f"Task-run reconciliation: {total_reconciled} total marked held")
+        total_reconciled = 0
+        if not projects_root.exists():
+            return 0
+        for project_dir in projects_root.iterdir():
+            if not project_dir.is_dir():
+                continue
+            runs_dir = project_dir / "task_runs"
+            if not runs_dir.exists():
+                continue
+            try:
+                storage = TaskRunStorage(project_dir)
+                n = storage.reconcile_stale_runs()
+                if n:
+                    logger.info(
+                        f"Reconciled {n} stranded task run(s) in {project_dir.name}"
+                    )
+                    total_reconciled += n
+            except Exception as e:
+                logger.warning(f"Reconciliation failed for {project_dir.name}: {e}")
+        return total_reconciled
+
+    try:
+        total_reconciled = await asyncio.to_thread(_reconcile_task_runs)
+        if total_reconciled:
+            logger.info(f"Task-run reconciliation: {total_reconciled} total marked held")
     except Exception as e:
         logger.warning(f"Task-run reconciliation skipped: {e}")
 

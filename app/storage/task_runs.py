@@ -933,9 +933,21 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         """
         reconciled = 0
         _now = now_ms()
-        for run in self.list():
-            if run.status not in ("running", "queued", "paused",
-                                  "awaiting_input"):
+        live = ("running", "queued", "paused", "awaiting_input")
+        files = sorted(self.runs_dir.glob("*.json")) if self.runs_dir.exists() else []
+        for run_file in files:
+            # The status is read from the raw record and only a live run is
+            # built into a TaskRun.  ``list()`` validated and held every run
+            # of the project's history (527 MB in one project) to find the
+            # few that are live; the records it kept drove a 1.1 s full
+            # garbage collection at startup.
+            data = self._read_json(run_file)
+            if not data or data.get("status") not in live:
+                continue
+            try:
+                run = TaskRun(**normalize_run_record(data))
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Skipping corrupt task run {run_file}: {e}")
                 continue
             if self.executor_alive(run.id):
                 # A live process owns this run: this server is a sibling
