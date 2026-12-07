@@ -2,8 +2,8 @@
 # This must be the very first thing to ensure logging is configured correctly
 import sys
 import os
-from app.cli_commands import TOP_LEVEL_COMMANDS, unknown_command_message
-if any(cmd in sys.argv for cmd in TOP_LEVEL_COMMANDS):
+from app.cli_commands import TOP_LEVEL_COMMANDS, command_flag_to_word, unknown_command_message
+if any(cmd in command_flag_to_word(sys.argv) for cmd in TOP_LEVEL_COMMANDS):
     os.environ["ZIYA_MODE"] = "chat"
     os.environ.setdefault("ZIYA_LOG_LEVEL", "WARNING")
 elif "--cli" not in sys.argv and os.environ.get("ZIYA_MODE") == "chat":
@@ -758,7 +758,8 @@ def main():
 
     # Check if running as CLI subcommand (ziya chat, ziya ask, etc.)
     # Check if any argument is a CLI command (handles both "ziya chat" and "ziya --profile x chat")
-    if any(arg in TOP_LEVEL_COMMANDS for arg in sys.argv[1:]):
+    # A command written as an option ("ziya --shadow --help") counts too.
+    if any(arg in TOP_LEVEL_COMMANDS for arg in command_flag_to_word(sys.argv[1:])):
         # Hand off to CLI module
         # CRITICAL: Set chat mode BEFORE importing CLI module
         # This ensures all loggers created during import respect chat mode

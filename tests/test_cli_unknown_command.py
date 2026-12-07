@@ -164,3 +164,124 @@ def test_shadow_resolvable_command_still_runs():
     run.assert_called_once()
     assert run.call_args[0][0] == ["true"]
     assert run.call_args.kwargs["control_ceiling"] == "gated"
+
+
+# -- a command written as an option: ziya --shadow ... ----------------------
+#
+# Reported transcript (all answered by the SERVER parser, which has no
+# --shadow and knows nothing about shadow's options):
+#   ziya --shadow --help                         -> the server's --help
+#   ziya --shadow help                           -> "unknown command 'help'"
+#   ziya --shadow --allow-remote-control help    -> "unknown command 'help'"
+#   ziya --shadow --allow-remote-control         -> server usage + "unrecognized"
+
+def test_command_flag_is_rewritten_to_the_command():
+    from app.cli_commands import command_flag_to_word
+    assert command_flag_to_word(["--shadow", "--help"]) == ["shadow", "--help"]
+    assert command_flag_to_word(["--profile", "x", "--chat"]) == ["--profile", "x", "chat"]
+    # Only the first one: the rest is for the command's own parser to judge.
+    assert command_flag_to_word(["--shadow", "--jobs"]) == ["shadow", "--jobs"]
+
+
+def test_command_flag_rewrite_leaves_other_invocations_alone():
+    from app.cli_commands import command_flag_to_word
+    # Server invocation, no command spelled either way.
+    assert command_flag_to_word(["--port", "1234"]) == ["--port", "1234"]
+    # A command word is present: --jobs belongs to the wrapped program.
+    assert command_flag_to_word(["shadow", "--", "prog", "--jobs"]) == \
+        ["shadow", "--", "prog", "--jobs"]
+    # Nothing after the option terminator is an option.
+    assert command_flag_to_word(["--", "--shadow"]) == ["--", "--shadow"]
+    # The input list is not modified.
+    argv = ["--shadow"]
+    assert command_flag_to_word(argv) == ["shadow"] and argv == ["--shadow"]
+
+
+def _run_ziya_main(monkeypatch, argv):
+    """Run ``app.main.main()``, the dispatcher behind the ``ziya`` command."""
+    import shutil
+    from app import main as ziya_main
+    # main() assigns these; setting them through monkeypatch restores them.
+    monkeypatch.setenv("ZIYA_MODE", "chat")
+    monkeypatch.setenv("ZIYA_LOG_LEVEL", "WARNING")
+    monkeypatch.setattr(sys, "argv", ["ziya", *argv])
+    real_which = shutil.which
+
+    def which(name, *a, **kw):
+        return None if name == "help" else real_which(name, *a, **kw)
+
+    code = 0
+    with patch("shutil.which", side_effect=which), \
+         patch("app.shadow.pty_host.run_interactive", return_value=0) as run:
+        try:
+            ziya_main.main()
+        except SystemExit as exc:
+            code = exc.code or 0
+    return code, run
+
+
+@pytest.mark.parametrize("argv, expected_code, stream, also", [
+    (["--shadow", "--help"], 0, "out", None),
+    (["--shadow", "help"], 0, "out", None),
+    (["--allow-control", "--shadow", "help"], 0, "out", None),
+    (["--shadow", "--allow-remote-control", "help"], 2, "err",
+     "Did you mean --allow-control?"),
+    (["--shadow", "--allow-remote-control"], 2, "err",
+     "Did you mean --allow-control?"),
+    (["--allow-remote-control", "--shadow"], 2, "err",
+     "Did you mean --allow-control?"),
+])
+def test_command_flag_reaches_the_shadow_help(monkeypatch, capsys, argv,
+                                              expected_code, stream, also):
+    code, run = _run_ziya_main(monkeypatch, argv)
+    run.assert_not_called()
+    captured = capsys.readouterr()
+    text = getattr(captured, stream)
+    assert "usage: ziya shadow" in text
+    assert "--allow-control" in text
+    if also:
+        assert also in text
+    assert code == expected_code
+    everything = captured.out + captured.err
+    assert "--port" not in everything            # not the server parser's help
+    assert "unknown command" not in everything
+
+
+def test_command_flag_with_valid_options_runs_the_command(monkeypatch):
+    """Positive control: the rewritten argv is parsed as a shadow invocation."""
+    code, run = _run_ziya_main(
+        monkeypatch, ["--shadow", "--allow-control", "gated", "true"])
+    assert code == 0
+    run.assert_called_once()
+    assert run.call_args[0][0] == ["true"]
+    assert run.call_args.kwargs["control_ceiling"] == "gated"
+
+
+def test_command_flag_selects_cli_mode_at_import():
+    """app.main decides chat-vs-server mode while it is being imported."""
+    import os
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("ZIYA_MODE", "ZIYA_LOG_LEVEL")}
+    code = ("import sys, os; sys.argv = ['ziya', '--shadow', '--help']; "
+            "import app.main; "
+            "print('MODE=' + os.environ.get('ZIYA_MODE', '') + "
+            "' LOG=' + os.environ.get('ZIYA_LOG_LEVEL', ''))")
+    proc = subprocess.run([sys.executable, "-c", code], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=50)
+    assert "MODE=chat LOG=WARNING" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_shadow_help_word_followed_by_options_prints_help(capsys):
+    """``ziya shadow help --allow-control``: everything after ``help`` lands
+    in the wrapped command, so the word is no longer alone."""
+    from app.cli import cmd_shadow
+    args = _shadow_args(["help", "--allow-control"])
+    with patch("shutil.which", return_value=None), \
+         patch("app.shadow.pty_host.run_interactive") as run:
+        cmd_shadow(args)
+    run.assert_not_called()
+    out = capsys.readouterr().out
+    assert "usage: ziya shadow" in out
+    assert "--allow-control" in out

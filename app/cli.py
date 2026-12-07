@@ -5103,7 +5103,7 @@ def cmd_shadow(args):
         import shutil
         if shutil.which(argv[0]) is None:
             parser = getattr(args, '_shadow_parser', None)
-            if argv == ['help'] and parser is not None:
+            if argv[0] == 'help' and parser is not None:
                 parser.print_help()
                 return
             hint = ''
@@ -5389,8 +5389,10 @@ def main():
     sys.stdout.write("\033]0;Ziya Chat\007")
     sys.stdout.flush()
     
+    # "ziya --shadow --help" -> "ziya shadow --help", then
     # "ziya --profile x chat" -> "ziya chat --profile x"
-    argv = _reorder_argv(sys.argv[1:])
+    from app.cli_commands import command_flag_to_word
+    argv = _reorder_argv(command_flag_to_word(sys.argv[1:]))
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         _reject_unknown_args(parser, args, unknown)
