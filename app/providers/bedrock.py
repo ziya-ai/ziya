@@ -287,7 +287,18 @@ class BedrockProvider(LLMProvider):
         tools: List[Dict[str, Any]],
         config: ProviderConfig,
     ) -> AsyncGenerator[StreamEvent, None]:
-        body = self._build_request_body(messages, system_content, tools, config)
+        # Built and serialized on the turn pool.  Both walk the whole
+        # conversation in Python (about 140 ms for 20 MB) and, on the event
+        # loop, held every other request for that long per model call
+        # while competing with ~150 threads for the GIL (stall report of
+        # 2026-12-06).
+        from app.utils.turn_executor import run_on_turn_executor
+
+        def _prepare():
+            prepared = self._build_request_body(messages, system_content, tools, config)
+            return prepared, json.dumps(prepared)
+
+        body, body_json = await run_on_turn_executor(_prepare)
 
         # Single-attempt with extended-context escalation.
         # Transient errors (throttle, timeout, overloaded) are surfaced as
@@ -296,8 +307,7 @@ class BedrockProvider(LLMProvider):
         connect_timeout = int(os.environ.get("BEDROCK_CONNECT_TIMEOUT", "180"))
         response = None
 
-        # Serialize body once — reuse for both size check and API call.
-        body_json = json.dumps(body)
+        # Serialized once, above; reused for the size check and the call.
         body_size = len(body_json)
 
         # Count images for diagnostics
@@ -663,7 +673,18 @@ class BedrockProvider(LLMProvider):
         if len(messages) < 6:
             return messages
 
-        messages = copy.deepcopy(messages)
+        # A copy as deep as the edits below, which set or remove one
+        # top-level key of a content block (see _stamp_cache_control):
+        # new message dicts, content lists and block dicts; the strings and
+        # nested inputs are shared, never written.  deepcopy copied the
+        # whole history on every model call, on the event loop (75 ms for
+        # 20 MB; stall report of 2026-12-06).
+        messages = [
+            {**msg, "content": [dict(b) if isinstance(b, dict) else b
+                                for b in msg["content"]]}
+            if isinstance(msg.get("content"), list) else dict(msg)
+            for msg in messages
+        ]
 
         # Strip existing markers
         for msg in messages:
@@ -922,15 +943,19 @@ class BedrockProvider(LLMProvider):
         # Diagnostic: size census of every top-level body component. The
         # tool schemas are the one large component absent from all
         # ESTIMATE_ACCURACY buckets, so their true cost is unmeasured.
+        # The conversation is left out: serializing it here doubled the
+        # cost of every request (62 ms for 20 MB), and stream_response
+        # logs the size of the whole body it sends.
         try:
-            _sizes = {k: len(json.dumps(v)) for k, v in body.items()}
+            _sizes = {k: len(json.dumps(v)) for k, v in body.items()
+                      if k != "messages"}
             _tools_n = len(body.get("tools") or [])
             _biggest = sorted(
                 ((len(json.dumps(t)), t.get("name", "?")) for t in (body.get("tools") or [])),
                 reverse=True,
             )[:5]
             logger.info(
-                "🧮 BODY_CENSUS total=%d parts=%s tools_n=%d biggest_tools=%s "
+                "🧮 BODY_CENSUS total_without_messages=%d parts=%s tools_n=%d biggest_tools=%s "
                 "thinking=%s output_config=%s max_tokens=%s",
                 sum(_sizes.values()), _sizes, _tools_n, _biggest,
                 body.get("thinking"), body.get("output_config"),
