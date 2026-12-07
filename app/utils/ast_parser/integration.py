@@ -209,15 +209,21 @@ def get_ast_context() -> str:
     return enhancer.generate_ast_context()
 
 
-def get_ast_token_count() -> int:
+def get_ast_token_count(block: bool = True) -> Optional[int]:
     """
     Get the AST context token count.
+
+    \`\`block=False\`\` never waits for a context build (see
+    ZiyaASTEnhancer.token_count); it may return the last known count, or
+    None when none is known yet.
     
     Returns:
         AST context token count
     """
-    ctx = get_ast_context()
-    return len(ctx) // 4 if ctx else 0
+    enhancer = get_current_enhancer()
+    if enhancer is None:
+        return 0
+    return enhancer.token_count(block=block)
 
 
 def get_resolution_estimates() -> Dict[str, Dict[str, Any]]:

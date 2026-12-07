@@ -77,7 +77,11 @@ def get_status(request: Request):
         from app.config.app_config import env_bool
         status['ast_in_prompt'] = env_bool("ZIYA_ENABLE_AST")
         try:
-            status['token_count'] = get_ast_token_count()
+            # Polled: never waits for a context build (stall report of
+            # 2026-12-06); the last known count while one is running.
+            count = get_ast_token_count(block=False)
+            status['token_count'] = count or 0
+            status['token_count_pending'] = count is None
         except Exception as e:
             logger.warning(f"Could not get AST token count: {e}")
             status['token_count'] = 0

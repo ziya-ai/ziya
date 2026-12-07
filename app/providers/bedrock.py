@@ -513,7 +513,13 @@ class BedrockProvider(LLMProvider):
                         self._region_router.report_throttle(self._region)
                     alt_endpoint = self._region_router.select_endpoint(exclude=self._region)
                     if alt_endpoint:
-                        alt_client = self._region_router.get_client_for_region(alt_endpoint.region)
+                        # Off the event loop: the first client for a region
+                        # builds a boto3 session, scans botocore's model data
+                        # and calls STS synchronously, with sleeps between
+                        # retries (stall report of 2026-12-06).
+                        alt_client = await asyncio.get_event_loop().run_in_executor(
+                            _bedrock_connect_executor,
+                            self._region_router.get_client_for_region, alt_endpoint.region)
                         if alt_client:
                             logger.info(
                                 f"BedrockProvider: region failover {self._region} → "

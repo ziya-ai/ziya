@@ -111,6 +111,12 @@ class ZiyaASTEnhancer:
         self._context_cache: Dict[str, str] = {}
         self._context_anchor: Any = None
         self._context_lock = threading.Lock()
+        # Length of the last context built per resolution, for a caller
+        # that must not wait for a build (the status poll).
+        self._last_context_chars: Dict[str, int] = {}
+        # True while process_codebase runs: the index changes with every
+        # file, so a context built meanwhile is stale at once.
+        self._indexing = False
     
     def _register_parsers(self):
         """Register available parsers."""
