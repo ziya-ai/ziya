@@ -169,6 +169,56 @@ class TaskRunStorage(BaseStorage[TaskRun]):
                     runs.append(run)
         return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
+    # path -> (mtime_ns, size, inode, card_id, status) of a run record.  A
+    # finished run is read once per process; a file is read again only
+    # when it changes.  Shared by every instance (keys are absolute paths).
+    _head_cache: Dict[str, tuple] = {}
+
+    def live_runs(self, card_id: Optional[str] = None) -> List[TaskRun]:
+        """Runs whose status is live (LIVE_RUN_STATUSES), newest first,
+        optionally of one card.
+
+        ``list()`` decrypts, parses and validates every run of the project
+        to answer this.  The scheduler's concurrency gate asked it on every
+        tick a slot was due, on the event loop: the loop was caught inside
+        it parsing a project's 527 MB of run history (stall report of
+        2026-12-06).  Here only changed files are read and only matching
+        runs are built.
+        """
+        from ..models.task_run import LIVE_RUN_STATUSES
+        out: List[TaskRun] = []
+        if not self.runs_dir.exists():
+            return out
+        for run_file in self.runs_dir.glob("*.json"):
+            key = str(run_file)
+            try:
+                st = run_file.stat()
+            except OSError:
+                continue
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            head = self._head_cache.get(key)
+            data = None
+            if head is None or head[:3] != stamp:
+                data = self._read_json(run_file)
+                if not data:
+                    continue        # unreadable now; not cached, tried again
+                head = stamp + (data.get("card_id"), data.get("status"))
+                self._head_cache[key] = head
+            if head[4] not in LIVE_RUN_STATUSES or (card_id and head[3] != card_id):
+                continue
+            if data is None:
+                data = self._read_json(run_file)
+                if not data:
+                    continue
+            try:
+                run = TaskRun(**normalize_run_record(data))
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Skipping corrupt task run {run_file}: {e}")
+                continue
+            if run.status in LIVE_RUN_STATUSES and (not card_id or run.card_id == card_id):
+                out.append(run)
+        return sorted(out, key=lambda r: r.created_at or 0, reverse=True)
+
     def create(self, data: TaskRunCreate) -> TaskRun:
         run_id = str(uuid.uuid4())
         now = now_ms()

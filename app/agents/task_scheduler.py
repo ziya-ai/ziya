@@ -828,16 +828,14 @@ def _live_runs_for_card(project_id: str, card_id: str) -> List[Any]:
     prevent is "two copies of this body working the same workspace",
     and the body does not care which button started the other copy.
     """
-    from ..models.task_run import LIVE_RUN_STATUSES
     from ..storage.task_runs import TaskRunStorage
     try:
-        runs = TaskRunStorage(get_project_dir(project_id)).list(card_id=card_id)
+        # Not list(): that validates the project's whole run history
+        # (TaskRunStorage.live_runs).
+        return TaskRunStorage(get_project_dir(project_id)).live_runs(card_id=card_id)
     except Exception as e:  # noqa: BLE001 — an unreadable run dir must not stop the tick
         logger.warning(f"⏰ Scheduler: run listing failed for {card_id[:8]}: {e}")
         return []
-    live = [r for r in runs if r.status in LIVE_RUN_STATUSES]
-    live.sort(key=lambda r: getattr(r, "created_at", 0) or 0, reverse=True)
-    return live
 
 
 def _concurrency_gate(
@@ -945,7 +943,9 @@ async def _tick_card(target: _ScheduledCard, now_ms: int) -> None:
         return
     if next_fire > now_ms:
         return
-    if not _concurrency_gate(target, rec, now_ms):
+    # Off the event loop: the gate lists the card's runs from disk (stall
+    # report of 2026-12-06).  It mutates only this tick's ``rec``.
+    if not await asyncio.to_thread(_concurrency_gate, target, rec, now_ms):
         state[target.card_id] = rec
         _write_state(target.project_id, state)
         return
