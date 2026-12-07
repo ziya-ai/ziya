@@ -9,8 +9,9 @@ import { useFolderContext } from '../context/FolderContext';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
 import { useResearchMode } from '../hooks/useResearchMode';
-import { ResearchComposerReminder, researchBorder } from './ResearchComposerReminder';
-import { DEFAULTS as RESEARCH_DEFAULTS } from '../utils/researchMode';
+import { ResearchComposerReminder, researchBorder, type ResearchResetKey } from './ResearchComposerReminder';
+import ResearchModeButton from './ResearchModeButton';
+import { sendLabel } from '../utils/researchMode';
 import { Button, Dropdown, message, Tooltip } from 'antd';
 import { AudioOutlined, SendOutlined, PictureOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { ImageAttachment, DocumentAttachment } from '../utils/types';
@@ -150,15 +151,16 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   // conversation's own pin wins over the agent's model, and turning an
   // agent on or off leaves a local, muted seam in the transcript.
   const { pin: activeModelPin } = useResolvedModelPin();
-  // Research mode of this conversation, for the reminder only.
+  // Research mode of this conversation: the chip, the border and the Send
+  // label.  It is chosen with ResearchModeButton beside Send.
   const {
-    mode: researchMode, saved: researchSaved, saveAt: saveResearchAt, arm: armResearch,
+    mode: researchMode, sources: researchSources, arm: armResearch, turnOff: turnResearchOff,
   } = useResearchMode();
-  // The × on a composer chip: that selector back to its default for this
-  // conversation; on the Exhaustive strip, disarm.
-  const resetResearch = (key: keyof typeof RESEARCH_DEFAULTS | 'armed') => {
+  // The chip's ×: the mode off wherever it comes from (useResearchMode);
+  // on the Exhaustive strip, disarm.
+  const resetResearch = (key: ResearchResetKey) => {
     if (key === 'armed') { armResearch(false); return; }
-    void saveResearchAt('conversation', { ...researchSaved, [key]: RESEARCH_DEFAULTS[key] });
+    void turnResearchOff();
   };
   const noteAgentChange = useCallback(
     (kind: 'started' | 'ended', name: string, conversationId: string | null) => {
@@ -1641,8 +1643,8 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
         position: 'relative',
         transition: 'all 0.2s'
       }}>
-        {/* Non-default research mode; each chip's × turns it off (design/research-modes.md) */}
-        <ResearchComposerReminder mode={researchMode} onReset={resetResearch} />
+        {/* Non-default research mode: one chip, its × turns it off (design/research-modes.md) */}
+        <ResearchComposerReminder mode={researchMode} sources={researchSources} onReset={resetResearch} />
         {/* Attached shadow terminals (design doc §9): what this chat can see / drive */}
         {attachedShadowSessions.length > 0 && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
@@ -1922,6 +1924,9 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
             </div>
           )}
 
+          {/* The research mode for the next question (design/research-modes.md) */}
+          {!shouldSendAsFeedback && <ResearchModeButton />}
+
           {/* Feedback button when streaming with input */}
           {shouldSendAsFeedback ? (
             <Button
@@ -1947,7 +1952,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
               disabled={isDisabled}
               title={buttonTitle}
             >
-              {researchMode.rigor === 'exhaustive' ? 'Send exhaustive' : 'Send'}
+              {sendLabel(researchMode.rigor)}
             </Button>
           )}
         </div>

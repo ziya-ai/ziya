@@ -1,11 +1,17 @@
 /**
  * useResearchMode: the research selectors for a conversation, resolved from
  * the saved `researchPreference` on the conversation, its folder and the
- * project (design/research-modes.md).  Mirrors useResolvedModelPin.
+ * project, with what is held for the next question on top
+ * (design/research-modes.md).  Mirrors useResolvedModelPin.
  *
  *   saved      what the records resolve to
- *   mode       `saved`, with rigor 'exhaustive' while it is armed
- *   setRigor   write this conversation's rigor (the footer pulldown)
+ *   mode       `saved` with the next question's choice on top
+ *   sources    per selector, where its value comes from
+ *   keptHere   whether the conversation saves anything itself
+ *   armed      Exhaustive is armed for the next question
+ *   choose     a choice from the mode button: next question, or kept
+ *   turnOff    the chip's ×: the mode off wherever it comes from
+ *   setRigor   the footer pulldown: a depth for the next question
  *   saveAt     write the changed selectors at a scope (the dialog)
  *   arm        arm or disarm Exhaustive for the next question
  */
@@ -13,9 +19,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChatContext } from '../context/ChatContext';
 import { useProject } from '../context/ProjectContext';
 import {
-  DEFAULTS, RESEARCH_MODE_CHANGED_EVENT, armExhaustive, changedSelectors, isArmed,
-  layerPatch, resolveResearchMode,
-  type ResearchSelectors, type Rigor,
+  DEFAULTS, RESEARCH_MODE_CHANGED_EVENT, armExhaustive, armOverlay, armedOverlay,
+  changedSelectors, coerce, layerPatch, nonDefaultKeys, planChoice, resolveResearchMode,
+  selectorSources, withoutKeys,
+  type ModeSource, type ResearchSelectors, type Rigor, type SelectorKey,
 } from '../utils/researchMode';
 
 export type ResearchScope = 'server' | 'project' | 'folder' | 'conversation';
@@ -23,8 +30,12 @@ export type ResearchScope = 'server' | 'project' | 'folder' | 'conversation';
 export interface ResearchModeHandle {
   saved: ResearchSelectors;
   mode: ResearchSelectors;
+  sources: Record<SelectorKey, ModeSource>;
+  keptHere: boolean;
   armed: boolean;
   resolveFor: (conversationId: string | null | undefined) => ResearchSelectors;
+  choose: (next: ResearchSelectors, keepAll: boolean, keepAction: boolean) => void;
+  turnOff: () => Promise<void>;
   setRigor: (rigor: Rigor) => Promise<void>;
   saveAt: (scope: ResearchScope, next: ResearchSelectors) => Promise<void>;
   arm: (on: boolean) => void;
@@ -73,9 +84,16 @@ export function useResearchMode(): ResearchModeHandle {
 
   const saved = useMemo(() => resolveFor(currentConversationId), [resolveFor, currentConversationId]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const armed = useMemo(() => isArmed(currentConversationId), [currentConversationId, tick]);
-  const mode = useMemo<ResearchSelectors>(
-    () => (armed ? { ...saved, rigor: 'exhaustive' } : saved), [saved, armed]);
+  const overlay = useMemo(() => armedOverlay(currentConversationId), [currentConversationId, tick]);
+  const mode = useMemo<ResearchSelectors>(() => ({ ...saved, ...(overlay ?? {}) }), [saved, overlay]);
+  const armed = overlay?.rigor === 'exhaustive';
+  const sources = useMemo(() => {
+    const l = layersFor(currentConversationId);
+    return selectorSources(overlay, [l.conversation, l.folderPref, l.project]);
+  }, [layersFor, currentConversationId, overlay]);
+  const keptHere = useMemo(
+    () => Object.keys(coerce(layersFor(currentConversationId).conversation)).length > 0,
+    [layersFor, currentConversationId]);
 
   const saveAt = useCallback(async (scope: ResearchScope, next: ResearchSelectors) => {
     const l = layersFor(currentConversationId);
@@ -111,12 +129,58 @@ export function useResearchMode(): ResearchModeHandle {
     armExhaustive(currentConversationId, on);
   }, [currentConversationId]);
 
-  const setRigor = useCallback(async (rigor: Rigor) => {
-    // Any pick from the pulldown ends an armed Exhaustive.
-    armExhaustive(currentConversationId, false);
-    if (rigor === 'exhaustive') return;
-    await saveAt('conversation', { ...resolveFor(currentConversationId), rigor });
-  }, [currentConversationId, saveAt, resolveFor]);
+  // A choice from the mode button.  Only what is kept is saved on the
+  // conversation (and so copied into forks and children); the rest is
+  // held for the next question and spent by the send.
+  const choose = useCallback((next: ResearchSelectors, keepAll: boolean, keepAction: boolean) => {
+    const cid = currentConversationId;
+    if (!cid) return;
+    const l = layersFor(cid);
+    const plan = planChoice(next, keepAll, keepAction,
+      resolveResearchMode([l.folderPref, l.project]));
+    const had = coerce(l.conversation);
+    const pin = plan.pin ?? {};
+    const same = Object.keys(had).length === Object.keys(pin).length
+      && (Object.keys(pin) as SelectorKey[]).every(k => had[k] === pin[k]);
+    if (!same) setConversationResearchPreference(cid, plan.pin);
+    armOverlay(cid, plan.overlay);
+  }, [layersFor, currentConversationId, setConversationResearchPreference]);
 
-  return { saved, mode, armed, resolveFor, setRigor, saveAt, arm };
+  // The chip's ×: every selector not at its default goes back to it, on
+  // each layer that saves it (this conversation, its folder, the project)
+  // and in what is held for the next question.  Clearing it on the project
+  // clears it for every conversation that sets nothing itself.
+  const turnOff = useCallback(async () => {
+    const cid = currentConversationId;
+    const l = layersFor(cid);
+    const current = { ...resolveFor(cid), ...(armedOverlay(cid) ?? {}) };
+    const keys = nonDefaultKeys(current);
+    armOverlay(cid, null);
+    if (keys.length === 0) return;
+    const conv = withoutKeys(l.conversation, keys);
+    if (conv !== undefined && cid) setConversationResearchPreference(cid, conv);
+    const folder = withoutKeys(l.folderPref, keys);
+    if (folder !== undefined && l.folder) {
+      await updateFolder({ ...l.folder, researchPreference: folder, updatedAt: Date.now() } as any);
+    }
+    const project = withoutKeys(l.project, keys);
+    if (project !== undefined && currentProject?.id) {
+      await updateProject(currentProject.id, {
+        settings: { ...currentProject.settings, researchPreference: project },
+      } as any);
+    }
+  }, [layersFor, resolveFor, currentConversationId, currentProject,
+      setConversationResearchPreference, updateFolder, updateProject]);
+
+  // The footer pulldown: a depth for the next question.  Nothing is saved.
+  const setRigor = useCallback(async (rigor: Rigor) => {
+    const cid = currentConversationId;
+    if (rigor === 'exhaustive' || !cid) return;
+    const held = armedOverlay(cid) ?? {};
+    if (rigor === resolveFor(cid).rigor) delete held.rigor;
+    else held.rigor = rigor;
+    armOverlay(cid, held);
+  }, [currentConversationId, resolveFor]);
+
+  return { saved, mode, sources, keptHere, armed, resolveFor, choose, turnOff, setRigor, saveAt, arm };
 }

@@ -1,18 +1,18 @@
 /**
- * Composer reminder for a non-default research mode
- * (design/research-modes.md).  The controls are the footer pulldown and the
- * settings dialog; the one thing done here is turning a selector off: each
- * chip has an × that calls onReset with its selector, and the Exhaustive
- * strip has one that calls onReset('armed').  Renders nothing at the
- * defaults.
+ * The composer's one research chip (design/research-modes.md, "Composer
+ * mode control").  It names the mode and how long it lasts; its tooltip
+ * lists each selector not at its default and where it came from.  The ×
+ * turns the mode off (onReset('mode')); on the Exhaustive strip it
+ * disarms (onReset('armed')).  Renders nothing at the defaults.
  *
- *   Deep                 coloured border (researchBorder) and a corner tag
+ *   Deep                 coloured border (researchBorder) and a purple chip
  *   Exhaustive (armed)   a strip across the top of the composer
- *   anything else        grey corner tags
+ *   anything else        a grey chip
  */
 import React from 'react';
 import {
-  DEFAULTS, isDefaultMode, type ResearchSelectors, type Rigor, type SelectorKey,
+  SELECTOR_LABEL, SOURCE_LABEL, VALUE_LABEL, isDefaultMode, modeLifetime, modeName,
+  nonDefaultKeys, type ModeSource, type ResearchSelectors, type Rigor, type SelectorKey,
 } from '../utils/researchMode';
 
 const DEEP = '#722ed1';
@@ -32,25 +32,42 @@ const grey: React.CSSProperties = {
 const deep: React.CSSProperties = {
   background: DEEP, color: '#ffffff', borderRadius: 4, padding: '1px 4px 1px 8px',
 };
-const chip: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 4 };
+const chip: React.CSSProperties = {
+  display: 'inline-flex', alignItems: 'center', gap: 4, pointerEvents: 'auto', cursor: 'default',
+};
 const cross: React.CSSProperties = {
   all: 'unset', cursor: 'pointer', pointerEvents: 'auto', lineHeight: 1,
   padding: '0 3px', borderRadius: 3, opacity: 0.75, fontSize: 12,
 };
 
-export type ResearchResetKey = SelectorKey | 'armed';
+export type ResearchResetKey = 'mode' | 'armed';
+
+const ALL_DEFAULT = { rigor: 'default', evidence: 'default', posture: 'default', output: 'default' } as
+  Record<SelectorKey, ModeSource>;
 
 interface Props {
   mode: ResearchSelectors;
-  /** Turn one selector back to its default, or disarm Exhaustive. */
+  /** Where each selector comes from (useResearchMode().sources). */
+  sources?: Record<SelectorKey, ModeSource>;
+  /** Turn the mode off, or disarm Exhaustive. */
   onReset?: (key: ResearchResetKey) => void;
 }
 
-export const ResearchComposerReminder: React.FC<Props> = ({ mode, onReset }) => {
+/** "Deep · this question", "Look only · 📌 this conversation", ... */
+export function chipText(mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>): string {
+  const life = modeLifetime(mode, sources);
+  return `${modeName(mode)} · ${life === 'conversation' ? '📌 ' : ''}${SOURCE_LABEL[life]}`;
+}
+
+export function chipDetails(mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>): string {
+  return nonDefaultKeys(mode)
+    .map(k => `${SELECTOR_LABEL[k]}: ${VALUE_LABEL[k][mode[k]]} (${SOURCE_LABEL[sources[k]]})`)
+    .concat('× turns it off')
+    .join('\n');
+}
+
+export const ResearchComposerReminder: React.FC<Props> = ({ mode, sources = ALL_DEFAULT, onReset }) => {
   if (isDefaultMode(mode)) return null;
-  const others = (['evidence', 'posture', 'output'] as const)
-    .filter(k => mode[k] !== DEFAULTS[k])
-    .map(k => ({ key: k as SelectorKey, label: String(mode[k]) }));
 
   const off = (key: ResearchResetKey, label: string) => onReset && (
     <button type="button" data-testid={`research-reset-${key}`} style={cross}
@@ -60,6 +77,7 @@ export const ResearchComposerReminder: React.FC<Props> = ({ mode, onReset }) => 
   );
 
   if (mode.rigor === 'exhaustive') {
+    const rest = nonDefaultKeys(mode).filter(k => k !== 'rigor').map(k => VALUE_LABEL[k][mode[k]]);
     return (
       <div data-testid="research-reminder" data-rigor="exhaustive" style={{
         background: EXHAUSTIVE, color: '#ffffff', fontSize: 12,
@@ -68,7 +86,7 @@ export const ResearchComposerReminder: React.FC<Props> = ({ mode, onReset }) => 
       }}>
         <span style={{ flex: 1 }}>
           Exhaustive, next question only · every thread followed, alternatives excluded ·
-          no time or compute limit{others.length ? ` · ${others.map(o => o.label).join(' · ')}` : ''}
+          no time or compute limit{rest.length ? ` · ${rest.join(' · ')}` : ''}
         </span>
         {off('armed', 'Exhaustive')}
       </div>
@@ -80,17 +98,10 @@ export const ResearchComposerReminder: React.FC<Props> = ({ mode, onReset }) => 
       position: 'absolute', top: -10, right: 12, display: 'flex', gap: 4,
       fontSize: 11, whiteSpace: 'nowrap', pointerEvents: 'none',
     }}>
-      {mode.rigor === 'deep' && (
-        <span data-testid="research-chip-rigor" style={{ ...deep, ...chip }}>Deep{off('rigor', 'Deep')}</span>
-      )}
-      {mode.rigor === 'quick' && (
-        <span data-testid="research-chip-rigor" style={{ ...grey, ...chip }}>Quick{off('rigor', 'Quick')}</span>
-      )}
-      {others.map(o => (
-        <span key={o.key} data-testid={`research-chip-${o.key}`} style={{ ...grey, ...chip }}>
-          {o.label}{off(o.key, o.label)}
-        </span>
-      ))}
+      <span data-testid="research-chip" title={chipDetails(mode, sources)}
+        style={{ ...(mode.rigor === 'deep' ? deep : grey), ...chip }}>
+        {chipText(mode, sources)}{off('mode', modeName(mode))}
+      </span>
     </span>
   );
 };

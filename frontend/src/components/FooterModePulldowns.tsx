@@ -5,7 +5,8 @@
  *
  * Effort is the model's effort level (server-wide, as in the settings
  * dialog); shown only for a model that has one.  Depth is Ziya's research
- * rigor for this conversation (design/research-modes.md).  Each menu opens
+ * rigor for the next question (design/research-modes.md); "×1" marks a
+ * depth picked for it.  Each menu opens
  * with a heading naming the setting and its scope, so the two are not
  * mistaken for each other.
  *
@@ -52,7 +53,7 @@ function item(label: string, hint: string, guidance: string) {
 }
 
 export const FooterModePulldowns: React.FC = () => {
-  const { mode, armed, setRigor, arm } = useResearchMode();
+  const { mode, sources, armed, setRigor, arm } = useResearchMode();
   // Server-wide model settings and the running model's capabilities.
   const [settings, setSettings] = useState<Record<string, unknown> | null>(null);
   const [caps, setCaps] = useState<Record<string, any> | null>(null);
@@ -106,7 +107,8 @@ export const FooterModePulldowns: React.FC = () => {
       });
       return;
     }
-    // Saved on this conversation; also ends an armed Exhaustive.
+    // For the next question; nothing is saved.  Keeping a depth is done
+    // with the mode button beside Send.  Replaces an armed Exhaustive.
     void setRigor(level);
   };
 
@@ -173,7 +175,7 @@ export const FooterModePulldowns: React.FC = () => {
           onClick: ({ key }) => pickDepth(key as Rigor),
           items: [{
             key: 'depth-heading', type: 'group',
-            label: heading('Ziya research depth · this conversation'),
+            label: heading('Ziya research depth · next question'),
             children: DEPTHS.map(level => ({
               key: level,
               label: item(RIGOR_LABEL[level], DEPTH_HINT[level], DEPTH_GUIDANCE[level]),
@@ -184,7 +186,7 @@ export const FooterModePulldowns: React.FC = () => {
         <span data-testid="depth-pulldown" style={trigger}>
           <span style={label}>Depth:</span>{' '}
           <span style={{ color: depthColor, fontWeight: depthColor ? 600 : undefined }}>
-            {RIGOR_LABEL[mode.rigor]}{armed ? ' ×1' : ''}
+            {RIGOR_LABEL[mode.rigor]}{sources.rigor === 'question' ? ' ×1' : ''}
           </span> ▾
         </span>
       </Dropdown>

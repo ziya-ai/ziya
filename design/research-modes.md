@@ -102,7 +102,7 @@ question, by picking another depth in the footer, or by the dialog switch.
 
 | Place | Holds | Writes |
 |---|---|---|
-| Composer | Deep: coloured border and a corner tag. Exhaustive armed: a strip above the input that states what the run does. Quick, or a non-default Evidence / Action / Output: a grey corner tag. Nothing at the defaults. Each tag has an ×, and so does the strip (added 2026-12-01). | the × sets that one selector to its default on the conversation; the strip's × disarms Exhaustive |
+| Composer | The mode button beside Send, and one chip for a non-default mode (see "Composer mode control"). Deep: coloured border. Exhaustive armed: a strip above the input that states what the run does. Nothing at the defaults. | the button: next question, or kept on the conversation; the chip's ×: the mode off on every layer that sets it; the strip's × disarms Exhaustive |
 | Settings dialog (the gear) | model, preset, the four selectors, the Verification row (Deep, or Exhaustive armed), scope, the Exhaustive switch | all of them, at the chosen scope |
 
 The left-panel footer has a line under the model row with two labelled
@@ -111,9 +111,11 @@ pulldowns (`FooterModePulldowns.tsx`, decided 2026-11-23):
 - **Effort:** the model's effort level, for models that have one. Each
   menu item carries a short hint; the full text of Anthropic's effort-level
   table is the item's tooltip. Server-wide, like the dialog's setting.
-- **Depth:** Quick, Standard, Deep, Exhaustive. The first three are saved
-  on the conversation. Exhaustive opens a confirmation that states what
-  the run does, then is armed for the next question.
+- **Depth:** Quick, Standard, Deep, Exhaustive, all for the next question
+  ("×1" beside the depth). Nothing is saved; keeping a depth is done with
+  the mode button beside Send (changed 2026-12-06: the first three were
+  saved on the conversation). Exhaustive opens a confirmation that states
+  what the run does, then is armed.
 
 Each menu opens with a one-line heading naming the setting and its scope.
 The first version was one bare word after the model name, which read as
@@ -125,6 +127,75 @@ therefore also saves the model there. A separate research scope is not
 built.
 
 Mocks: conversation of 2026-11-22.
+
+## Composer mode control (decided 2026-12-04, built 2026-12-06)
+
+Built except the answer badge and the items under "Needed with it".
+`ResearchModeButton.tsx`, `ResearchComposerReminder.tsx`,
+`useResearchMode` (`choose`, `turnOff`, `setRigor`), and in
+`utils/researchMode.ts` the one-question overlay (`armOverlay`,
+`takeOverlay`) and `planChoice`. Replaces the footer pick saved on the
+conversation and the per-selector composer tags. Reported problems: a Quick picked for one
+question stayed on for the conversation, and was copied into forks and
+children; a tag did not say where its value came from, how long it would
+last, or what its × would change; the deeper modes were offered only before
+asking, never from an answer. Mocks: conversation of 2026-12-04.
+
+- **One mode button beside Send.** At the defaults it reads "Standard ▾"
+  and nothing else is shown. The menu lists named modes first: Standard,
+  Quick take, Explain it to me, Deep dive, Root cause (the PRESETS), and
+  Exhaustive… (confirmed, one question only).
+- **Customize ▸** opens the individual selectors inline in the same menu,
+  three values each: Depth (Quick / Standard / Deep), Evidence (Off / Cite /
+  Strict), Action (Look only / Propose / Act), Answer (Brief / Normal /
+  Report). The button and chip name a preset, the one value that differs
+  ("Look only"), or "Custom".
+  "Educational" becomes the Explain-it-to-me mode, not an Action value.
+- **Lifetime: the next question**, unless "Keep for this conversation" is
+  checked; the box opens checked when the conversation keeps a mode. A
+  choice is held in memory per conversation and spent by the next send, so
+  it is never saved. When Action is not Act and the box is unchecked, a
+  second box, "Keep Look only for this conversation", is checked: that one
+  selector is kept and the rest is for the next question; it can be
+  unchecked. Folder and project defaults are set only in the settings dialog.
+  Reopened, each box shows what is kept now: Keep is unchecked while any
+  part of the mode is for the next question only, and the Action box is
+  unchecked while Action is. The Action box is not shown for an Action that
+  comes from a folder or project default. The menu repeats the chip's text,
+  which the open menu can cover.
+- **One chip at most**: the mode name and how long it lasts ("this
+  question", "📌 this conversation", "folder default", "project default"),
+  the longest-lived of its parts, so it never claims to lapse while part of
+  it is kept. Its tooltip lists each selector and where it came from. ×
+  turns the mode off without a prompt: the next question's choice is
+  dropped and each non-default selector is taken off the conversation, its
+  folder and the project, wherever it is set. Send names a non-default depth
+  ("Send deep").
+- **Action is a request about the project, not a write lock.** Look only
+  leaves the project and the outside world as they were (no project edits,
+  diffs, commits, posts or tickets) and allows working material: scratch
+  files under .ziya/ or /tmp, datasets, queries, jobs, the ledger. It stays
+  prompt text (`_POSTURE`); the tools do not enforce it.
+- **Answers carry their mode** (not built): a badge with the mode name (settings on
+  hover) and the escalation beside it: Go deeper (arms Deep for one
+  question), Escalate to Exhaustive on a Deep answer, Investigate at Deep
+  when a turn ends with avenues it did not pursue, and a one-question step
+  out of Look only ("Apply the fix").
+- **Forks and children copy what is kept**, as now; a one-question choice
+  is never saved, so it is never copied.
+
+Needed with it:
+
+- **The mode each turn ran at is stored on its answer.** Today it is not
+  recorded anywhere, so the badge has nothing to show and a past answer's
+  depth cannot be established.
+- **`researchPreference` reaches other browsers.** It is not on
+  `ChatSummary` and the sync merge for a newer server copy keeps the local
+  value, so a browser holding an old copy writes it back on its next save.
+- **A Deep child shows "Deep avenue"**, which needs `researchContext` on the
+  summary. Today it shows the Deep it copied, while its server-started turns
+  run at standard rigor as one avenue.
+- **The footer Depth pulldown stays** as a shortcut for the next question.
 
 ## Rigor levels
 

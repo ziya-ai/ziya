@@ -32,13 +32,14 @@ describe('a selected mode reaches the request', () => {
     expect(body).not.toContain('researchMode');
   });
 
-  it('useSendPayload resolves it per conversation and spends an armed Exhaustive once', () => {
+  it('useSendPayload sends the saved mode with the next question\'s choice on top, once', () => {
     const hook = read('hooks/useSendPayload.ts');
     expect(hook).toContain('useResearchMode()');
-    expect(hook).toMatch(/const armed = !options\.reattach && takeArmed\(conversationId\);/);
-    expect(hook).toMatch(/requestMode\(armed \? \{ \.\.\.saved, rigor: 'exhaustive' \} : saved\)/);
+    expect(hook).toMatch(/const held = options\.reattach \? null : takeOverlay\(conversationId\);/);
+    expect(hook).toMatch(/requestMode\(\{ \.\.\.saved, \.\.\.\(held \?\? \{\}\) \}\)/);
     // A reattach rejoins a running turn; it sends no request of its own.
     expect(hook).toMatch(/options\.reattach \? null : requestMode\(/);
+    expect(hook).not.toContain('takeArmed(');
   });
 });
 
@@ -80,7 +81,7 @@ describe('where a mode is set and shown', () => {
     expect(foot).toContain('Effort:');
     expect(foot).toContain('Depth:');
     expect(foot).toContain('Model effort · all conversations');
-    expect(foot).toContain('Ziya research depth · this conversation');
+    expect(foot).toContain('Ziya research depth · next question');
   });
 
   it('depth offers four levels; Exhaustive is confirmed before it is armed', () => {
@@ -90,9 +91,15 @@ describe('where a mode is set and shown', () => {
     const pick = foot.slice(at, foot.indexOf('const pickEffort', at));
     expect(pick).toContain('Modal.confirm(');
     expect(pick).toMatch(/onOk: \(\) => arm\(true\)/);
-    // The other levels are saved on the conversation, without a prompt.
+    // The other levels are for the next question (2026-12-04: a Quick
+    // picked here stayed on for the conversation).
     expect(pick).toContain('void setRigor(level)');
     expect(foot).not.toContain('saveAt(');
+    const hook = read('hooks/useResearchMode.ts');
+    const at2 = hook.indexOf('const setRigor = useCallback(');
+    const setRigor = hook.slice(at2, hook.indexOf('return {', at2));
+    expect(setRigor).toContain('armOverlay(cid, held)');
+    expect(setRigor).not.toMatch(/saveAt\(|setConversationResearchPreference\(/);
   });
 
   it('effort is shown only for a model that has it and is saved with the other settings', () => {
@@ -103,20 +110,45 @@ describe('where a mode is set and shown', () => {
     expect(foot).toMatch(/efforts\.length > 0 && \(/);
   });
 
-  it('the composer shows a reminder whose only control turns a selector off', () => {
+  it('the composer shows one chip whose only control turns the mode off', () => {
     const box = read('components/SendChatContainer.tsx');
-    expect(box).toContain('<ResearchComposerReminder mode={researchMode} onReset={resetResearch} />');
+    expect(box).toContain('<ResearchComposerReminder mode={researchMode} sources={researchSources} onReset={resetResearch} />');
     expect(box).toContain('researchBorder(researchMode.rigor)');
-    expect(box).toContain("researchMode.rigor === 'exhaustive' ? 'Send exhaustive' : 'Send'");
-    // The ×: disarm, or that selector back to its default on the conversation.
+    expect(box).toContain('{sendLabel(researchMode.rigor)}');
+    // The ×: disarm, or the mode off wherever it comes from.  2026-12-04:
+    // it wrote "standard" on this conversation only, so a project's Quick
+    // stayed on in every conversation that inherits it.
     const at = box.indexOf('const resetResearch =');
-    const reset = box.slice(at, at + 400);
+    const reset = box.slice(at, at + 300);
     expect(reset).toContain('armResearch(false)');
-    expect(reset).toContain("saveResearchAt('conversation', { ...researchSaved, [key]: RESEARCH_DEFAULTS[key] })");
+    expect(reset).toContain('void turnResearchOff()');
+    expect(reset).not.toContain("saveResearchAt('conversation'");
+    const hook = read('hooks/useResearchMode.ts');
+    const at2 = hook.indexOf('const turnOff = useCallback(');
+    const off = hook.slice(at2, hook.indexOf('const setRigor = useCallback(', at2));
+    for (const layer of ['l.conversation', 'l.folderPref', 'l.project']) {
+      expect(off).toContain(`withoutKeys(${layer}, keys)`);
+    }
+    expect(off).toContain('armOverlay(cid, null)');
     const reminder = read('components/ResearchComposerReminder.tsx');
     expect(reminder).not.toMatch(/onChange|<select|Dropdown/);
     expect(reminder).toContain('onReset(key)');
     expect(reminder).toContain('isDefaultMode(mode)');
+  });
+
+  it('the mode button sits beside Send and chooses through the hook', () => {
+    const box = read('components/SendChatContainer.tsx');
+    const button = box.indexOf('<ResearchModeButton />');
+    expect(button).toBeGreaterThan(box.indexOf('<ResearchComposerReminder'));
+    expect(button).toBeLessThan(box.indexOf('{sendLabel(researchMode.rigor)}'));
+    const menu = read('components/ResearchModeButton.tsx');
+    expect(menu).toContain('choose(next, all, action)');
+    expect(menu).toContain('Object.keys(PRESETS)');
+    expect(menu).toContain('Customize ▸');
+    expect(menu).toContain('Keep for this conversation');
+    const hook = read('hooks/useResearchMode.ts');
+    expect(hook).toMatch(/const plan = planChoice\(next, keepAll, keepAction,/);
+    expect(hook).toContain('armOverlay(cid, plan.overlay)');
   });
 
   it('the dialog applies the selectors at the chosen scope and arms on Apply', () => {
@@ -138,6 +170,7 @@ describe('where a mode is set and shown', () => {
     expect(count('components/ModelConfigModal.tsx', '<ResearchSettingsSection')).toBe(1);
     expect(count('apis/chatApi.ts', '...(researchMode ? { researchMode } : {})')).toBe(1);
     expect(count('components/SendChatContainer.tsx', '<ResearchComposerReminder')).toBe(1);
+    expect(count('components/SendChatContainer.tsx', '<ResearchModeButton />')).toBe(1);
   });
 
   it('the section is last in the dialog, folded, and not headed "Research"', () => {

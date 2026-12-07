@@ -9,8 +9,10 @@
  * At the defaults nothing is sent, and the turn behaves as it did before
  * these selectors existed.
  *
- * Exhaustive is never saved.  It is armed per conversation, in memory, and
- * spent by the next send.
+ * A choice from the mode button or the footer is for the next question:
+ * it is held in memory per conversation (the overlay below) and spent by
+ * the next send.  Only what is kept is saved on the conversation, so only
+ * that is copied into forks and children.  Exhaustive is never saved.
  */
 export const SELECTORS = {
   rigor: ['quick', 'standard', 'deep', 'exhaustive'],
@@ -49,8 +51,22 @@ export const PRESETS: Record<string, ResearchSelectors> = {
   'RCA': { rigor: 'deep', evidence: 'strict', posture: 'investigate', output: 'report' },
 };
 
+/** What a preset is called on screen, where it differs from its key. */
+export const PRESET_LABEL: Record<string, string> = { 'Default': 'Standard', 'RCA': 'Root cause' };
+
 export const RIGOR_LABEL: Record<Rigor, string> = {
   quick: 'Quick', standard: 'Standard', deep: 'Deep', exhaustive: 'Exhaustive',
+};
+
+export const SELECTOR_LABEL: Record<SelectorKey, string> = {
+  rigor: 'Depth', evidence: 'Evidence', posture: 'Action', output: 'Answer',
+};
+
+export const VALUE_LABEL: Record<SelectorKey, Record<string, string>> = {
+  rigor: RIGOR_LABEL,
+  evidence: { off: 'Off', cited: 'Cite sources', strict: 'Strict' },
+  posture: { educational: 'Explain', investigate: 'Look only', propose: 'Propose', act: 'Act' },
+  output: { brief: 'Brief', conversational: 'Normal', report: 'Report' },
 };
 
 /** The valid selectors in `raw`.  `saved` drops what a record may not hold. */
@@ -80,6 +96,11 @@ export function resolveResearchMode(layers: unknown[]): ResearchSelectors {
 
 export function isDefaultMode(mode: ResearchSelectors): boolean {
   return KEYS.every(k => mode[k] === DEFAULTS[k]);
+}
+
+/** The selectors not at their default. */
+export function nonDefaultKeys(mode: ResearchSelectors): SelectorKey[] {
+  return KEYS.filter(k => mode[k] !== DEFAULTS[k]);
 }
 
 /** What a request carries: null at the defaults. */
@@ -113,6 +134,20 @@ export function layerPatch(
   return Object.keys(out).length ? (out as Partial<ResearchSelectors>) : null;
 }
 
+/**
+ * `pref` with `keys` taken out, for the × on the composer chip.  undefined
+ * when the layer sets none of them (nothing to write); null when the layer
+ * stores nothing afterwards.
+ */
+export function withoutKeys(
+  pref: unknown, keys: SelectorKey[],
+): Partial<ResearchSelectors> | null | undefined {
+  const kept: Record<string, string> = { ...coerce(pref) };
+  if (!keys.some(k => k in kept)) return undefined;
+  for (const k of keys) delete kept[k];
+  return Object.keys(kept).length ? (kept as Partial<ResearchSelectors>) : null;
+}
+
 export function presetNameFor(mode: ResearchSelectors): string | null {
   for (const [name, preset] of Object.entries(PRESETS)) {
     if (KEYS.every(k => preset[k] === mode[k])) return name;
@@ -120,10 +155,105 @@ export function presetNameFor(mode: ResearchSelectors): string | null {
   return null;
 }
 
-// ── Exhaustive: armed for one send ────────────────────────────────────────
+/** The name the mode button and chip show: a preset, the one value that
+ *  differs, or "Custom". */
+export function modeName(mode: ResearchSelectors): string {
+  if (mode.rigor === 'exhaustive') return RIGOR_LABEL.exhaustive;
+  const preset = presetNameFor(mode);
+  if (preset) return PRESET_LABEL[preset] ?? preset;
+  const off = nonDefaultKeys(mode);
+  return off.length === 1 ? VALUE_LABEL[off[0]][mode[off[0]]] : 'Custom';
+}
+
+export function sendLabel(rigor: Rigor): string {
+  return rigor === 'standard' ? 'Send' : `Send ${rigor}`;
+}
+
+// ── Where each selector comes from ────────────────────────────────────────
+
+export type ModeSource = 'question' | 'conversation' | 'folder' | 'project' | 'default';
+
+export const SOURCE_LABEL: Record<ModeSource, string> = {
+  question: 'this question', conversation: 'this conversation',
+  folder: 'folder default', project: 'project default', default: 'default',
+};
+
+const SOURCE_RANK: Record<ModeSource, number> = {
+  default: 0, question: 1, conversation: 2, folder: 3, project: 4,
+};
+
+/** Per selector, the layer its value comes from.  `layers` is
+ *  [conversation, folder, project]. */
+export function selectorSources(
+  overlay: Partial<ResearchSelectors> | null, layers: unknown[],
+): Record<SelectorKey, ModeSource> {
+  const names: ModeSource[] = ['conversation', 'folder', 'project'];
+  const sets = layers.map(l => coerce(l));
+  const out = {} as Record<SelectorKey, ModeSource>;
+  for (const key of KEYS) {
+    if (overlay && key in coerce(overlay, false)) { out[key] = 'question'; continue; }
+    const at = sets.findIndex(s => key in s);
+    out[key] = at >= 0 ? names[at] : 'default';
+  }
+  return out;
+}
+
+/** How long the mode on screen lasts: the longest-lived source among the
+ *  selectors not at their default.  A mode never reads "this question"
+ *  while part of it is kept. */
+export function modeLifetime(mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>): ModeSource {
+  let best: ModeSource = 'default';
+  for (const k of nonDefaultKeys(mode)) {
+    if (SOURCE_RANK[sources[k]] > SOURCE_RANK[best]) best = sources[k];
+  }
+  return best;
+}
+
+/**
+ * How the two boxes under the mode button open: what is kept now.  Keep is
+ * checked only when nothing on screen is for this question alone; the
+ * Action box is unchecked while Action is for this question alone.  Both
+ * used to open checked regardless, so unchecking one that did not hold
+ * anything changed nothing (reported 2026-12-06).
+ */
+export function keepBoxes(
+  mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>, keptHere: boolean,
+): { keepAll: boolean; keepAction: boolean } {
+  const held = nonDefaultKeys(mode).some(k => sources[k] === 'question');
+  return { keepAll: keptHere && !held, keepAction: sources.posture !== 'question' };
+}
+
+/** Whether the Action box can change anything: a restricted Action kept on
+ *  this conversation or held for the next question.  A folder or project
+ *  default is changed in Settings. */
+export function actionBoxShown(mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>): boolean {
+  return mode.posture !== 'act'
+    && (sources.posture === 'conversation' || sources.posture === 'question');
+}
+
+// ── A choice from the mode button ─────────────────────────────────────────
+
+/**
+ * What a choice writes: `pin`, the conversation's saved preference (null:
+ * nothing), and `overlay`, what is held for the next question only.
+ * `keepAll` keeps the whole choice; otherwise a restricted Action is kept
+ * when `keepAction` (the box that checks itself, design/research-modes.md)
+ * and the rest is for the next question.  `outer` is what the folder and
+ * project resolve to.  Exhaustive is never kept.
+ */
+export function planChoice(
+  next: ResearchSelectors, keepAll: boolean, keepAction: boolean, outer: ResearchSelectors,
+): { pin: Partial<ResearchSelectors> | null; overlay: Partial<ResearchSelectors> } {
+  const kept: Partial<ResearchSelectors> = keepAll ? { ...next }
+    : (keepAction && next.posture !== 'act') ? { posture: next.posture } : {};
+  const pin = layerPatch(null, kept, outer);
+  return { pin, overlay: changedSelectors(next, resolveResearchMode([pin, outer])) };
+}
+
+// ── The next question: an overlay on the saved mode ───────────────────────
 
 export const RESEARCH_MODE_CHANGED_EVENT = 'researchModeChanged';
-const armedConversations = new Set<string>();
+const overlays = new Map<string, Partial<ResearchSelectors>>();
 
 function notify(): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
@@ -131,22 +261,46 @@ function notify(): void {
   }
 }
 
-export function armExhaustive(conversationId: string | null | undefined, on: boolean): void {
+/** What is held for this conversation's next question, or null. */
+export function armedOverlay(conversationId: string | null | undefined): Partial<ResearchSelectors> | null {
+  const o = conversationId ? overlays.get(conversationId) : undefined;
+  return o ? { ...o } : null;
+}
+
+/** Hold `overlay` for the next question; null or {} disarms. */
+export function armOverlay(
+  conversationId: string | null | undefined, overlay: Partial<ResearchSelectors> | null,
+): void {
   if (!conversationId) return;
-  const had = armedConversations.has(conversationId);
-  if (on === had) return;
-  if (on) armedConversations.add(conversationId);
-  else armedConversations.delete(conversationId);
+  const clean = coerce(overlay, false);
+  const had = overlays.get(conversationId) ?? {};
+  if (KEYS.every(k => had[k] === clean[k])) return;
+  if (Object.keys(clean).length) overlays.set(conversationId, clean);
+  else overlays.delete(conversationId);
   notify();
 }
 
-export function isArmed(conversationId: string | null | undefined): boolean {
-  return !!conversationId && armedConversations.has(conversationId);
+/** Spend the overlay: returned once, then null. */
+export function takeOverlay(conversationId: string | null | undefined): Partial<ResearchSelectors> | null {
+  const o = armedOverlay(conversationId);
+  if (o) armOverlay(conversationId, null);
+  return o;
 }
 
-/** Spend the arming: true once, then false. */
+export function armExhaustive(conversationId: string | null | undefined, on: boolean): void {
+  const o = armedOverlay(conversationId) ?? {};
+  if (on) armOverlay(conversationId, { ...o, rigor: 'exhaustive' });
+  else if (o.rigor === 'exhaustive') {
+    delete o.rigor;
+    armOverlay(conversationId, o);
+  }
+}
+
+export function isArmed(conversationId: string | null | undefined): boolean {
+  return armedOverlay(conversationId)?.rigor === 'exhaustive';
+}
+
+/** Spend the overlay; true when it armed Exhaustive. */
 export function takeArmed(conversationId: string | null | undefined): boolean {
-  if (!isArmed(conversationId)) return false;
-  armExhaustive(conversationId, false);
-  return true;
+  return takeOverlay(conversationId)?.rigor === 'exhaustive';
 }
