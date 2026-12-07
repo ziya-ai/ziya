@@ -120,8 +120,13 @@ def ensure_ast_indexed(project_root: str) -> None:
             # ZIYA_GITIGNORE_TIMEOUT seconds). Calling it on the event loop
             # froze every request on the first request after a switch.
             try:
-                patterns = get_ignored_patterns(abs_root)
-                result = initialize_ast_capabilities(abs_root, patterns, max_depth)
+                # Paced: indexing is seconds of pure Python (6.2 s for 690
+                # files) and would otherwise keep the event loop waiting for
+                # the GIL (app/utils/background_pace.py).
+                from app.utils.background_pace import paced
+                with paced():
+                    patterns = get_ignored_patterns(abs_root)
+                    result = initialize_ast_capabilities(abs_root, patterns, max_depth)
                 files = result.get("files_processed", 0)
                 if result.get("initialized") and files > 0:
                     _ast_failed_at.pop(abs_root, None)
