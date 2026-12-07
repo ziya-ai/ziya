@@ -17,6 +17,9 @@ job directory is in ``SERVER_ONLY_PATHS``, so tools cannot edit a record.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import hashlib
 import json
 import os
@@ -26,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -38,6 +42,33 @@ MAX_JOBS_PER_USER = 32
 KILL_GRACE_S = 10.0
 _KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 WAIT_CAP_S = 3600
+# How often a waiter checks whether the job's wrapper died without writing
+# an exit.  A normal exit is seen at once, from the journal; this only
+# bounds how late a lost job is noticed.
+LOST_CHECK_S = 2.0
+
+
+def max_jobs_per_user() -> int:
+    """Jobs that may run at once on this server, over every project and
+    owner.  ``ZIYA_JOBS_MAX_RUNNING`` (a positive integer) replaces the
+    default; it is read at each ``job_start``."""
+    raw = (os.environ.get("ZIYA_JOBS_MAX_RUNNING") or "").strip()
+    if raw:
+        try:
+            if int(raw) > 0:
+                return int(raw)
+        except ValueError:
+            pass
+        logger.warning(f"ZIYA_JOBS_MAX_RUNNING={raw!r} is not a positive integer - ignoring")
+    return MAX_JOBS_PER_USER
+
+# A wait spends most of its lifetime sleeping, not doing work. Never park
+# the default executor (shared with interactive handlers) on these polls.
+# Bound threads to the live-job limit; excess observers queue just as they
+# did on the default pool. One pool serves all managers and event loops.
+_WAIT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max_jobs_per_user(), thread_name_prefix="ziya-job-wait",
+)
 
 
 class JobError(Exception):
@@ -67,10 +98,32 @@ def _write_json(path: Path, data: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+# psutil, imported once: the module, or False when it cannot be imported.
+# A failed ``import`` inside a function searches sys.path again on every
+# call, under the import lock.  Seventeen job waiters did that 5 times a
+# second each (stall report of 2026-12-06, a venv without psutil).
+_PSUTIL: Any = None
+
+
+def _psutil() -> Any:
+    global _PSUTIL
+    if _PSUTIL is None:
+        try:
+            import psutil
+            _PSUTIL = psutil
+        except ImportError as e:
+            _PSUTIL = False
+            logger.warning(f"psutil cannot be imported ({e}); a job whose wrapper pid "
+                           "was reused is not detected on re-attach")
+    return _PSUTIL or None
+
+
 def _pid_start_time(pid: int) -> Optional[float]:
     """Process start time, the pid-reuse guard for re-attach."""
+    psutil = _psutil()
+    if psutil is None:
+        return None
     try:
-        import psutil
         return float(psutil.Process(pid).create_time())
     except Exception:  # noqa: BLE001 -- gone, or no permission
         return None
@@ -82,8 +135,8 @@ def _pid_alive(pid: int) -> bool:
         # exited pids as alive and raises OSError (winerror 87) for
         # unknown pids, so ask psutil, which is already a hard
         # dependency.
+        psutil = _psutil()
         try:
-            import psutil
             psutil.Process(pid)
             return True
         except Exception:  # noqa: BLE001 -- gone, or no permission
@@ -370,6 +423,25 @@ class JobManager:
 
     # -- wait / read ------------------------------------------------------------
 
+    async def wait_async(self, job_id: str, *, cancelled=None, **kwargs) -> Dict[str, Any]:
+        """Observe on the wait pool, preserving request context and wait semantics.
+
+        Cancelling the await abandons only the observer, never the job. A
+        queued future is cancelled by asyncio; a running poll sees the stop
+        event at its next slice instead of occupying a worker until timeout.
+        """
+        stop = threading.Event()
+        ctx = contextvars.copy_context()
+
+        def stopped() -> bool:
+            return stop.is_set() or (cancelled is not None and cancelled())
+
+        call = functools.partial(ctx.run, self.wait, job_id, cancelled=stopped, **kwargs)
+        try:
+            return await asyncio.get_running_loop().run_in_executor(_WAIT_EXECUTOR, call)
+        finally:
+            stop.set()
+
     def wait(self, job_id: str, *, until: Optional[List[str]] = None, pattern: Optional[str] = None,
              lines: int = 5, quiet_ms: int = 800, from_seq: Optional[int] = None,
              timeout_s: float = 240.0, max_tail_records: int = 100,
@@ -390,6 +462,7 @@ class JobManager:
         if err is not None:
             raise JobError(*err)
         reader = JournalReader(str(job.journal_path))
+        last_check = [float("-inf")]
 
         def stopped() -> Optional[str]:
             # The caller gave way (the user sent a message); the job runs on.
@@ -397,7 +470,12 @@ class JobManager:
             if cancelled is not None and cancelled():
                 return "user_message"
             # An exit record is the normal end; this catches a wrapper that
-            # died without writing one.
+            # died without writing one.  Every LOST_CHECK_S, not every
+            # slice: each check reads status.json and probes the pid.
+            t = time.monotonic()
+            if t - last_check[0] < LOST_CHECK_S:
+                return None
+            last_check[0] = t
             st = job.state()
             return "lost" if st["state"] == "lost" else None
 
