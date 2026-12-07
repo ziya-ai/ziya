@@ -291,7 +291,10 @@ describe('extractionFidelity: the mirror matches the real source', () => {
 
   it('still uses a 60-char overlap window', () => {
     // If the window size changes, the boundary arithmetic above is stale.
-    expect(source).toContain('currentContent.slice(-60)');
+    // The window is the size of the tail tracker the overlap is read from
+    // (utils/contentTail.ts); slicing currentContent copied the whole turn.
+    expect(source).toContain('const streamTail = createTailTracker(60);');
+    expect(source).toContain('const overlapRaw = streamTail.of(currentContent);');
   });
 
   it('mirrors every pattern in the real HALLUCINATION_PATTERNS list', () => {

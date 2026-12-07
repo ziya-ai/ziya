@@ -441,7 +441,10 @@ describe('extractionFidelity: the mirror matches the real source', () => {
   });
 
   it('mirrors the same overlap window length', () => {
-    expect(CHAT_API_SOURCE).toContain(`currentContent.slice(-${OVERLAP_CHARS})`);
+    // The window is the size of the tail tracker the overlap is read from
+    // (utils/contentTail.ts); slicing currentContent copied the whole turn.
+    expect(CHAT_API_SOURCE).toContain(`const streamTail = createTailTracker(${OVERLAP_CHARS});`);
+    expect(CHAT_API_SOURCE).toContain('const overlapRaw = streamTail.of(currentContent);');
   });
 
   it('no longer trims markers via search() over the whole message', () => {

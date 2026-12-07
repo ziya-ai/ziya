@@ -10,6 +10,7 @@ import { applyDiffWaitEvent } from '../utils/diffWaitStore';
 import { holdBoundaryMessage, serverMessageIdAfterHold } from '../utils/holdBoundary';
 import { projectSync } from '../utils/projectSync';
 import { createStreamRelay } from '../utils/streamRelay';
+import { createTailTracker } from '../utils/contentTail';
 import { escapeHtml } from '../utils/htmlSanitize';
 
 import { extractSingleFileDiff, buildDiffRejectionNotice } from '../utils/diffUtils';
@@ -2263,17 +2264,19 @@ export const sendPayload = async (
                 // ============================================================
                 if (contentToAdd) {
                     // Only check the new chunk, not the full accumulation.
-                    // Check if we're currently inside an open code fence by
-                    // counting triple-backtick fences in the accumulated content.
-                    // An odd count means a fence is open — the model is writing
-                    // code/diff content and may legitimately reference error strings.
-                    const fenceMatches = currentContent.match(/^`{3,4}/gm);
-                    const fenceCount = fenceMatches ? fenceMatches.length : 0;
-                    const insideCodeFence = fenceCount % 2 === 1;
+                    // A match inside an open code fence is not acted on: an odd
+                    // count of triple-backtick fences in the accumulated content
+                    // means the model is writing code/diff content and may
+                    // legitimately quote error strings.  The count reads the whole
+                    // text, so it runs only once a pattern has matched the chunk.
+                    // Run on every chunk, it copied the whole turn each time (V8
+                    // flattens the appended string for the regex): with 30 turns
+                    // streaming, hundreds of MB/s of garbage and a renderer death
+                    // (flight report of 2026-12-06).
+                    const insideCodeFence = (): boolean =>
+                        (currentContent.match(/^`{3,4}/gm)?.length ?? 0) % 2 === 1;
 
-                    // Skip hallucination detection inside code fences — the model
-                    // is allowed to discuss/quote error messages in diffs.
-                    if (!insideCodeFence) {
+                    {
                         // currentContent already contains <!-- TOOL_BLOCK_START: -->
                         // markers from our own tool_display handler; checking the
                         // full string false-positives after every tool execution.
@@ -2315,7 +2318,7 @@ export const sendPayload = async (
                         // split across two chunks (e.g. "<!-- TOOL_BL" then
                         // "OCK_START:") is still detected.  Fences in the
                         // overlap are stripped the same way as the chunk.
-                        const overlapRaw = currentContent.slice(-60);
+                        const overlapRaw = streamTail.of(currentContent);
                         const overlap = overlapRaw
                             .replace(/```[\s\S]*?```/g, '')
                             .replace(/`[^`]+`/g, '');
@@ -2349,7 +2352,7 @@ export const sendPayload = async (
                                 && m.index + m[0].length > overlap.length;
                         });
 
-                        if (matchedPattern) {
+                        if (matchedPattern && !insideCodeFence()) {
                             if (!hallucinationDetected) {
                                 console.warn('⚠️ HALLUCINATION FAILSAFE: Detected fake tool output in content stream', {
                                     pattern: matchedPattern.toString(),
@@ -2434,10 +2437,14 @@ export const sendPayload = async (
                             flushStreamedContent();
                             return; // Backend will handle retry
                         }
-                    } // end if (!insideCodeFence)
+                    } // end of the failsafe scan
 
                     // No hallucination detected — safe to add content
+                    // (the tail is brought up to date first, then advanced by
+                    // the chunk alone).
+                    streamTail.of(currentContent);
                     currentContent += contentToAdd;
+                    streamTail.appended(currentContent, contentToAdd);
 
                     // Reset processing state when actual text content arrives.
                     // This clears 'awaiting_model_response', 'processing_tools',
