@@ -1,7 +1,10 @@
 # lets move sanitizers here to clean up code flow and make them reusable
 
+import hashlib
 import re
-from typing import Any
+import threading
+from collections import OrderedDict
+from typing import Any, Optional
 
 from app.utils.logging_utils import logger
 
@@ -24,6 +27,39 @@ _MIN_SCANNABLE = 750
 # match ordinary prose or source code (the frontend constructs the literal
 # from parts precisely so it never appears in its own source).
 _THINKING_MARKER_RE = re.compile("\u27e8THINKING:[a-z0-9]+:\\d+\u27e9")
+
+# Cleaned text by content digest.  Every model call re-cleans the whole
+# history (about 116 ms of Python per MB), though only the newest messages
+# are new.  Cleaning is a function of the text alone, so a hit is exact.
+# The value is None when cleaning changed nothing, so the cache holds a
+# 16-byte key per message and the text only of messages it altered.
+_CLEAN_CACHE: "OrderedDict[bytes, Optional[str]]" = OrderedDict()
+_CLEAN_CACHE_MAX = 20_000
+_clean_lock = threading.Lock()
+
+
+def _digest(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _cached_clean(text: str) -> Optional[str]:
+    """The cleaned text when known: ``text`` itself if it needed nothing."""
+    key = _digest(text)
+    with _clean_lock:
+        if key not in _CLEAN_CACHE:
+            return None
+        _CLEAN_CACHE.move_to_end(key)
+        hit = _CLEAN_CACHE[key]
+    return text if hit is None else hit
+
+
+def _remember_clean(text: str, cleaned: str) -> None:
+    key = _digest(text)
+    with _clean_lock:
+        _CLEAN_CACHE[key] = None if cleaned == text else cleaned
+        _CLEAN_CACHE.move_to_end(key)
+        while len(_CLEAN_CACHE) > _CLEAN_CACHE_MAX:
+            _CLEAN_CACHE.popitem(last=False)
 
 
 def sanitize_message_content(content: Any, describe: str = "message") -> Any:
@@ -58,6 +94,18 @@ def sanitize_message_content(content: Any, describe: str = "message") -> Any:
     def _clean_text(text: str, where: str) -> str:
         if not isinstance(text, str) or not text:
             return text
+        # Short texts are cheap to clean; only scannable ones are cached.
+        if len(text) < _MIN_SCANNABLE:
+            return _clean_uncached(text, where)
+        known = _cached_clean(text)
+        if known is not None:
+            return known
+        cleaned = _clean_uncached(text, where)
+        _remember_clean(text, cleaned)
+        return cleaned
+
+    def _clean_uncached(text: str, where: str) -> str:
+        original = text
 
         # Strip frontend thinking-panel markers first: unlike the paste
         # detectors below, this applies at any length (a marker is ~20

@@ -200,10 +200,10 @@ def _active_identifier_index() -> Optional[set]:
     """Every stable identifier named by an active memory, for the conflict
     guard above.  Built once per sweep."""
     try:
-        from app.storage.memory import get_memory_storage
+        from app.storage.memory import get_memory_storage, read_only_memories
         from app.utils.memory_identifiers import extract_identifiers
         out: set = set()
-        for m in get_memory_storage().list_memories(status="active"):
+        for m in read_only_memories(get_memory_storage(), status="active"):
             out.update(extract_identifiers(m.content or ""))
         return out
     except Exception as e:
@@ -326,10 +326,10 @@ def _make_active_embedding_lookup():
     aren't available.  Returns a callable: proposal -> max cosine."""
     try:
         from app.services.embedding_service import get_embedding_cache
-        from app.storage.memory import get_memory_storage
+        from app.storage.memory import get_memory_storage, read_only_memories
         cache = get_embedding_cache()
         store = get_memory_storage()
-        active_ids = [m.id for m in store.list_memories(status="active")]
+        active_ids = [m.id for m in read_only_memories(store, status="active")]
     except Exception as e:
         logger.debug(f"Lifecycle: redundancy check unavailable: {e}")
         return lambda _proposal: 0.0

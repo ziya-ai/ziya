@@ -127,7 +127,9 @@ def get_memory_activation_directive() -> str:
     try:
         from app.storage.memory import get_memory_storage
         store = get_memory_storage()
-        count = len(store.list_memories(status="active"))
+        # A count from the raw records: list_memories validates every one
+        # (~70 ms for 7,000 on every turn) to answer "is there any".
+        count = store.count()["by_status"].get("active", 0)
     except Exception:
         count = 0
 
@@ -426,10 +428,12 @@ def get_memory_prompt_sections(query_texts=None, conversation_id=None) -> "tuple
         return "", ""
 
     try:
-        from app.storage.memory import get_memory_storage
+        from app.storage.memory import get_memory_storage, read_only_memories
         from app.storage.proposals import get_proposals_store
         store = get_memory_storage()
-        memories = store.list_memories(status="active")
+        # Read only: the shared validated list, not 7,000 objects built
+        # again on every turn (app/storage/memory.py).
+        memories = read_only_memories(store, status="active")
         # Count the probationary queue (what the lifecycle engine actually
         # adjudicates), not the legacy proposals.json remnant.
         try:

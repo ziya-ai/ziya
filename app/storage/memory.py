@@ -124,6 +124,13 @@ class MemoryStorage:
         # Invalidated on any write operation.
         self._memories_cache: Optional[List[dict]] = None
         self._memories_cache_mtime: float = 0
+        # (raw list, its records validated): see list_memories_shared.  Held
+        # against the identity of the raw cache, so a reload (any write, or
+        # the file changing on disk) rebuilds it.
+        self._validated: Optional[Tuple[List[dict], List[Memory]]] = None
+        # (raw list, id -> its record): what get() looks memories up in.
+        # Rebuilt, like _validated, when the raw cache is reloaded.
+        self._raw_index: Optional[Tuple[List[dict], Dict[str, dict]]] = None
 
     # -- File paths ----------------------------------------------------------
 
@@ -232,11 +239,44 @@ class MemoryStorage:
             results.append(Memory(**m))
         return results
 
+    def list_memories_shared(self, status: Optional[str] = "active") -> List[Memory]:
+        """``list_memories(status=...)`` for callers that only READ the result.
+
+        The objects are validated once per load of the store and shared by
+        every caller until the file changes, so they must not be modified:
+        a field set or a list appended to changes what every later caller
+        sees, without being saved.  Anything that edits uses list_memories.
+        They are SharedMemory, so setting a field raises; a list inside one
+        can still be edited (tests/test_memory_and_sanitizer_caches.py
+        checks the read-only callers do not).
+        Validating every memory took about 70 ms for 7,000, on every turn's
+        prompt, every extraction and every maintenance check (stall reports
+        of 2026-12-06).  Copies would not help: copying one is slower than
+        validating it.
+        """
+        raw = self._load_memories()
+        held = self._validated
+        if held is None or held[0] is not raw:
+            held = (raw, [SharedMemory(**m) for m in raw])
+            self._validated = held
+        return [m for m in held[1] if not status or m.status == status]
+
     def get(self, memory_id: str) -> Optional[Memory]:
-        for m in self._load_memories():
-            if m.get("id") == memory_id:
-                return Memory(**m)
-        return None
+        # By index: a scan of the store per call made callers that look up
+        # each ref of a node (REM's maturity gate, on the event loop)
+        # quadratic in the store's size (stall report of 2026-12-06).
+        raw = self._load_memories()
+        held = self._raw_index
+        if held is None or held[0] is not raw:
+            index: Dict[str, dict] = {}
+            for m in raw:
+                mid = m.get("id")
+                if mid is not None and mid not in index:   # first wins, as the scan did
+                    index[mid] = m
+            held = (raw, index)
+            self._raw_index = held
+        m = held[1].get(memory_id)
+        return Memory(**m) if m is not None else None
 
     @_rmw_locked('_memories_file')
     def save(self, memory: Memory) -> Memory:
@@ -1182,6 +1222,24 @@ class MemoryStorage:
 # -- Singleton ---------------------------------------------------------------
 
 _instance: Optional[MemoryStorage] = None
+
+
+class SharedMemory(Memory):
+    """A memory from ``list_memories_shared``: one object seen by every
+    reader, so setting a field raises instead of changing what the others
+    see.  Still a Memory (isinstance, model_dump).  To change one, build a
+    Memory from ``model_dump()`` or use ``list_memories``."""
+    model_config = {**Memory.model_config, "frozen": True}
+
+
+def read_only_memories(store: Any, status: Optional[str] = "active") -> List[Memory]:
+    """The store's memories for a caller that does not modify them: the
+    shared list for a MemoryStorage, else ``list_memories``.  Checked by
+    type, not by attribute: a test double such as a MagicMock answers to
+    every attribute, and would hand back an empty list."""
+    if isinstance(store, MemoryStorage):
+        return store.list_memories_shared(status=status)
+    return store.list_memories(status=status)
 
 
 def get_memory_storage() -> MemoryStorage:
