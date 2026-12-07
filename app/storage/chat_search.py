@@ -158,9 +158,11 @@ def _read_chat_data(chat_file: Path) -> Optional[dict]:
         if not raw:
             return None
         from app.utils.encryption import is_encrypted, get_encryptor
+        from app.utils.background_pace import loads
         if is_encrypted(raw):
             raw = get_encryptor().decrypt(raw)
-        data = json.loads(raw)
+        # Paced on the warm-up thread only (app/utils/background_pace.py).
+        data = loads(raw)
         return data if isinstance(data, dict) else None
     except Exception as exc:
         logger.debug(f"chat_search: skipping {chat_file}: {exc}")

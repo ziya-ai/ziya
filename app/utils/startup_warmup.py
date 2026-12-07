@@ -124,16 +124,42 @@ def warm_summary_caches(ziya_home: Path) -> Dict[str, object]:
     return stats
 
 
-def _run_all(ziya_home: Path, integrity_check: Optional[Callable[[Path], object]]) -> None:
-    try:
-        warm_summary_caches(ziya_home)
-    except Exception as exc:  # noqa: BLE001 — never let the thread die loudly
-        logger.warning("chat summary warm-up failed (non-fatal): %s", exc)
-    if integrity_check is not None:
+def warm_search_index(ziya_home: Path) -> int:
+    """Build the chat search index for every project, so the first search
+    after a start does not read every chat itself (two searches were doing
+    that, in pure Python, during a stall report of 2026-12-06).  Returns
+    the number of chats indexed."""
+    from app.utils import chat_search_index as csi
+    if not csi.is_enabled():
+        return 0
+    index, n = csi.get_index(), 0
+    t0 = time.perf_counter()
+    for project_dir in iter_project_dirs(ziya_home):
         try:
-            integrity_check(ziya_home)
+            n += index.warm(ziya_home / "projects", project_dir.name)
+        except Exception as exc:  # noqa: BLE001 — one bad project must not stop the rest
+            logger.warning("search index warm-up failed for %s: %s", project_dir.name, exc)
+    logger.info("chat search index warm: %d chats in %dms",
+                n, round((time.perf_counter() - t0) * 1000))
+    return n
+
+
+def _run_all(ziya_home: Path, integrity_check: Optional[Callable[[Path], object]]) -> None:
+    from app.utils.background_pace import paced
+    with paced():
+        try:
+            warm_summary_caches(ziya_home)
+        except Exception as exc:  # noqa: BLE001 — never let the thread die loudly
+            logger.warning("chat summary warm-up failed (non-fatal): %s", exc)
+        try:
+            warm_search_index(ziya_home)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("chat-integrity startup check skipped: %s", exc)
+            logger.warning("chat search index warm-up failed (non-fatal): %s", exc)
+        if integrity_check is not None:
+            try:
+                integrity_check(ziya_home)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat-integrity startup check skipped: %s", exc)
 
 
 def start_background_warmup(

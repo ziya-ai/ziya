@@ -329,6 +329,9 @@ def _enrich_related_tags(store, memory) -> List[str]:
 
         new_tags = set(t.lower() for t in memory.tags)
         enriched_ids = []
+        # tags to add, by memory id; written below in one store write
+        # (a save() per neighbour rewrote the whole store each time).
+        additions: Dict[str, List[str]] = {}
 
         for target_id, score in similar:
             if score < TAG_ENRICHMENT_MIN_SIMILARITY:
@@ -343,10 +346,23 @@ def _enrich_related_tags(store, memory) -> List[str]:
 
             if new_for_target and len(existing_tags) < 6:
                 # Add up to 2 new tags to avoid tag explosion
-                to_add = list(new_for_target)[:2]
-                target_mem.tags = list(set(target_mem.tags + to_add))
-                store.save(target_mem)
+                additions[target_id] = list(new_for_target)[:2]
                 enriched_ids.append(target_id)
+
+        if additions:
+            patch_many = getattr(store, "patch_many", None)
+            if patch_many is not None:
+                def _adder(to_add: List[str]):
+                    def apply(rec: dict) -> None:
+                        rec["tags"] = list(set((rec.get("tags") or []) + to_add))
+                    return apply
+                patch_many({mid: _adder(tags) for mid, tags in additions.items()})
+            else:
+                for mid, to_add in additions.items():
+                    target_mem = store.get(mid)
+                    if target_mem:
+                        target_mem.tags = list(set(target_mem.tags + to_add))
+                        store.save(target_mem)
 
         if enriched_ids:
             logger.info(
@@ -443,12 +459,17 @@ def maybe_divide_node(store, node_id: str) -> List[str]:
         node.children.append(child_id)
     store.save_mindmap_node(node)
 
-    # Update migrated memories' scope.domain_node
-    for mid in best_mids:
-        m = store.get(mid)
-        if m:
-            m.scope.domain_node = child_id
-            store.save(m)
+    # Update migrated memories' scope.domain_node, in one store write.
+    # A save() per memory rewrote the whole store (12.7 MB) each time.
+    set_domain = getattr(store, "_set_domain_nodes", None)
+    if set_domain is not None:
+        set_domain({mid: child_id for mid in set(best_mids)})
+    else:
+        for mid in best_mids:
+            m = store.get(mid)
+            if m:
+                m.scope.domain_node = child_id
+                store.save(m)
 
     logger.info(
         f"🔀 CELL_DIVISION: Split '{node_id}' → new child '{child_id}' "
@@ -745,9 +766,10 @@ def stamp_interference_scores(store) -> Dict[str, Any]:
 
 def find_stale_memories(store, days: int = STALE_DAYS) -> List[dict]:
     """Return memories not accessed in the last N days."""
+    from app.storage.memory import read_only_memories
     cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
     stale = []
-    for m in store.list_memories(status="active"):
+    for m in read_only_memories(store, status="active"):
         if m.last_accessed < cutoff:
             stale.append({
                 "id": m.id,
@@ -761,9 +783,10 @@ def find_stale_memories(store, days: int = STALE_DAYS) -> List[dict]:
 
 def get_review_summary(store) -> Dict[str, any]:
     """Build a review summary: stale memories, large nodes, orphan memories."""
+    from app.storage.memory import read_only_memories
     stale = find_stale_memories(store)
     nodes = store.list_mindmap_nodes()
-    memories = store.list_memories()
+    memories = read_only_memories(store, status="active")
 
     # Find oversized nodes (close to or exceeding threshold)
     large_nodes = [

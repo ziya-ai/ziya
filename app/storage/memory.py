@@ -903,18 +903,45 @@ class MemoryStorage:
         nodes = self._load_mindmap()
         if not nodes:
             return None
-        proj_by_id, coll = self._provenance(nodes=nodes) if _prov is None else _prov
-        ranked = self._rank_placement(memory, nodes, proj_by_id, coll)
-        if not ranked:
+        best_id, added = self._place_in(memory, nodes, _prov)
+        if best_id is None:
             return None
-        best_id = ranked[0][2]
-        if memory.id not in nodes[best_id].get("memory_refs", []):
-            nodes[best_id].setdefault("memory_refs", []).append(memory.id)
+        if added:
             self._save_mindmap(nodes)
         # Also update the memory's scope.domain_node
         memory.scope.domain_node = best_id
         self.save(memory)
         return best_id
+
+    def _place_in(self, memory: Memory, nodes: Dict[str, dict],
+                  _prov: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None
+                  ) -> Tuple[Optional[str], bool]:
+        """Rank ``memory`` against ``nodes`` and add its ref to the best one,
+        in ``nodes`` only (nothing is saved).  Returns the node id (None: no
+        match) and whether a ref was added."""
+        if not memory.tags:
+            return None, False
+        proj_by_id, coll = self._provenance(nodes=nodes) if _prov is None else _prov
+        ranked = self._rank_placement(memory, nodes, proj_by_id, coll)
+        if not ranked:
+            return None, False
+        best_id = ranked[0][2]
+        if memory.id in nodes[best_id].get("memory_refs", []):
+            return best_id, False
+        nodes[best_id].setdefault("memory_refs", []).append(memory.id)
+        return best_id, True
+
+    def _set_domain_nodes(self, dest: Dict[str, str]) -> int:
+        """Set ``scope.domain_node`` on each stored record named in ``dest``,
+        in one write, on the records as stored now (patch_many)."""
+        def setter(node_id: str):
+            def apply(rec: dict) -> None:
+                scope = rec.get("scope")
+                if not isinstance(scope, dict):
+                    scope = rec["scope"] = {}
+                scope["domain_node"] = node_id
+            return apply
+        return self.patch_many({mid: setter(nid) for mid, nid in dest.items()})
 
     @staticmethod
     def _move_ref(nodes: Dict[str, dict], mid: str, src: str, dst: str) -> None:
@@ -995,11 +1022,9 @@ class MemoryStorage:
                 moved[m] = nid
         if moved:
             self._save_mindmap(nodes)
-            for mid, dst in moved.items():
-                mem = self.get(mid)
-                if mem and mem.scope.domain_node != dst:
-                    mem.scope.domain_node = dst
-                    self.save(mem)
+            # One write for every move; a save() per memory rewrote the
+            # whole store each time (as passes 2 and 2b did).
+            self._set_domain_nodes(moved)
         return len(moved)
 
     def _detach_from_mindmap(self, memory_id: str) -> int:
@@ -1050,26 +1075,44 @@ class MemoryStorage:
         active_ids = {m.get("id") for m in active_rows}
 
         # 1. Dangling refs (and children entries pointing at missing nodes).
+        #    Written only when something changed: repair runs after every
+        #    memory save, and wrote the mind-map twice on a clean store.
+        dirty = False
         for n in nodes.values():
             refs = n.get("memory_refs", [])
             kept = [r for r in refs if r in active_ids]
             result["dangling_refs_removed"] += len(refs) - len(kept)
+            children = n.get("children", [])
+            kept_children = [c for c in children if c in nodes]
+            if len(kept) != len(refs) or len(kept_children) != len(children):
+                dirty = True
             n["memory_refs"] = kept
-            n["children"] = [c for c in n.get("children", []) if c in nodes]
-        self._save_mindmap(nodes)
+            n["children"] = kept_children
+        if dirty:
+            self._save_mindmap(nodes)
 
         # 1b. Duplicate roots.
         result["roots_merged"] = self._merge_duplicate_roots(nodes)
-        self._save_mindmap(nodes)
+        if result["roots_merged"]:
+            self._save_mindmap(nodes)
 
         # 2. Place unplaced active memories.
+        #    In memory, then one write of each file.  Placing one at a time
+        #    rewrote the whole memory store per memory (12.7 MB, 6,965
+        #    memories; stall report of 2026-12-06).
         prov = self._provenance(active_rows, nodes)
         proj_by_id, coll = prov
         placed_ids = {r for n in nodes.values() for r in n.get("memory_refs", [])}
+        placements: Dict[str, str] = {}
         for row in active_rows:
             if row.get("id") not in placed_ids:
-                if self.place_memory_in_mindmap(Memory(**row), _prov=prov):
+                best_id, _added = self._place_in(Memory(**row), nodes, prov)
+                if best_id is not None:
+                    placements[row["id"]] = best_id
                     result["placed"] += 1
+        if placements:
+            self._save_mindmap(nodes)
+            self._set_domain_nodes(placements)
 
         from app.utils.memory_collections import CATCH_ALL_NODE_IDS
         # 2b. Rebalance.  Decisions are made against one snapshot so the
@@ -1118,11 +1161,8 @@ class MemoryStorage:
             nodes[dst].setdefault("memory_refs", []).append(mid)
         if moves:
             self._save_mindmap(nodes)
-            for mid, _src, dst in moves:
-                mem = self.get(mid)
-                if mem and mem.scope.domain_node != dst:
-                    mem.scope.domain_node = dst
-                    self.save(mem)
+            # One write for every move (was one full store rewrite each).
+            self._set_domain_nodes({mid: dst for mid, _src, dst in moves})
         result["rebalanced"] = len(moves)
 
         # 2c. Collection split.

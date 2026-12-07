@@ -172,6 +172,9 @@ class ChatSearchIndex:
                         cur.bitmap is None
                         and now - cur.failed_at > UNREADABLE_RETRY_S)
                     if stale:
+                        # A pause on the paced warm-up thread; nothing elsewhere.
+                        from app.utils.background_pace import checkpoint
+                        checkpoint()
                         n_read += 1
                         data = _read_chat_data(Path(key))
                         if data:
@@ -218,6 +221,14 @@ class ChatSearchIndex:
         logger.debug(f"chat_search_index: {len(out)}/{len(keys)} candidates for "
                      f"{query!r} in {(time.perf_counter() - t0) * 1000:.0f}ms")
         return out
+
+    def warm(self, projects_dir: Path, project_id: str) -> int:
+        """Index one project's chats ahead of the first search (the startup
+        warm-up).  One project per lock hold, so a search arriving
+        meanwhile waits for one project, not every one.  Returns the
+        number of chats in scope."""
+        with self._lock:
+            return len(self._refresh(projects_dir, project_id, False))
 
 
 _INDEX = ChatSearchIndex()
