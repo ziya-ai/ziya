@@ -278,7 +278,7 @@ def validate_run_command(
             target = os.path.realpath(head)
             if target == root or target.startswith(root + os.sep):
                 return argv[:1] + _validate_run_args(
-                    _basename(head), tail, source=source
+                    _launcher_name(head), tail, source=source
                 )
         except OSError:
             pass
@@ -296,7 +296,7 @@ def validate_run_command(
     toolbox_target = _resolve_toolbox_tool(head)
     if toolbox_target:
         return [toolbox_target] + _validate_run_args(
-            _basename(toolbox_target), tail, source=source
+            _launcher_name(toolbox_target), tail, source=source
         )
 
     raise RegistryCommandRejected(

@@ -19,6 +19,7 @@ module fails to import against unpatched code.
 """
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -227,6 +228,24 @@ class TestRunArgCodeExecution:
     def test_non_string_run_arg_rejected(self):
         with pytest.raises(RegistryCommandRejected):
             validate_run_command("npx", source=SRC, args=[{"evil": True}])
+
+    def test_install_dir_interpreter_keeps_its_arg_guard_on_windows(
+        self, tmp_path, monkeypatch
+    ):
+        """<install_dir>\\python.exe is python to the guard: -c stays refused.
+        Windows is simulated by sys.platform."""
+        install_dir = tmp_path / "svc"
+        install_dir.mkdir()
+        exe = install_dir / "python.exe"
+        exe.write_text("")
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert validate_run_command(
+            str(exe), source=SRC, install_dir=install_dir, args=["-m", "server"]
+        ) == [str(exe), "-m", "server"]
+        with pytest.raises(RegistryCommandRejected):
+            validate_run_command(
+                str(exe), source=SRC, install_dir=install_dir, args=["-c", "evil()"]
+            )
 
 
 # ---------------------------------------------------------------------------
