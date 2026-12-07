@@ -187,3 +187,59 @@ def test_a_parked_loop_is_not_reported_as_a_full_executor_on_uvloop():
     assert len(reports) == 1, reports
     assert "event loop did not run a callback" in reports[0]
     assert "default executor" not in reports[0].split("\n", 1)[0]
+
+
+# ── what the process was doing while the loop did not answer ─────────────
+# Stall report 2026-12-06: the loop thread had no Python frame, so the
+# stacks could not say whether it was waiting for the GIL or blocked
+# outside Python.
+
+def _stalled_report(block):
+    """The report for a loop parked by ``block()`` for about 0.8 s."""
+    import re
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        reports, emit = _collect()
+        wd = sw.StallWatchdog(loop, threshold_s=0.2, emit=emit, ping_interval_s=0.05,
+                              main_ident=threading.get_ident()).start()
+        try:
+            await asyncio.sleep(0.2)
+            block()
+            await asyncio.sleep(0.4)
+        finally:
+            wd.stop()
+        return reports
+
+    reports = asyncio.run(main())
+    assert len(reports) == 1, reports
+    m = re.search(r"\nprocess CPU: ([\d.]+)s in the ([\d.]+)s before this report; "
+                  r"longest garbage collection in that time: (.+)\n", reports[0])
+    assert m, reports[0][:400]
+    assert reports[0].index("process CPU:") < reports[0].index("--- thread")
+    return float(m.group(1)), float(m.group(2)), m.group(3)
+
+
+def test_the_report_tells_an_idle_stall_from_a_cpu_bound_one():
+    def spin():
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            sum(range(2000))
+
+    idle_cpu, idle_wall, _ = _stalled_report(lambda: time.sleep(0.8))
+    busy_cpu, busy_wall, _ = _stalled_report(spin)
+    assert idle_wall >= 0.2 and busy_wall >= 0.2
+    assert idle_cpu <= 0.1                          # blocked outside Python
+    assert busy_cpu >= 0.5 * busy_wall              # Python held the GIL
+
+
+def test_the_report_names_a_garbage_collection_in_the_window():
+    import gc
+    _, _, quiet = _stalled_report(lambda: time.sleep(0.8))
+    assert quiet == "none"                          # control: none ran
+    # At the start of the stall: the report is written once the threshold
+    # passes, so a collection after that belongs to no report.
+    _, _, collected = _stalled_report(lambda: (gc.collect(), time.sleep(0.8)))
+    assert collected.endswith("(generation 2)") and " ms " in collected
+    # The callback is removed when the watchdog stops.
+    assert not any(isinstance(cb, sw.GcPauses) for cb in gc.callbacks)

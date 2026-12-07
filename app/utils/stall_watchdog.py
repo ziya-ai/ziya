@@ -27,19 +27,65 @@ yields every switch interval.  It therefore cannot crash the process and
 cannot miss the cases that matter.
 
 Enabled by ``ZIYA_STALL_DUMP=<seconds>`` (the threshold); unset = off.
+Each report is logged and also appended to ``<ZIYA_HOME>/logs/stalls.log``
+(see ``append_report``), with a header naming the time, pid and build, so
+reports need not be copied out of the console.
 """
 from __future__ import annotations
 
 import asyncio
+import gc
+import os
 import sys
 import threading
 import time
 import traceback
+from collections import deque
+from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from app.utils.logging_utils import logger
 
 PING_INTERVAL_S = 1.0
+STALL_LOG_NAME = "stalls.log"
+# At this size the log is renamed to stalls.log.1 (replacing an older one).
+STALL_LOG_MAX_BYTES = 20 * 1024 * 1024
+
+
+def stall_log_path() -> Path:
+    from app.utils.paths import get_ziya_home
+    return Path(get_ziya_home()) / "logs" / STALL_LOG_NAME
+
+
+def _build() -> str:
+    try:
+        from importlib.metadata import version
+        return version("ziya")
+    except Exception:  # noqa: BLE001 -- a header field, never a failure
+        return "?"
+
+
+def append_report(text: str, path: Optional[Path] = None,
+                  max_bytes: int = STALL_LOG_MAX_BYTES) -> Optional[Path]:
+    """Append one report to the stall log; returns the path, or None when it
+    could not be written (the report is still logged).  One write per
+    report, with O_APPEND, so servers sharing a home do not interleave."""
+    try:
+        path = Path(path) if path is not None else stall_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size >= max_bytes:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except FileNotFoundError:
+            pass
+        header = (f"===== {time.strftime('%Y-%m-%dT%H:%M:%S%z')} pid={os.getpid()} "
+                  f"build={_build()} exe={sys.executable}\n")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(header + text.rstrip("\n") + "\n\n")
+        return path
+    except Exception:  # noqa: BLE001 -- the watchdog must never raise
+        return None
 
 
 def executor_census(loop) -> Dict[str, Optional[int]]:
@@ -77,17 +123,55 @@ def format_all_stacks(main_ident: Optional[int] = None) -> str:
     return "\n".join(out)
 
 
+class GcPauses:
+    """How long recent garbage collections took, from ``gc.callbacks``.
+
+    A collection holds the GIL from start to end, in whichever thread's
+    allocation triggered it.  While it runs the loop cannot run a callback
+    and no thread's stack shows it: the loop thread has no Python frame and
+    the collecting thread is shown at an ordinary line (stall report of
+    2026-12-06, which could not be attributed).
+
+    Wall time is not collecting time: finalizers run inside the collection,
+    and one that releases the GIL waits to get it back.  A 7,830 ms
+    "generation 0" collection was reported among ~300 threads (2026-12-07),
+    so the collecting thread's own CPU time is recorded beside it.
+    """
+
+    def __init__(self) -> None:
+        self._started: Optional[tuple] = None     # (monotonic, thread_time)
+        self._pauses: deque = deque(maxlen=256)   # (ended_at, seconds, generation, cpu)
+
+    def __call__(self, phase: str, info: Dict) -> None:
+        now = time.monotonic()
+        if phase == "start":
+            self._started = (now, time.thread_time())
+        elif self._started is not None:
+            began, cpu = self._started
+            self._pauses.append((now, now - began, info.get("generation"),
+                                 time.thread_time() - cpu))
+            self._started = None
+
+    def longest_since(self, since: float) -> Optional[tuple]:
+        """``(seconds, generation, cpu_seconds)`` of the longest collection
+        that ended at or after ``since``; None when there was none."""
+        hits = [(secs, gen, cpu) for ended, secs, gen, cpu in list(self._pauses) if ended >= since]
+        return max(hits, key=lambda h: h[0]) if hits else None
+
+
 class StallWatchdog:
     """See module docstring.  ``emit`` receives the report text (test seam)."""
 
     def __init__(self, loop, threshold_s: float, *,
                  emit: Optional[Callable[[str], None]] = None,
                  ping_interval_s: float = PING_INTERVAL_S,
-                 main_ident: Optional[int] = None):
+                 main_ident: Optional[int] = None,
+                 log_path: Optional[Path] = None):
         self.loop = loop
         self.threshold = float(threshold_s)
         self.ping_interval = ping_interval_s
-        self.emit = emit or (lambda text: logger.warning(text))
+        self.log_path = log_path
+        self.emit = emit or self._default_emit
         self.main_ident = main_ident if main_ident is not None else threading.main_thread().ident
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -96,14 +180,25 @@ class StallWatchdog:
         # "started" flag and the time the loop handed it to the executor.
         self._probe_done: Optional[threading.Event] = None
         self._probe_submitted: Optional[float] = None
+        self._gc = GcPauses()
 
     def start(self) -> "StallWatchdog":
+        gc.callbacks.append(self._gc)
         self._thread = threading.Thread(target=self._run, name="ziya-stall-watchdog", daemon=True)
         self._thread.start()
         return self
 
     def stop(self) -> None:
         self._stop.set()
+        try:
+            gc.callbacks.remove(self._gc)
+        except ValueError:
+            pass
+
+    def _default_emit(self, text: str) -> None:
+        """Log the report and append it to the stall log."""
+        where = append_report(text, self.log_path)
+        logger.warning(text + (f"\n(appended to {where})" if where else ""))
 
     # -- internals -------------------------------------------------------
 
@@ -154,10 +249,19 @@ class StallWatchdog:
     def _run(self) -> None:
         in_episode = False
         saturated_since: Optional[float] = None
+        mark = (time.monotonic(), time.process_time())
         while not self._stop.wait(self.ping_interval):
             if self.loop.is_closed():
                 return
+            # The window the report describes: CPU the whole process used
+            # in it tells a loop starved of the GIL (about one CPU-second
+            # per second) from one blocked outside Python (about none).
+            # It starts when the previous ping ended, not when this one is
+            # sent: a collection that holds the GIL also holds up this
+            # thread's wake-up, and would end before a later start.
+            window_start, cpu_start = mark
             latency = self._ping()
+            mark = (time.monotonic(), time.process_time())
             census = executor_census(self.loop)
             depth, live, mx = census["queue_depth"], census["live_threads"], census["max_workers"]
             saturated = bool(depth) and live is not None and mx is not None and live >= mx
@@ -193,9 +297,18 @@ class StallWatchdog:
             shown = census if mx is not None else (
                 f"not readable on this loop (uvloop); a probe job waited "
                 f"{probe_wait:.0f}s to start")
+            wall = time.monotonic() - window_start
+            cpu = time.process_time() - cpu_start
+            pause = self._gc.longest_since(window_start)
+            collected = ("none" if pause is None else
+                         f"{pause[0] * 1000:.0f} ms, {pause[2] * 1000:.0f} ms of it CPU in "
+                         f"the collecting thread (generation {pause[1]})")
             self.emit(
                 "⏱️  STALL: " + "; ".join(why)
-                + f"\nexecutor: {shown}\n" + format_all_stacks(self.main_ident)
+                + f"\nexecutor: {shown}"
+                + f"\nprocess CPU: {cpu:.1f}s in the {wall:.1f}s before this report; "
+                  f"longest garbage collection in that time: {collected}\n"
+                + format_all_stacks(self.main_ident)
             )
 
 
@@ -214,5 +327,6 @@ def start_from_env(loop) -> Optional[StallWatchdog]:
         return None
     wd = StallWatchdog(loop, threshold).start()
     logger.info(f"⏱️  stall watchdog armed: dumps all thread stacks when the loop or "
-                f"the to_thread executor is stuck for {threshold:.0f}s")
+                f"the to_thread executor is stuck for {threshold:.0f}s; reports are "
+                f"appended to {stall_log_path()}")
     return wd
