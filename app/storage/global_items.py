@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import List
 
 from app.utils.logging_utils import logger
+from app.utils import background_pace
 from ..models.chat import Chat, ChatSummary
 from ..models.group import ChatGroup
 from .beads import count_open_beads_for_conversation
@@ -240,7 +241,7 @@ def collect_global_chats(
                 t_read += time.perf_counter() - t_r
 
                 t_p = time.perf_counter()
-                data = json.loads(raw)
+                data = background_pace.loads(raw)
                 own_g = bool(data.get("isGlobal"))
                 grp_id = data.get("groupId")
                 if not (own_g or (grp_id is not None and grp_id in eff_groups)):
@@ -344,7 +345,7 @@ def collect_global_chat_summaries(
                 t_read += time.perf_counter() - t_r
 
                 t_p = time.perf_counter()
-                data = json.loads(raw)
+                data = background_pace.loads(raw)
                 own_g = bool(data.get("isGlobal"))
                 grp_id = data.get("groupId")
                 if not (own_g or (grp_id is not None and grp_id in eff_groups)):

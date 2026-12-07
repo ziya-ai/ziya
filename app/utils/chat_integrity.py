@@ -54,9 +54,10 @@ def _read_json_maybe_encrypted(path: Path) -> Optional[dict]:
         return None
     try:
         from app.utils.encryption import is_encrypted, get_encryptor
+        from app.utils.background_pace import loads
         if is_encrypted(raw):
             raw = get_encryptor().decrypt(raw)
-        data = json.loads(raw)
+        data = loads(raw)
         return data if isinstance(data, dict) else None
     except Exception as exc:  # noqa: BLE001 — unreadable file is non-fatal
         logger.debug("chat_integrity: skipping unreadable %s: %s", path, exc)

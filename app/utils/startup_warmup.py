@@ -30,9 +30,13 @@ A single daemon thread, started from the lifespan and never awaited, that:
    visited);
 3. THEN runs the chat-integrity check, off the blocking path.
 
-Task-run reconciliation deliberately stays synchronous in the lifespan: it is
-small (a few thousand tiny files) and clients must never observe a stranded
-"running" row, so it is not moved here.
+The whole thread is paced (app/utils/background_pace.py): it sleeps after
+each large parse, so the event loop is not starved of the GIL while it runs
+(stall report of 2026-12-06, where 13 MCP connects waited 4 s behind it).
+
+Task-run reconciliation is not moved here: clients must never observe a
+stranded "running" row, so the lifespan awaits it, in a worker thread,
+before serving.  It is not paced, because startup waits for it.
 
 Cache entries are per-file and self-heal on mtime/size change, so a request
 that races the warm-up sees a partially warm cache and simply does the

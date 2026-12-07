@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from app.utils.file_locking import lock_exclusive, unlock
 from app.utils.logging_utils import logger
 from app.utils.paths import validate_relative_path
+from app.utils import background_pace
 
 
 def _sanitize_surrogates(obj):
@@ -82,12 +83,13 @@ class BaseStorage(ABC, Generic[T]):
 
             # Auto-detect encrypted vs plaintext
             from app.utils.encryption import is_encrypted, get_encryptor
+            # Paced on a background scan's thread (app/utils/background_pace.py).
             if is_encrypted(raw):
                 encryptor = get_encryptor()
                 plaintext = encryptor.decrypt(raw)
-                result = json.loads(plaintext)
+                result = background_pace.loads(plaintext)
             else:
-                result = json.loads(raw)
+                result = background_pace.loads(raw)
             if not isinstance(result, dict):
                 logger.error(
                     f"Corrupt data in {filepath}: expected a JSON object, "
