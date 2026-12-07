@@ -16,6 +16,13 @@ def _normalize_path(path: str) -> str:
         return path
     return str(Path(path).resolve())
 
+# Settings for which an explicit null in an update means "cleared".  For the
+# rest a null is skipped, so a client sending a stale copy of the whole
+# settings object cannot erase them.  These two are cleared with null by the
+# composer chip's × (researchPreference) and the model dialog (modelPreference).
+_CLEARABLE_SETTINGS = frozenset({"modelPreference", "researchPreference"})
+
+
 class ProjectStorage(BaseStorage[Project]):
     """Storage for projects."""
     
@@ -233,7 +240,7 @@ class ProjectStorage(BaseStorage[Project]):
                 # contextManagement is being updated).
                 existing = project.settings.model_dump()
                 for sk, sv in value.items():
-                    if sv is not None:
+                    if sv is not None or sk in _CLEARABLE_SETTINGS:
                         existing[sk] = sv
                 project.settings = ProjectSettings(**existing)
             elif key == 'path' and value is not None:
