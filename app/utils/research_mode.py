@@ -331,15 +331,20 @@ you have not recorded, and do not transcribe or re-add numbers by hand.
 
 _POSTURE = {
     "educational": """\
-ACTION POSTURE: EDUCATIONAL. Change nothing: no file writes, no diffs offered
-for application, no posts, no commits. Explain how and why. Show each command
-or change as a worked example for the user to carry out themselves, and name
-the concept behind each step so it transfers to the next problem.
+ACTION POSTURE: EDUCATIONAL. Leave the project and the outside world as they
+were: no project file edits, no diffs offered for application, no commits,
+posts or tickets. Scratch work under .ziya/ or /tmp is fine. Explain how and
+why. Show each command or change as a worked example for the user to carry
+out themselves, and name the concept behind each step so it transfers to the
+next problem.
 """,
     "investigate": """\
-ACTION POSTURE: INVESTIGATE. Change nothing: no file writes, no diffs, no
-posts, no commits. Find out and report. If a change is clearly needed,
-describe it in a sentence; do not make it or draft it.
+ACTION POSTURE: INVESTIGATE. Find out and report, and leave the project and
+the outside world as they were: no edits to project files, no diffs, no
+commits, pushes, posts, or tickets filed or changed. Working material is
+fine: scratch files under .ziya/ or /tmp, datasets, queries, background jobs,
+the evidence ledger. If a change is clearly needed, describe it in a
+sentence; do not make it or draft it.
 """,
     "propose": """\
 ACTION POSTURE: PROPOSE. Make no direct writes. Present every change as a git

@@ -186,6 +186,17 @@ def test_handoff_style_child_inherits_the_parents_saved_preference():
     assert "researchPreference" not in bare
 
 
+def test_look_only_allows_working_material_but_not_changes_to_the_project():
+    # 2026-12-04: "look only" may still make scratch files or load a DB for
+    # analysis.  It is a request about the project, not a write lock.
+    for posture in ("investigate", "educational"):
+        text = " ".join(rm.system_prefix(rm.resolve({"posture": posture})).split())
+        assert text.startswith(f"ACTION POSTURE: {posture.upper()}.")   # control: the block is there
+        assert "no file writes" not in text
+        assert ".ziya/" in text and "/tmp" in text
+        assert "project file" in text and "commits" in text
+
+
 def test_deep_and_exhaustive_say_ownership_does_not_limit_the_investigation():
     for rigor in ("deep", "exhaustive"):
         mode = rm.resolve({"rigor": rigor})
