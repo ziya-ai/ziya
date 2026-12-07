@@ -475,9 +475,11 @@ class ZiyaASTEnhancer:
         estimates = {}
         
         for resolution_name, settings in self.resolution_settings.items():
-            # Temporarily change resolution
-            original_resolution = self.ast_resolution
-            self.ast_resolution = resolution_name
+            # Each level is built by name.  This loop used to set
+            # self.ast_resolution to each level in turn; the 'disabled'
+            # level's ``continue`` skipped the restore, so every later level
+            # saved 'disabled' as the value to restore and the instance was
+            # left disabled.  A turn reading it meanwhile got another level.
             
             # Handle disabled case
             if resolution_name == 'disabled':
@@ -490,7 +492,7 @@ class ZiyaASTEnhancer:
                 continue
             
             # Generate context with this resolution
-            context = self.generate_ast_context()
+            context = self.generate_ast_context(resolution_name)
             token_count = len(context) // 4  # Rough token estimate
             
             estimates[resolution_name] = {
@@ -499,42 +501,69 @@ class ZiyaASTEnhancer:
                 'symbols_per_file': settings['symbols_per_file'],
                 'deps_per_file': settings['deps_per_file']
             }
-            
-            # Restore original resolution
-            self.ast_resolution = original_resolution
         
         self.resolution_estimates = estimates
         self._estimates_cache = estimates
         return estimates
     
-    def generate_ast_context(self) -> str:
+    def generate_ast_context(self, resolution: Optional[str] = None) -> str:
         """
         Generate a compact textual summary of the codebase AST.
 
         Produces one-line-per-symbol output with type signatures,
         grouped by file.  Omits verbose metadata (node/edge counts,
         node-type breakdowns) that waste tokens without helping the model.
+        ``resolution`` names a level; None means the instance's own.
         """
-        if self.ast_resolution == 'disabled':
+        return self._context(resolution, block=True) or ""
+
+    def token_count(self, block: bool = True) -> Optional[int]:
+        """Estimated tokens of the context at the instance's resolution.
+
+        With ``block=False`` (GET /api/ast/status, polled): when another
+        thread is building the context, or the index is being rebuilt, the
+        count of the last context built is returned instead of building
+        one (None before the first).  Seventeen polls waited on the lock
+        behind one build during indexing, each holding a request thread
+        (stall report of 2026-12-06).
+        """
+        ctx = self._context(None, block=block)
+        if ctx is None:
+            last = self._last_context_chars.get(self.ast_resolution)
+            return None if last is None else last // 4
+        return len(ctx) // 4
+
+    def _context(self, resolution: Optional[str], block: bool) -> Optional[str]:
+        """The context text; None when ``block`` is False and it would
+        have to wait for, or start, a build that is not useful now."""
+        resolution = resolution or self.ast_resolution
+        if resolution == 'disabled':
             return ""
         if not self.ast_cache:
             return ""
         if not self.project_ast or not self.project_ast.nodes:
             return ""
-        resolution = self.ast_resolution
         # The lock makes concurrent callers wait for one build instead of
         # each doing their own.
-        with self._context_lock:
+        if not self._context_lock.acquire(blocking=block):
+            return None
+        try:
             anchor = (self.project_ast, len(self.ast_cache))
             held = self._context_anchor
-            if held is None or held[0] is not anchor[0] or held[1] != anchor[1]:
+            stale = held is None or held[0] is not anchor[0] or held[1] != anchor[1]
+            if stale and not block and self._indexing:
+                return None
+            if stale:
                 self._context_cache = {}
                 self._context_anchor = anchor
             cached = self._context_cache.get(resolution)
             if cached is None:
                 cached = self._build_ast_context(resolution)
                 self._context_cache[resolution] = cached
+                self._last_context_chars[resolution] = len(cached)
             return cached
+        finally:
+            self._context_lock.release()
 
     def _build_ast_context(self, resolution: str) -> str:
         """The summary text for one resolution; see generate_ast_context."""
