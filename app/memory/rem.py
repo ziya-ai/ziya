@@ -144,18 +144,15 @@ def _is_mature(node, store) -> Tuple[bool, str]:
     return True, ""
 
 
-def _should_synthesize(node, store) -> bool:
-    """Idempotency check: skip if a recent synthesis already covers this node.
-
-    Compares this node's memory_refs against `relations.elaborates` on
-    existing rem_synthesis memories.  >=80% overlap within the cooldown
-    window means we already synthesized recently.
-    """
-    current_set = set(node.memory_refs)
-    if not current_set:
-        return False
+def _recent_syntheses(store) -> List[Tuple[str, Set[str]]]:
+    """``(id, elaborates)`` of each rem_synthesis memory inside the cooldown
+    window.  What _should_synthesize compares a node against; the same for
+    every node of a pass, so rem_phase finds it once (a synthesis made
+    during the pass is a proposal, not a memory)."""
+    from app.storage.memory import read_only_memories
     cutoff = time.time() - _SYNTHESIS_COOLDOWN_SECONDS
-    for mem in store.list_memories():
+    out: List[Tuple[str, Set[str]]] = []
+    for mem in read_only_memories(store, status="active"):
         if mem.learned_from != "rem_synthesis":
             continue
         try:
@@ -165,13 +162,31 @@ def _should_synthesize(node, store) -> bool:
         if created_t < cutoff:
             continue
         elaborates = set(mem.relations.get("elaborates", []) or [])
-        if not elaborates:
-            continue
+        if elaborates:
+            out.append((mem.id, elaborates))
+    return out
+
+
+def _should_synthesize(node, store,
+                       recent: Optional[List[Tuple[str, Set[str]]]] = None) -> bool:
+    """Idempotency check: skip if a recent synthesis already covers this node.
+
+    Compares this node's memory_refs against `relations.elaborates` on
+    existing rem_synthesis memories.  >=80% overlap within the cooldown
+    window means we already synthesized recently.  ``recent`` is
+    _recent_syntheses(store), when the caller already has it.
+    """
+    current_set = set(node.memory_refs)
+    if not current_set:
+        return False
+    if recent is None:
+        recent = _recent_syntheses(store)
+    for mem_id, elaborates in recent:
         overlap = len(current_set & elaborates) / max(len(current_set), 1)
         if overlap >= _SYNTHESIS_OVERLAP_THRESHOLD:
             logger.debug(
                 f"REM: skipping synthesis for node {node.id} — "
-                f"existing {mem.id} elaborates on {overlap:.0%} of memories"
+                f"existing {mem_id} elaborates on {overlap:.0%} of memories"
             )
             return False
     return True
@@ -393,16 +408,29 @@ async def rem_phase(store) -> Dict[str, Any]:
         "contested": [],
         "errors": [],
     }
+    # Found on the first mature node, then shared by every node of the pass.
+    recent: List[List[Tuple[str, Set[str]]]] = []
+
+    def _gate(node) -> Tuple[bool, str, bool]:
+        # Off the event loop: each ref is a store lookup and the cooldown
+        # check reads every memory (stall report of 2026-12-06).
+        mature, reason = _is_mature(node, store)
+        if not mature:
+            return False, reason, False
+        if not recent:
+            recent.append(_recent_syntheses(store))
+        return True, "", _should_synthesize(node, store, recent[0])
+
     for node in nodes:
         summary["nodes_evaluated"] += 1
         try:
-            mature, reason = _is_mature(node, store)
+            mature, reason, synthesize = await asyncio.to_thread(_gate, node)
             if not mature:
                 logger.debug(f"REM: skipping {node.id} — {reason}")
                 continue
             summary["nodes_mature"] += 1
 
-            if _should_synthesize(node, store):
+            if synthesize:
                 pid = await synthesize_node(node, store)
                 if pid:
                     summary["syntheses_created"] += 1
