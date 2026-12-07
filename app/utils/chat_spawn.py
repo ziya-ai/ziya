@@ -45,6 +45,10 @@ HANDOFF_RATIO = 0.4
 MAX_TITLE_CHARS = 200
 MAX_INSTRUCTION_CHARS = 100_000
 CONTEXT_MODES = ("auto", "full", "handoff")
+# Start order under contention (chat_spawn item ``priority``).  Order only:
+# a running turn is never stopped for a queued one.
+PRIORITIES = ("high", "normal", "low")
+_PRIORITY_RANK = {p: n for n, p in enumerate(PRIORITIES)}
 SPAWNED_BY_FIELD = "spawnedBy"
 
 _HUMAN = ("human", "user")
@@ -230,8 +234,8 @@ async def _start_queued(child_id: str, entry: Dict[str, Any]) -> bool:
 
 
 async def drain_queue(active_ids: Optional[Callable[[], List[str]]] = None) -> List[str]:
-    """Start the queued children a slot is free for, oldest first per
-    lineage.  Returns the ids whose turn was started.  Called when a turn
+    """Start the queued children a slot is free for, highest priority and
+    then oldest first.  Returns the ids whose turn was started.  Called when a turn
     ends (spawn_supervisor.note_turn_end), at the end of a supervisor pass,
     and by the sweep."""
     global _drain_lock
@@ -244,7 +248,10 @@ async def drain_queue(active_ids: Optional[Callable[[], List[str]]] = None) -> L
         counts: Dict[str, int] = {}
         batch = []
         with _admit_lock:
-            for cid, entry in list(_queue.items()):
+            # Highest priority first; sorted is stable, so oldest first
+            # within a priority.
+            for cid, entry in sorted(_queue.items(),
+                                     key=lambda kv: kv[1].get("rank", _PRIORITY_RANK["normal"])):
                 root = entry["root"]
                 if root not in counts:
                     counts[root] = running_for_root(root, live)
@@ -471,13 +478,17 @@ def _clean_items(items: Any) -> List[Dict[str, Any]]:
         if context not in CONTEXT_MODES:
             raise ChatSpawnError(f"item {n}: context must be one of {', '.join(CONTEXT_MODES)}.")
         model = (it.get("model") or "").strip() or None
+        priority = it.get("priority") or "normal"
+        if priority not in PRIORITIES:
+            raise ChatSpawnError(f"item {n}: priority must be one of {', '.join(PRIORITIES)}.")
         try:
             from app.utils.context_budget import clean_brief
             brief = clean_brief(it.get("files"))
         except ValueError as e:
             raise ChatSpawnError(f"item {n}: {e}") from None
         out.append({"title": title, "instruction": instruction.strip(),
-                    "context": context, "model": model, "files": brief})
+                    "context": context, "model": model, "files": brief,
+                    "priority": priority})
     return out
 
 
@@ -641,28 +652,38 @@ async def spawn_children(
     from app.utils.tool_result_store import run_on_store_pool
     await run_on_store_pool(_inherit_retained, children)
 
-    def _commit() -> int:
+    # Start order when not every child fits: highest priority first, then
+    # the order asked for (sorted is stable).
+    rank = {c["id"]: _PRIORITY_RANK[it["priority"]] for c, it in zip(children, clean)}
+    order = sorted(children, key=lambda c: rank[c["id"]])
+
+    def _commit() -> List[Dict[str, Any]]:
         _write_children(project_id, children)
         # Admission.  A lineage that already has children waiting starts
         # none here, so the queue keeps its order; the drain below starts
-        # the oldest if a slot is free.
+        # the first by priority, then age, if a slot is free.
         with _admit_lock:
             _root_cap[root] = max(_root_cap.get(root, 0), max_running)
             waiting = any(q["root"] == root for q in _queue.values())
             running = running_for_root(root, active_ids() if active_ids else None)
             free = 0 if waiting else max(0, _root_cap[root] - running)
-            for child in children[:free]:
+            for child in order[:free]:
                 _track(child["id"], root)
                 _starting.add(child["id"])
-        return min(free, len(children))
+        return order[:free]
 
-    n_now = await asyncio.to_thread(_commit)
+    first = await asyncio.to_thread(_commit)
+    now_ids = {c["id"] for c in first}
+    later = [c for c in children if c["id"] not in now_ids]
 
     def _entry(child: Dict[str, Any]) -> Dict[str, Any]:
         from app.utils.ziya_links import chat_link
-        return {"conversationId": child["id"], "link": chat_link(child["id"]),
-                "title": child["title"],
-                "kind": "handoff" if child.get("lineageKind") == "handoff" else "fork"}
+        out = {"conversationId": child["id"], "link": chat_link(child["id"]),
+               "title": child["title"],
+               "kind": "handoff" if child.get("lineageKind") == "handoff" else "fork"}
+        if rank[child["id"]] != _PRIORITY_RANK["normal"]:
+            out["priority"] = PRIORITIES[rank[child["id"]]]
+        return out
 
     async def _start(child: Dict[str, Any]) -> Dict[str, Any]:
         out = _entry(child)
@@ -678,9 +699,11 @@ async def spawn_children(
             _starting.discard(child["id"])
         return out
 
-    begun = list(await asyncio.gather(*(_start(c) for c in children[:n_now])))
-    queued = [{**_entry(c), "queued": True} for c in children[n_now:]]
-    started = begun + queued
+    begun = list(await asyncio.gather(*(_start(c) for c in first)))
+    queued = [{**_entry(c), "queued": True} for c in later]
+    # In the order asked for, whatever order they were started in.
+    by_id = {s["conversationId"]: s for s in begun + queued}
+    started = [by_id[c["id"]] for c in children]
     failed = [s for s in begun if s.get("turnError")]
     logger.info(f"⑂ CHAT_SPAWN: {parent_id[:8]} -> {len(started)} children "
                 f"({sum(1 for s in started if s['kind'] == 'handoff')} handoff-style, "
@@ -692,7 +715,8 @@ async def spawn_children(
         message += (f" {len(queued)} more were created and are queued (queued: true): at most "
                     f"{_root_cap.get(root, 0)} spawned turns run at once under this "
                     "conversation's lineage, and each queued child starts by itself when a "
-                    "running one ends. Do not start them again or do their work yourself.")
+                    "running one ends, highest priority first and then in the order they "
+                    "were asked for. Do not start them again or do their work yourself.")
     if report:
         from app.utils import spawn_join
         spawn_join.register(parent_id, list(started), watch=watch_join)
@@ -707,8 +731,9 @@ async def spawn_children(
                     "(see turnError); the user can open them and press send.")
     # Queued after the join knows them, so a drain never starts a child the
     # join has not heard of.
-    for child in children[n_now:]:
-        _queue[child["id"]] = {"root": root, "parent": parent_id, "start": start_turn}
+    for child in later:
+        _queue[child["id"]] = {"root": root, "parent": parent_id, "start": start_turn,
+                               "rank": rank[child["id"]]}
     if queued:
         await drain_queue(active_ids)
     return {"success": True, "projectId": project_id, "children": list(started), "message": message}

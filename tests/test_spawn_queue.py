@@ -211,3 +211,73 @@ def test_the_cap_setting(monkeypatch):
     for bad in ("0", "-3", "many"):
         monkeypatch.setenv("ZIYA_SPAWN_MAX_RUNNING", bad)
         assert sp.running_cap(True) == sp.EXHAUSTIVE_MAX_RUNNING
+
+
+# ── priority under contention ─────────────────────────────────────────────
+
+def _ordered_starter(order):
+    gate = asyncio.Event()
+    inner = starter([text("a"), text("b"), DONE], gate=gate, gate_after=1)
+
+    def start(cid, trigger):
+        order.append(cid)
+        return inner(cid, trigger)
+    return gate, start
+
+
+async def test_under_contention_the_higher_priority_child_starts_first(env, monkeypatch):
+    monkeypatch.setenv("ZIYA_SPAWN_MAX_RUNNING", "1")
+    _src, parent = env
+    order = []
+    gate, start = _ordered_starter(order)
+    items = [{"title": "Normal", "instruction": "Pursue n."},
+             {"title": "Low", "instruction": "Pursue l.", "priority": "low"},
+             {"title": "High", "instruction": "Pursue h.", "priority": "high"}]
+    out = await spawn(parent, items, start_turn=start)
+    kids = out["children"]
+    n, lo, hi = (c["conversationId"] for c in kids)
+    # The result keeps the order asked for; the high one took the only slot.
+    assert [c["title"] for c in kids] == ["Normal", "Low", "High"]
+    assert [bool(c.get("queued")) for c in kids] == [True, True, False]
+    assert [c.get("priority") for c in kids] == [None, "low", "high"]
+    assert order == [hi]
+    assert "highest priority first" in out["message"]
+    gate.set()
+    for cid in (n, lo, hi):
+        await wait_for(lambda cid=cid: _complete(cid))
+    assert order == [hi, n, lo]
+
+
+async def test_a_later_high_priority_child_starts_before_earlier_queued_ones(env, monkeypatch):
+    monkeypatch.setenv("ZIYA_SPAWN_MAX_RUNNING", "1")
+    _src, parent = env
+    order = []
+    gate, start = _ordered_starter(order)
+    first = await spawn(parent, ITEMS, start_turn=start)
+    a, b = (c["conversationId"] for c in first["children"])
+    second = await spawn(parent, [{"title": "Urgent", "instruction": "Pursue u.",
+                                   "priority": "high"}], start_turn=start)
+    c = second["children"][0]["conversationId"]
+    # No preemption: the running child keeps its slot.
+    assert second["children"][0].get("queued") and order == [a]
+    gate.set()
+    for cid in (a, b, c):
+        await wait_for(lambda cid=cid: _complete(cid))
+    assert order == [a, c, b]
+
+
+async def test_an_unknown_priority_is_refused_and_nothing_is_created(env):
+    _src, parent = env
+    assert sp._clean_items(ITEMS[:1])[0]["priority"] == "normal"
+    before = _chat_files()
+    with pytest.raises(sp.ChatSpawnError, match="priority must be one of high, normal, low"):
+        await spawn(parent, [{**ITEMS[0], "priority": "urgent"}])
+    assert _chat_files() == before
+
+
+def test_the_tool_passes_priority_through():
+    from app.mcp.tools.chat_spawn_tool import ChatSpawnInput
+    parsed = ChatSpawnInput(items=[{"title": "t", "instruction": "i", "priority": "high"},
+                                   {"title": "u", "instruction": "j"}])
+    clean = sp._clean_items([i.model_dump() for i in parsed.items])
+    assert [it["priority"] for it in clean] == ["high", "normal"]

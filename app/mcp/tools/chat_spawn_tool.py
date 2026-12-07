@@ -35,6 +35,14 @@ class ChatSpawnItem(BaseModel):
         "instead of expecting every child to carry them all."))
     model: Optional[str] = Field(None, description=(
         "Model alias for this child.  Default: this conversation's model."))
+    priority: Optional[str] = Field("normal", description=(
+        "'high', 'normal' (default) or 'low'.  Matters only when more "
+        "children are asked for than may run at once under this "
+        "conversation's lineage: queued children start highest priority "
+        "first, then in the order they were asked for.  It never stops a "
+        "running turn.  Use 'high' for an avenue the others depend on or "
+        "the one most likely to settle the question, 'low' for speculative "
+        "ones.  Marking every child 'high' is the same as marking none."))
 
 
 class ChatSpawnInput(BaseModel):
