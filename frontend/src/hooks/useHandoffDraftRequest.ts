@@ -79,9 +79,8 @@ export function useHandoffDraftRequest():
     beginDraft(conversationId, startedAt);
     const controller = new AbortController();
     setDraftController(conversationId, controller);
-    const readState = () => withTimeout(
-      handoffApi.getHandoffState(conversationId, ownProjectId), 30_000,
-      new Error('Reading the handoff record timed out'));
+    // The API deadline aborts the transport as well as rejecting the read.
+    const readState = () => handoffApi.getHandoffState(conversationId, ownProjectId);
     // The conversation on screen is in memory.  Any other one (the drawer
     // opened from its sidebar row) is loaded in full: memory, then
     // IndexedDB, then the server.  A shell record holds only its first and

@@ -73,12 +73,15 @@ export async function timedFetchJson<T>(
     init: RequestInit,
     timeoutMs: number,
     label: string,
+    readResponse?: (response: Response) => Promise<T>,
 ): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     try {
         const res = await fetch(url, { ...init, signal: controller.signal });
+        // Custom API error decoding stays inside the same body deadline.
+        if (readResponse) return await readResponse(res);
         if (!res.ok) throw new SyncHttpError(label, res.status, res.statusText);
         return (await res.json()) as T;
     } catch (e) {

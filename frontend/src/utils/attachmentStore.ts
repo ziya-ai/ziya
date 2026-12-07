@@ -7,9 +7,12 @@
  * to send inline.  One that is not has its text dropped here, so it is
  * neither stored on the message nor sent again.
  *
- * A failed save leaves the document as it was: inline, with no path.
+ * A failed save leaves the document as it was: inline, with no path.  So
+ * does one the server never answers: the send waits for this, and with no
+ * deadline Send stayed on its spinner and the message was never sent.
  */
 import { DocumentAttachment } from './types';
+import { timedFetchJson, MUTATE_TIMEOUT_MS } from '../api/timedFetch';
 
 async function persistOne(conversationId: string, doc: DocumentAttachment): Promise<DocumentAttachment> {
     if (!doc || !doc.text || doc.path) return doc;
@@ -17,7 +20,7 @@ async function persistOne(conversationId: string, doc: DocumentAttachment): Prom
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const projectPath = (window as any).__ZIYA_CURRENT_PROJECT_PATH__;
         if (projectPath) headers['X-Project-Root'] = projectPath;
-        const resp = await fetch('/api/attachments', {
+        const saved = await timedFetchJson<any>('/api/attachments', {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -25,9 +28,7 @@ async function persistOne(conversationId: string, doc: DocumentAttachment): Prom
                 filename: doc.filename,
                 text: doc.text,
             }),
-        });
-        if (!resp.ok) return doc;
-        const saved = await resp.json();
+        }, MUTATE_TIMEOUT_MS, 'Save attachment');
         if (!saved || typeof saved.path !== 'string' || !saved.path) return doc;
         return {
             ...doc,

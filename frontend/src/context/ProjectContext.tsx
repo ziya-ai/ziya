@@ -82,7 +82,7 @@ interface ProjectContextType {
   updateProject: (id: string, updates: ProjectUpdate) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
   mergeProjects: (sourceId: string, targetId: string) => Promise<void>;
-  createProject: (path: string, name?: string, templateId?: string) => Promise<Project>;
+  createProject: (path: string, name?: string, templateId?: string, createDirectory?: boolean) => Promise<Project>;
   
   // Context state
   contexts: Context[];
@@ -225,7 +225,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [astRevision, setAstRevision] = useState(0);
 
   // When set, no usable project was found at boot — show the first-run picker.
-  const [firstRunRoot, setFirstRunRoot] = useState<string | null>(null);
+  // Holds the startup context so the picker knows whether the startup
+  // directory is too broad to offer as a project (rootKind).
+  const [firstRun, setFirstRun] = useState<StartupInfo | null>(null);
   
   // Initialize - load current project
   useEffect(() => {
@@ -336,7 +338,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
           // leave the tab with no project AND no picker.
           if (startup) {
             console.log('ProjectContext: No usable project — prompting user');
-            setFirstRunRoot(startup.root);
+            setFirstRun(startup);
             setIsLoadingProject(false);
             return;
           }
@@ -676,9 +678,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   // templateId is optional and omitted rather than passed as undefined-in-a-
   // key so the server sees no field at all and runs its own detection —
   // autodetect is the default path, not a fallback for a failed lookup.
-  const createProjectFn = useCallback(async (path: string, name?: string, templateId?: string) => {
-    const newProject = await projectApi.createProject(
-      templateId ? { path, name, templateId } : { path, name });
+  const createProjectFn = useCallback(async (
+    path: string, name?: string, templateId?: string, createDirectory?: boolean,
+  ) => {
+    const newProject = await projectApi.createProject({
+      path, name,
+      ...(templateId ? { templateId } : {}),
+      ...(createDirectory ? { createDirectory: true } : {}),
+    });
     
     // Add to projects list
     setProjects(prev => [...prev, {
@@ -1027,11 +1034,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   
   return (
     <ProjectContext.Provider value={value}>
-      {firstRunRoot && (
+      {firstRun && (
         <FirstRunProjectDialog
-          root={firstRunRoot}
+          root={firstRun.root}
+          rootKind={firstRun.rootKind}
+          suggestedProjectDir={firstRun.suggestedProjectDir}
+          repositoryRoot={firstRun.repositoryRoot}
           createProject={createProjectFn}
-          onResolved={() => setFirstRunRoot(null)}
+          onResolved={() => setFirstRun(null)}
         />
       )}
       {children}

@@ -14,6 +14,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import type { Conversation, ConversationFolder } from '../utils/types';
 import { projectSync } from '../utils/projectSync';
 import * as syncApi from '../api/conversationSyncApi';
+import { timedFetchJson, SINGLE_TIMEOUT_MS } from '../api/timedFetch';
 
 const POLL_INTERVAL_MS = 3_000;
 
@@ -100,13 +101,11 @@ export function useDelegatePolling(
 
     for (const folder of activeFolders) {
       try {
-        const res = await fetch(
-          `/api/v1/projects/${pid}/groups/${folder.id}/delegate-status`
-        );
-        if (!res.ok) {
-          continue;
-        }
-        const data: DelegateStatusResponse = await res.json();
+        // With a deadline: one request left unanswered held the in-flight
+        // guard above, and no later tick polled any plan.
+        const data = await timedFetchJson<DelegateStatusResponse>(
+          `/api/v1/projects/${pid}/groups/${folder.id}/delegate-status`,
+          {}, SINGLE_TIMEOUT_MS, 'Delegate status');
 
         // Diff against previous snapshot
         const prevStatuses = prevStatusRef.current[data.plan_id] || {};

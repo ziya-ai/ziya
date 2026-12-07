@@ -15,6 +15,7 @@
  * or resurrected answer, which is worse than a missing one.
  */
 import type { Message } from './types';
+import { timedFetchJson } from '../api/timedFetch';
 
 /** Shape of GET /api/chat/turn/{conversation_id}. */
 export interface ChatTurnStatus {
@@ -153,12 +154,17 @@ export const SERVER_TURN_POLL_MS = 4000;
  *  other code that needs the running-turn list does not poll for it too. */
 export const ACTIVE_CHAT_TURNS_EVENT = 'ziya:active-chat-turns';
 
-/** Turns running on the server now (GET /api/chat/turns/active); [] on failure. */
+/** How long one running-turn poll may stay unanswered. */
+export const ACTIVE_TURNS_TIMEOUT_MS = 10_000;
+
+/** Turns running on the server now (GET /api/chat/turns/active); [] on
+ *  failure.  A request that is never answered counts as a failure after
+ *  ACTIVE_TURNS_TIMEOUT_MS: the watcher polls one request at a time, so one
+ *  left pending stopped the poll for as long as its socket stayed open. */
 export async function fetchActiveChatTurns(): Promise<ChatTurnStatus[]> {
   try {
-    const res = await fetch('/api/chat/turns/active');
-    if (!res.ok) return [];
-    const body = (await res.json()) as { turns?: unknown } | null;
+    const body = await timedFetchJson<{ turns?: unknown } | null>(
+      '/api/chat/turns/active', {}, ACTIVE_TURNS_TIMEOUT_MS, 'Running turns');
     return Array.isArray(body?.turns) ? (body!.turns as ChatTurnStatus[]) : [];
   } catch {
     return [];

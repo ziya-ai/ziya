@@ -194,12 +194,31 @@ def get_current_project():
 
 @router.get("/last-accessed", response_model=Project)
 def get_last_accessed_project():
-    """Return the most recently accessed project across all projects."""
+    """Return the most recently accessed project across all projects.
+
+    With no projects at all, one is created for the server's working
+    directory, unless that directory is too broad to be a project.
+    """
     storage = get_project_storage()
     projects = storage.list()
     if not projects:
-        # No projects at all — fall back to creating one for cwd
+        # No projects at all — fall back to creating one for cwd.  Not when
+        # cwd is the home directory, a filesystem root or a parent of the
+        # home directory: a terminal opens in the home directory, and a
+        # project made here without being asked for would be rooted at all
+        # of it.  The client is told there is nothing to open, and asks the
+        # user (the first-run dialog) or creates a project by path.
         cwd = os.getcwd()
+        from ..utils.project_root_advice import broad_root_kind
+        if broad_root_kind(cwd):
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"No projects exist, and {cwd} is too broad a directory "
+                    "to create one in automatically. Create a project with "
+                    "POST /api/v1/projects."
+                ),
+            )
         return storage.create(ProjectCreate(path=cwd))
     # list() is already sorted by lastAccessedAt descending.  Skip records
     # whose directory no longer exists: a stale ~/.ziya (e.g. a user
@@ -241,13 +260,56 @@ def get_startup_info():
     root = os.path.abspath(os.path.expanduser(root))
     explicit = os.environ.get("ZIYA_EXPLICIT_ROOT") == "true"
     from ..utils.instance_id import get_instance_id
+    from ..utils.project_root_advice import (
+        broad_root_kind, enclosing_repository_root, suggested_project_dir,
+    )
+    root_kind = broad_root_kind(root)
     return StartupInfo(
         root=root,
         explicit=explicit,
         hasAnyProjects=len(storage.list_deduped()) > 0,
         rootProject=storage.get_by_path(root),
         instanceId=get_instance_id(),
+        rootKind=root_kind,
+        suggestedProjectDir=suggested_project_dir() if root_kind else None,
+        repositoryRoot=enclosing_repository_root(root),
     )
+
+
+class RootAdvice(BaseModel):
+    """Whether a directory is too broad to be a good project root."""
+    # The path as resolved by the server (``~`` expanded, made absolute).
+    path: str
+    # "home", "filesystem-root", "above-home", or None when it is fine.
+    kind: Optional[str] = None
+    exists: bool = False
+    # Root of the repository the directory is a subdirectory of, when it is
+    # one (see enclosing_repository_root); None otherwise.
+    repositoryRoot: Optional[str] = None
+
+
+@router.get("/root-advice", response_model=RootAdvice)
+def get_root_advice(path: str):
+    """Classify a directory the user is about to root a project at.
+
+    Pure read.  The first-run dialog and the New Project form call this for
+    a directory picked in a browser or typed by hand.  They warn before
+    creating a project at the home directory, a filesystem root, or a
+    parent of the home directory, and offer the repository root when the
+    directory is a subdirectory of a repository.  Declared before the
+    /{project_id} routes so it is not taken for a project id.
+    """
+    from ..utils.project_root_advice import (
+        broad_root_kind, enclosing_repository_root,
+    )
+    resolved = os.path.abspath(os.path.expanduser(path))
+    return RootAdvice(
+        path=resolved,
+        kind=broad_root_kind(resolved),
+        exists=os.path.isdir(resolved),
+        repositoryRoot=enclosing_repository_root(resolved),
+    )
+
 
 @router.post("", response_model=Project)
 def create_project(data: ProjectCreate):
@@ -255,6 +317,12 @@ def create_project(data: ProjectCreate):
     # If path is provided, resolve it to absolute
     if data.path:
         data.path = os.path.abspath(os.path.expanduser(data.path))
+        if data.createDirectory:
+            from ..utils.project_root_advice import ensure_project_dir
+            try:
+                ensure_project_dir(data.path)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
     storage = get_project_storage()
     return storage.create(data)
 

@@ -117,8 +117,9 @@ const HandoffDrawer: React.FC<Props> = ({ conversationId, onClose }) => {
 
   useEffect(() => {
     setSendPending(true);
+    // A failed load must not leave the previous conversation's draft editable.
+    setState(null); setDoc(''); setWorkingSet([]);
     if (conversationId) reload(conversationId);
-    else { setState(null); setDoc(''); }
   }, [conversationId, reload]);
 
   // Resolved model names for the tier selector's labels (cached per page;

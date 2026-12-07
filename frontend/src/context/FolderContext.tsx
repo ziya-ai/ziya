@@ -1,4 +1,5 @@
 import React, { createContext, ReactNode, useContext, useCallback, useEffect, useState, useLayoutEffect, useRef, useMemo } from 'react';
+import { timedFetchJson, BULK_TIMEOUT_MS } from '../api/timedFetch';
 import { Folders } from "../utils/types";
 import { message } from 'antd';
 import { convertToTreeData, insertIntoFolders, updateTokenInFolders, removeFromFolders, sanitizeCheckedKeys, collectAllTreePaths, scanEventTargetsProject, nextScanRefetchInterval, SCAN_REFETCH_INITIAL_TICK, externalKeyToPath, mergeExternalNode, treeNodeAtKey } from "../utils/folderUtil";
@@ -865,13 +866,11 @@ export const FolderProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           url = `/api/folders?${params.toString()}`;
         }
 
-        const response = await fetch(url, {
+        // A large tree can stall during the body read too. Both waits must
+        // reach the catch below so the switching/scanning flags are released.
+        const data = await timedFetchJson<any>(url, {
           headers: projectPath ? { 'X-Project-Root': projectPath } : {},
-        });
-        if (!response.ok) {
-          throw new Error(`Failed to fetch folders: ${response.status}`);
-        }
-        const data = await response.json();
+        }, BULK_TIMEOUT_MS, 'Load project folders');
 
         if (data.error) {
           setScanError(data.error);

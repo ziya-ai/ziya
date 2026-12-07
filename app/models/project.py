@@ -104,6 +104,10 @@ class ProjectCreate(BaseModel):
     # to the user's default-template preference.  See
     # app.utils.project_templates.resolve_template_id for precedence.
     templateId: Optional[str] = None
+    # Create ``path`` (and missing parents) before the project is stored.
+    # The first-run dialog sets this when it offers a new project folder in
+    # place of a home-directory root.
+    createDirectory: bool = False
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = None
@@ -131,3 +135,11 @@ class StartupInfo(BaseModel):
     # The client namespaces all origin-scoped browser storage by it so a
     # cache built against one server is never read as belonging to another.
     instanceId: str = ""
+    # "home", "filesystem-root" or "above-home" when ``root`` is too broad to
+    # be a good project root (app.utils.project_root_advice), else None.
+    rootKind: Optional[str] = None
+    # A new directory to offer instead; set only when rootKind is.
+    suggestedProjectDir: Optional[str] = None
+    # Root of the repository that ``root`` is a subdirectory of, when it is
+    # one (app.utils.project_root_advice.enclosing_repository_root).
+    repositoryRoot: Optional[str] = None

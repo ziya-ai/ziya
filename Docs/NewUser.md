@@ -81,6 +81,26 @@ ziya
 
 Open `http://localhost:6969` in your browser.
 
+**Started in your home directory?** A new terminal opens there (on Windows,
+`C:\Users\<name>`), so a first `ziya` without the `cd` has your home directory
+as its startup directory. Ziya does not turn that into a project on its own.
+If you are working on existing code or data, the first-run dialog asks you to
+choose the top-level folder of that project (for code, the repository root).
+If you are starting something new, it offers to create a project folder
+(`~/ziya-projects/my-project`, which you can edit). You can still root a project at your home directory: the file tree
+is then slow to scan, and code indexing is switched off for it. A project has
+one root directory; folders outside it can be added later with **Add Path** in
+the file browser and their files used as context.
+
+**Started in a subdirectory of a repository?** The first-run dialog offers a
+project at the repository root as its one-click choice, so Ziya sees all of the
+code, and still lets you root the project where you started.
+
+The same advice is given for a folder you pick in the first-run dialog's
+browser, and for the path you type or browse to under **Manage Projects →
+Create New Project**: a too-broad folder is created only after its warning, and
+a folder inside a repository comes with the offer of the repository root.
+
 **Running Ziya on a remote machine** (a dev box you ssh into)? Ziya listens on
 that machine's `127.0.0.1`, so `localhost:6969` in your own browser reaches
 nothing until you tunnel to it — from your own computer, `ssh -L

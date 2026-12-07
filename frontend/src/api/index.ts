@@ -2,6 +2,8 @@
  * Base API client utilities
  */
 
+import { timedFetchJson } from './timedFetch';
+
 const API_BASE = '/api/v1';
 
 /**
@@ -17,23 +19,27 @@ function getProjectHeaders(): Record<string, string> {
 
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  deadline?: { timeoutMs: number; label: string },
 ): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
+  const init: RequestInit = {
     headers: {
       'Content-Type': 'application/json',
       ...getProjectHeaders(),
       ...options.headers,
     },
     ...options,
-  });
-  
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(error.detail || `API error: ${response.status}`);
-  }
-  
-  return response.json();
+  };
+  const readResponse = async (response: Response): Promise<T> => {
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || `API error: ${response.status}`);
+    }
+    return response.json();
+  };
+  return deadline
+    ? timedFetchJson<T>(`${API_BASE}${path}`, init, deadline.timeoutMs, deadline.label, readResponse)
+    : readResponse(await fetch(`${API_BASE}${path}`, init));
 }
 
 export const api = {

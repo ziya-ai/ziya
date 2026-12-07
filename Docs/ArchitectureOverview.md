@@ -45,12 +45,22 @@ rather than always falling back to the server's working directory:
 2. **`/projects/last-accessed` fallback** — When localStorage is empty (first
    visit, cleared storage), the frontend calls this endpoint which returns
    the most recently touched project across all projects. Only if no projects
-   exist at all does it create one for the current working directory.
+   exist at all does it create one for the current working directory, and not
+   when that directory is the home directory, a filesystem root or a parent of
+   the home directory: it then answers 404, and the first-run dialog asks the
+   user where the project should be.
 3. **Path index** — `ProjectStorage` maintains a `_path_index.json` mapping
    normalized paths to project IDs. This makes `get_by_path()` O(1) instead
    of scanning every project directory. The index auto-rebuilds on cache miss.
 4. **Parallel loading** — The project list loads in the background while the
    current project is already set, so the UI is interactive sooner.
+5. **Lazy chunks at high fetch priority** — `craco.config.js` sets webpack's
+   `dynamicImportFetchPriority: 'high'`. A lazy chunk is loaded with a script
+   tag, which the browser sends at low priority, and it was not started
+   while the page's slow calls were in flight. During a folder scan those
+   calls are slow, so the diagram renderer chunk, and with it every diagram,
+   waited on calls it does not depend on. High-priority chunks take the next
+   free connection instead.
 
 ---
 

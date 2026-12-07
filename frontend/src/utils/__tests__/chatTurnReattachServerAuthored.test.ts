@@ -89,7 +89,7 @@ describe('serverTurnCandidates: what the poll attaches to', () => {
     const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ turns }) });
     (global as any).fetch = fetchMock;
     expect(await fetchActiveChatTurns()).toEqual(turns);
-    expect(fetchMock).toHaveBeenCalledWith('/api/chat/turns/active');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/chat/turns/active');
     (global as any).fetch = jest.fn().mockRejectedValue(new Error('down'));
     expect(await fetchActiveChatTurns()).toEqual([]);
   });

@@ -70,6 +70,8 @@ export interface ProjectCreate {
    * directory's build markers, then fall back to the user's default.
    */
   templateId?: string;
+  /** Create `path` (and missing parents) before the project is stored. */
+  createDirectory?: boolean;
 }
 
 export interface ProjectUpdate {
@@ -98,4 +100,22 @@ export interface StartupInfo {
   /** Stable id of this installation's data store (~/.ziya/instance_id).
    *  Absent/empty on a pre-feature backend. */
   instanceId?: string;
+  /** Why `root` is too broad to be a good project root: "home",
+   *  "filesystem-root" or "above-home".  Null or absent when it is fine. */
+  rootKind?: string | null;
+  /** A new directory to offer instead; set only when rootKind is. */
+  suggestedProjectDir?: string | null;
+  /** Root of the repository that `root` is a subdirectory of, if it is one. */
+  repositoryRoot?: string | null;
+}
+
+/** The server's view of a directory proposed as a project root. */
+export interface RootAdvice {
+  /** The path as the server resolved it. */
+  path: string;
+  /** "home", "filesystem-root", "above-home", or null when it is fine. */
+  kind: string | null;
+  exists: boolean;
+  /** Root of the repository the directory is a subdirectory of, if it is one. */
+  repositoryRoot?: string | null;
 }

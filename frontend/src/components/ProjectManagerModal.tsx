@@ -13,6 +13,8 @@ import { WritePolicy, ContextManagementSettings, ProjectToolMode } from '../type
 import type { DetectTemplateResponse, ProjectTemplate } from '../types/projectTemplate';
 import * as templateApi from '../api/projectTemplateApi';
 import { GENERAL_TEMPLATE_ID } from '../api/projectTemplateApi';
+import { getRootAdvice } from '../api/projectApi';
+import { broadRootLabel, broadRootConsequence, EXTERNAL_PATHS_NOTE } from './FirstRunProjectDialog';
 import { DEFAULT_AUTO_ADD_TOKEN_LIMIT, DEFAULT_AUTO_ADD_AGGREGATE_BUDGET } from '../utils/autoAddTokenLimit';
 
 const { Panel } = Collapse;
@@ -171,6 +173,13 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
     const [detection, setDetection] = useState<DetectTemplateResponse | null>(null);
     const [templateOverride, setTemplateOverride] = useState<string | null>(null);
     const [showTemplatePicker, setShowTemplatePicker] = useState(false);
+    // The server's advice about the path in the create form: whether it is
+    // too broad to be a project root, and the repository it is inside.
+    // `forPath` is the typed path the answer is for, so an answer is never
+    // shown against a path it was not given for.
+    const [pathAdvice, setPathAdvice] = useState<{
+        forPath: string; kind: string | null; repositoryRoot: string | null;
+    } | null>(null);
     // Snapshot-a-project-as-template state, used only in the settings
     // sub-view.  Authoring is a snapshot rather than a template editor:
     // configure one project the way you want it, then name it.
@@ -225,12 +234,20 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
     useEffect(() => {
         if (!showCreateForm) return;
         const path = newProjectPath.trim();
-        if (!path) { setDetection(null); return; }
+        if (!path) { setDetection(null); setPathAdvice(null); return; }
         let cancelled = false;
         const t = setTimeout(() => {
             templateApi.detectTemplateSafe(path).then(d => {
                 if (!cancelled) setDetection(d);
             });
+            getRootAdvice(path).then(a => {
+                if (!cancelled) {
+                    setPathAdvice({
+                        forPath: path, kind: a.kind ?? null,
+                        repositoryRoot: a.repositoryRoot ?? null,
+                    });
+                }
+            }).catch(() => { /* no advice: the form works as it did */ });
         }, 300);
         return () => { cancelled = true; clearTimeout(t); };
     }, [newProjectPath, showCreateForm]);
@@ -441,6 +458,25 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
 
         setIsCreating(true);
         try {
+            // A too-broad root (the home directory, a drive root) is created
+            // only after its warning has been shown for this exact path.
+            // The debounced check may not have answered when Create is
+            // pressed, so ask now; the warning then appears and the button
+            // becomes "Create anyway".
+            const typedPath = newProjectPath.trim();
+            if (typedPath && pathAdvice?.forPath !== typedPath) {
+                let kind: string | null = null;
+                try {
+                    const a = await getRootAdvice(typedPath);
+                    kind = a.kind ?? null;
+                    setPathAdvice({
+                        forPath: typedPath, kind,
+                        repositoryRoot: a.repositoryRoot ?? null,
+                    });
+                } catch { /* a backend without the endpoint gives no advice */ }
+                if (kind) return;
+            }
+
             const { createProject } = await import('../context/ProjectContext').then(m => {
                 // We already have createProject from useProject hook — use the API directly
                 return { createProject: async (path: string, projectName?: string) => {
@@ -604,6 +640,10 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
             setIsProcessing(false);
         }
     };
+
+    // Advice is shown only against the path it was given for.
+    const adviceForPath = pathAdvice && pathAdvice.forPath === newProjectPath.trim()
+        ? pathAdvice : null;
 
     const cardStyle = (isActive: boolean) => ({
         padding: 16,
@@ -1354,6 +1394,40 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
                                 Browse
                             </Button>
                         </Input.Group>
+                        {adviceForPath?.kind && (
+                            <Alert
+                                style={{ marginTop: 8 }}
+                                type="warning"
+                                showIcon
+                                message={`This path is ${broadRootLabel(adviceForPath.kind)}`}
+                                description={`${broadRootConsequence(adviceForPath.kind)} ${EXTERNAL_PATHS_NOTE}`}
+                            />
+                        )}
+                        {adviceForPath && !adviceForPath.kind && adviceForPath.repositoryRoot && (
+                            <Alert
+                                style={{ marginTop: 8 }}
+                                type="info"
+                                showIcon
+                                message="This directory is inside a repository"
+                                description={
+                                    <>
+                                        <code style={{ fontSize: 12 }}>{adviceForPath.repositoryRoot}</code>
+                                        <div style={{ marginTop: 4 }}>
+                                            A project at the repository root lets Ziya see all
+                                            of the code, not only this directory.
+                                        </div>
+                                        <Button
+                                            type="link"
+                                            size="small"
+                                            style={{ padding: 0 }}
+                                            onClick={() => setNewProjectPath(adviceForPath.repositoryRoot || '')}
+                                        >
+                                            Use the repository root
+                                        </Button>
+                                    </>
+                                }
+                            />
+                        )}
                     </div>
 
                     {/* Template line.  One subtle row, no required field: the
@@ -1425,11 +1499,12 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
                     )}
 
                     <Space>
-                        <Button type="primary" icon={<PlusOutlined />} loading={isCreating}
+                        <Button type="primary" danger={!!adviceForPath?.kind}
+                            icon={<PlusOutlined />} loading={isCreating}
                             onClick={handleCreateProject}
                             disabled={!newProjectName.trim()}
                         >
-                            Create
+                            {adviceForPath?.kind ? 'Create anyway' : 'Create'}
                         </Button>
                         <Button onClick={() => { setShowCreateForm(false); setNewProjectName(''); setNewProjectPath(''); }}>
                             Cancel

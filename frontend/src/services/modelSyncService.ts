@@ -28,9 +28,13 @@
  *     external changes are surfaced visually only, by design.
  */
 
+import { timedFetchJson } from '../api/timedFetch';
+
 export const EXTERNAL_MODEL_SYNC_SOURCE = 'external-sync';
 
 const POLL_INTERVAL_MS = 30_000;
+/** One unanswered request held `inFlight` for good and ended the sync. */
+const FETCH_TIMEOUT_MS = 10_000;
 
 let lastKnownAlias: string | null = null;
 let started = false;
@@ -44,9 +48,7 @@ function dispatchDrift(model: string, previous: string | null): void {
 
 async function fetchGlobalAlias(): Promise<string | null> {
   try {
-    const resp = await fetch('/api/current-model');
-    if (!resp.ok) return null;
-    const data = await resp.json();
+    const data = await timedFetchJson<any>('/api/current-model', {}, FETCH_TIMEOUT_MS, 'Current model');
     const alias = data?.model_alias || data?.model_id;
     return typeof alias === 'string' && alias ? alias : null;
   } catch {

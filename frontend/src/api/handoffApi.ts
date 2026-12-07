@@ -4,6 +4,8 @@
  * Mirrors app/api/handoff.py.  Same project/header resolution as beadApi.
  */
 
+import { timedFetchJson, SINGLE_TIMEOUT_MS } from './timedFetch';
+
 export interface HandoffDocument {
   document: string;
   generatedAt: number;
@@ -69,7 +71,8 @@ async function check<T>(res: Response, what: string): Promise<T> {
 }
 
 export async function getHandoffState(chatId: string, projectId?: string | null): Promise<HandoffState> {
-  return check(await fetch(base(chatId, projectId), { headers: headers() }), 'Load handoff state');
+  return timedFetchJson<HandoffState>(base(chatId, projectId), { headers: headers() },
+    SINGLE_TIMEOUT_MS, 'Load handoff state', res => check<HandoffState>(res, 'Load handoff state'));
 }
 
 /** Edit the living draft on a SOURCE.  Empty document clears it. */
