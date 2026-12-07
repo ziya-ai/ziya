@@ -32,15 +32,36 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import os
 import re
 import threading
 import time
 import uuid
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from app.utils.logging_utils import logger
+
+# Record saves of server-started turns run here, never on the default
+# executor every asyncio.to_thread shares.  Each save waits for its
+# project's one chat-record lock (a file lock other Ziya processes take
+# too); queued on the default executor, seven turns of one project held 7
+# of its 22 workers and the server stopped serving (stall report of
+# 2026-12-06).  The lock admits one writer at a time, so more threads
+# would only add waiters.
+SAVE_POOL_WORKERS = 4
+_save_executor = ThreadPoolExecutor(max_workers=SAVE_POOL_WORKERS,
+                                    thread_name_prefix="ziya-turn-save")
+
+
+def _on_save_pool(fn, /, *args):
+    """``asyncio.to_thread`` on the save pool (the caller's context is copied)."""
+    call = functools.partial(contextvars.copy_context().run, fn, *args)
+    return asyncio.get_running_loop().run_in_executor(_save_executor, call)
+
 
 SERVER_MESSAGE_ID_HEADER = "X-Ziya-Server-Message-Id"
 # Names the id the saved message's thinking markers carry.  A browser that
@@ -572,8 +593,8 @@ class ServerTurnWriter:
             return
         self._last_checkpoint = now
         self._force_pending = False
-        self._inflight = asyncio.create_task(
-            asyncio.to_thread(self._persist, *self._snapshot("streaming")))
+        self._inflight = asyncio.ensure_future(
+            _on_save_pool(self._persist, *self._snapshot("streaming")))
         self._inflight.add_done_callback(self._after_checkpoint)
 
     def _after_checkpoint(self, _task: "asyncio.Task") -> None:
