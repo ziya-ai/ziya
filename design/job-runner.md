@@ -206,6 +206,12 @@ shell commands) plus:
 At `max_runtime_s` the runner sends `TERM` to the process group, then `KILL`
 after 10 s, and records `reason: max_runtime`.
 
+The per-user limit counts every project the server has opened and every
+owner. `job_status`, the job rail and the sidebar each show less than that
+(one conversation, or a project's chat-started jobs), so the refusal lists
+what it counted: a count per project and the longest-running jobs with
+their owner.
+
 ## Ownership and cleanup
 
 Each job records its owner: conversation id, or run id + block id + attempt

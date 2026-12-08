@@ -314,10 +314,20 @@ class JobManager:
             out.append(j.state())
         return out
 
-    def _running(self, pred) -> int:
+    def _running_jobs(self, pred) -> List[Dict[str, Any]]:
         with self._lock:
             jobs = list(self._jobs.values())
-        return sum(1 for j in jobs if pred(j) and j.state()["state"] == "running")
+        out = []
+        for j in jobs:
+            if not pred(j):
+                continue
+            st = j.state()
+            if st["state"] == "running":
+                out.append({**st, "project_root": j.meta.get("project_root")})
+        return out
+
+    def _running(self, pred) -> int:
+        return len(self._running_jobs(pred))
 
     # -- launch -----------------------------------------------------------------
 
@@ -366,8 +376,10 @@ class JobManager:
         # 2. Limits.
         if owner and self._running(lambda j: _owner_matches(j.meta.get("owner") or {}, owner)) >= MAX_JOBS_PER_OWNER:
             raise JobError("limit", f"{MAX_JOBS_PER_OWNER} jobs already running for this owner")
-        if self._running(lambda j: True) >= MAX_JOBS_PER_USER:
-            raise JobError("limit", f"{MAX_JOBS_PER_USER} jobs already running")
+        running = self._running_jobs(lambda j: True)
+        cap = max_jobs_per_user()
+        if len(running) >= cap:
+            raise JobError("limit", f"{cap} jobs already running" + _describe_running(running))
 
         # 3. Declared outputs: create parents (a trailing slash means the dir itself).
         resolved_outputs: List[str] = []
@@ -633,6 +645,36 @@ class JobManager:
             except Exception as e:  # noqa: BLE001 -- the ledger must never break job_wait
                 logger.warning(f"job {job.id}: ledger observation failed: {e}")
                 return None
+
+
+def _describe_running(running: List[Dict[str, Any]], shown: int = 8) -> str:
+    """Where the jobs counted against the per-user limit are.
+
+    That limit spans every project and every owner this server knows.
+    job_status and the job rail show one conversation's jobs and the sidebar
+    leaves out jobs a Task Card run started, so a refusal that gave only the
+    number could not be checked against anything the caller can see.
+    """
+    by_root: Dict[str, int] = {}
+    for st in running:
+        root = str(st.get("project_root") or "?")
+        by_root[root] = by_root.get(root, 0) + 1
+
+    def one(st: Dict[str, Any]) -> str:
+        owner = st.get("owner") or {}
+        who = (f"Task Card run {str(owner['run_id'])[:8]}" if owner.get("run_id")
+               else f"conversation {str(owner.get('conversation_id') or '?')[:8]}")
+        minutes = int(float(st.get("runtime_s") or 0) // 60)
+        return f"{st['job_id']} ({who}, {minutes} min) {str(st.get('label') or '')[:40]!r}"
+
+    oldest = sorted(running, key=lambda s: float(s.get("started_at") or 0))[:shown]
+    more = len(running) - len(oldest)
+    return (" on this server. The limit counts every project, conversation and Task Card run; "
+            "job_status and the job rail show one conversation's. By project: "
+            + ", ".join(f"{root}: {n}" for root, n in sorted(by_root.items(), key=lambda kv: -kv[1]))
+            + ". Longest running: " + "; ".join(one(s) for s in oldest)
+            + (f"; and {more} more" if more > 0 else "")
+            + ". Stop one with job_kill(job_id=...). ZIYA_JOBS_MAX_RUNNING sets the limit")
 
 
 def _owner_matches(have: Dict[str, Any], want: Dict[str, Any]) -> bool:

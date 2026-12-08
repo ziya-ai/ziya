@@ -307,6 +307,56 @@ def test_status_mine_only_filters_by_owner(proj):
     assert everything["count"] == 1
 
 
+def test_user_limit_refusal_names_the_jobs_it_counted(proj, tmp_path, monkeypatch):
+    # The per-user limit spans projects and owners; the caller's own views
+    # do not.  The refusal has to say where the counted jobs are.
+    import app.jobs.manager as mgr_mod
+    monkeypatch.setattr(mgr_mod, "MAX_JOBS_PER_USER", 2)
+    m = mgr_mod.get_job_manager()
+    other = tmp_path / "other"
+    other.mkdir()
+    a = m.start("sleep 30", project_root=str(other), label="scan-a",
+                owner={"conversation_id": "run-1111-aaaa", "run_id": "run-1111-aaaa", "block_id": "b"})
+    b = m.start("sleep 30", project_root=str(proj), owner={"conversation_id": "conv-2222-bbbb"})
+    try:
+        mine = {"conversation_id": "conv-3333-cccc"}
+        assert m.list(str(proj), mine) == []        # the caller's own view shows nothing running
+        with pytest.raises(mgr_mod.JobError) as refused:
+            m.start("echo x", project_root=str(proj), owner=mine)
+        msg = str(refused.value)
+        assert refused.value.code == "limit" and msg.startswith("2 jobs already running")
+        assert a["job_id"] in msg and b["job_id"] in msg
+        assert f"{os.path.realpath(other)}: 1" in msg and f"{os.path.realpath(proj)}: 1" in msg
+        assert "Task Card run run-1111" in msg and "conversation conv-222" in msg and "'scan-a'" in msg
+    finally:
+        m.kill(a["job_id"])
+        m.kill(b["job_id"])
+
+
+def test_user_limit_is_set_from_the_environment(proj, monkeypatch):
+    import app.jobs.manager as mgr_mod
+    from app.config.env_registry import ziya_env
+    monkeypatch.delenv("ZIYA_JOBS_MAX_RUNNING", raising=False)
+    # The registry's default is the one the manager uses.
+    assert mgr_mod.max_jobs_per_user() == mgr_mod.MAX_JOBS_PER_USER == ziya_env("ZIYA_JOBS_MAX_RUNNING")
+    monkeypatch.setenv("ZIYA_JOBS_MAX_RUNNING", "1")
+    m = mgr_mod.get_job_manager()
+    a = m.start("sleep 30", project_root=str(proj), owner={"conversation_id": "conv-a"})
+    try:
+        with pytest.raises(mgr_mod.JobError) as refused:
+            m.start("echo x", project_root=str(proj), owner={"conversation_id": "conv-b"})
+        assert refused.value.code == "limit" and str(refused.value).startswith("1 jobs already running")
+        assert "ZIYA_JOBS_MAX_RUNNING" in str(refused.value)
+        # Read at each start, not at import.
+        monkeypatch.setenv("ZIYA_JOBS_MAX_RUNNING", "2")
+        assert m.start("echo x", project_root=str(proj), owner={"conversation_id": "conv-b"})["job_id"]
+    finally:
+        m.kill(a["job_id"])
+    for bad in ("0", "-3", "many"):
+        monkeypatch.setenv("ZIYA_JOBS_MAX_RUNNING", bad)
+        assert mgr_mod.max_jobs_per_user() == mgr_mod.MAX_JOBS_PER_USER
+
+
 # ── re-attach and pid reuse ───────────────────────────────────────────────
 
 def test_fresh_manager_reattaches_running_then_sees_exit(proj):
