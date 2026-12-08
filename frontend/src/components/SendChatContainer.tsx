@@ -11,7 +11,8 @@ import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
 import { useResearchMode } from '../hooks/useResearchMode';
 import { ResearchComposerReminder, researchBorder, type ResearchResetKey } from './ResearchComposerReminder';
 import ResearchModeButton from './ResearchModeButton';
-import { sendLabel } from '../utils/researchMode';
+import { TurnModeNote } from './TurnModeMark';
+import { composerNote, sendLabel } from '../utils/researchMode';
 import { Button, Dropdown, message, Tooltip } from 'antd';
 import { AudioOutlined, SendOutlined, PictureOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { ImageAttachment, DocumentAttachment } from '../utils/types';
@@ -1627,6 +1628,10 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
           </Button>
         </div>
       )}
+
+      {/* The last answer (or the one streaming) ran at another mode than
+          the next question will: said once, here (design/research-modes.md). */}
+      <TurnModeNote note={composerNote(currentMessages, currentConversationId, researchMode)} />
 
       <div style={{
         background: isDraggingOver

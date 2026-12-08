@@ -10,6 +10,8 @@ import StopStreamButton from './StopStreamButton';
 import { useDiffWait, clearDiffWait } from '../utils/diffWaitStore';
 import type { DiffWait } from '../utils/diffWaitStore';
 import { heldTurnSeam, streamContinuesHeldTurn } from '../utils/holdBoundary';
+import { liveTurn } from '../utils/researchMode';
+import { TurnModeMark } from './TurnModeMark';
 import { RawMarkdownView } from './RawMarkdownView';
 import { RobotOutlined, LoadingOutlined } from '@ant-design/icons';
 import { useQuestionContext } from '../context/QuestionContext';
@@ -1032,7 +1034,10 @@ export const StreamedContent: React.FC<{}> = () => {
                     )}
                     {streamedContent && streamedContent.trim() && (
                         <div className="message-sender" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                            <span>AI:</span>
+                            {/* The mode this answer is running at.  Re-read on
+                                researchModeChanged, which re-renders this component
+                                through useSendPayload's useResearchMode. */}
+                            <span>AI<TurnModeMark mark={liveTurn(currentMessages, currentConversationId).mark} />:</span>
                             {/* Only show stop button here once we have content */}
                             {streamingConversations.has(currentConversationId) && (
                                 <StopStreamButton

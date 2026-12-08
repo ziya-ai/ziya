@@ -54,6 +54,8 @@ import { RawMarkdownView } from "./RawMarkdownView";
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { isLiveServerCheckpoint } from '../utils/chatTurnReattach';
 import { continuesHeldTurn, heldTurnSeam } from '../utils/holdBoundary';
+import { turnMarkFor } from '../utils/researchMode';
+import { TurnModeMark } from './TurnModeMark';
 import { hasRenderableBody, contentWithDocuments } from '../utils/messageBody';
 const TaskCardInlineTile = lazyWithRetry(() => import('./TaskCard/TaskCardInlineTile'));
 // --- Deferred markdown rendering ---------------------------------------------
@@ -1285,7 +1287,7 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                                     ) : msg.role === 'assistant' && msg.content ? (
                                         <>
                                             <div className="message-header" style={{ display: 'flex', justifyContent: 'space-between', paddingRight: '8px' }}>
-                                                <div className="message-sender">AI{msg.muted && (
+                                                <div className="message-sender">AI<TurnModeMark mark={turnMarkFor(currentMessages, actualIndex)} />{msg.muted && (
                                                     <span style={{
                                                         fontSize: '12px',
                                                         marginLeft: '4px',
