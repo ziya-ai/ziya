@@ -36,6 +36,50 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from app.utils.logging_utils import logger
 
+# Run file -> (card_id, created_at, id, root id).  All four are fixed when
+# the run is created, so a record is read once per process.
+_run_heads: Dict[str, tuple] = {}
+# Runs dir -> (dir mtime_ns, {card_id: [root run ids in launch order]}).
+_card_roots: Dict[str, tuple] = {}
+
+
+def _roots_by_card(storage: Any) -> Dict[str, List[str]]:
+    """Per card, the root run id of each launch, oldest first.
+
+    ``storage.list(card_id=...)`` answered this by decrypting and
+    validating every run of the project, and ``_run_facts`` asked once per
+    run of every conversation in a spawn tree (stall report of 2026-12-07:
+    the Info panel's request was three children deep in that scan while
+    the event loop waited for the GIL).  A new or removed run changes the
+    directory's mtime, which is what the cached answer is checked against.
+    """
+    runs_dir = storage.runs_dir
+    try:
+        stamp = runs_dir.stat().st_mtime_ns
+    except OSError:
+        return {}
+    hit = _card_roots.get(str(runs_dir))
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    heads = []
+    for run_file in runs_dir.glob("*.json"):
+        head = _run_heads.get(str(run_file))
+        if head is None:
+            data = storage._read_json(run_file)
+            if not data or not data.get("id"):
+                continue                # unreadable now; tried again next time
+            head = (data.get("card_id"), data.get("created_at") or 0, data["id"],
+                    data.get("root_run_id") or data["id"])
+            _run_heads[str(run_file)] = head
+        heads.append(head)
+    by_card: Dict[str, List[str]] = {}
+    for card_id, _created, _id, root in sorted(heads, key=lambda h: (h[1], h[2])):
+        roots = by_card.setdefault(card_id, [])
+        if root not in roots:
+            roots.append(root)
+    _card_roots[str(runs_dir)] = (stamp, by_card)
+    return by_card
+
 _SUM_KEYS = ("records", "estimate_records", "actual_records", "priced_records",
              "unknown_records", "partial_records")
 
@@ -110,11 +154,7 @@ def _run_facts(project_dir: Optional[Path], run_id: str) -> Dict[str, Any]:
         })
         # The Nth launch of this card, counting attempt lineages once, so
         # the Info tab can say "run #3" instead of showing a hex id.
-        roots: List[Any] = []
-        for r in sorted(storage.list(card_id=run.card_id), key=lambda r: (r.created_at, r.id)):
-            root = r.root_run_id or r.id
-            if root not in roots:
-                roots.append(root)
+        roots = _roots_by_card(storage).get(run.card_id, [])
         mine = run.root_run_id or run.id
         facts["ordinal"] = roots.index(mine) + 1 if mine in roots else None
         try:
