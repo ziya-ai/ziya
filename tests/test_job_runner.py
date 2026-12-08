@@ -253,6 +253,36 @@ def test_max_runtime_over_ungranted_ceiling_is_refused(proj):
     assert _job_dirs(proj) == []
 
 
+# ── a job ends when its command does ──────────────────────────────────────
+
+_LEAVES_A_DESCENDANT = (
+    "python3 -c 'import os, time\n"
+    "if os.fork(): os._exit(0)\n"
+    "{leave}\n"
+    "time.sleep(20)'; echo command-finished")
+
+
+@pytest.mark.parametrize("leave", ["pass", "os.setpgid(0, 0)"], ids=["same_group", "own_group"])
+def test_job_exits_with_its_command_though_a_descendant_holds_the_output(proj, leave):
+    # The descendant inherits the output pipe and outlives the command.  A
+    # wrapper that reads to end-of-file keeps the job "running", and counted
+    # against the limits, until max_runtime -- or without end once the
+    # descendant has left the process group.
+    from app.jobs.manager import get_job_manager
+    m = get_job_manager()
+    r = m.start(_LEAVES_A_DESCENDANT.format(leave=leave), project_root=str(proj))
+    try:
+        w = m.wait(r["job_id"], timeout_s=10)
+        out = "".join(rec.get("text", "") for rec in m.read(r["job_id"])["records"]
+                      if rec.get("t") == "output")
+        assert "command-finished" in out            # the command itself ran to its end
+        assert w["state"] == "exited" and w["exit_code"] == 0, w
+        assert m.get(r["job_id"]).state()["reason"] == "exit"
+        assert m._running(lambda j: True) == 0
+    finally:
+        m.kill(r["job_id"])
+
+
 # ── ownership ─────────────────────────────────────────────────────────────
 
 def test_kill_owned_kills_only_that_owner(proj):

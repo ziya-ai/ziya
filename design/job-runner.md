@@ -103,6 +103,13 @@ in `pyproject.toml`, stdlib only), which:
 3. on exit, writes an `exit` record (code or signal, wall time, peak RSS when
    available) and a `status.json`, then exits.
 
+The job ends when its command does, not when its output pipe closes. A
+process the command leaves behind inherits the pipe; the wrapper reads for
+2 s more (`DRAIN_GRACE_S`), records an `output_detached` meta event and
+exits. Until 2026-12-05 it read to end-of-file, so such a job stayed
+`running`, and counted against the limits below, until `max_runtime_s`, or
+without end once that process had left the process group.
+
 The wrapper is what makes jobs survive a server restart. The server holds no
 pipes to the job; it reads the journal. After a restart, `JobManager` scans
 its job directories:

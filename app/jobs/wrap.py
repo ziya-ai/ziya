@@ -46,6 +46,9 @@ OUTPUT_CHUNK_BYTES = 64 * 1024
 ROTATION_CAP_BYTES = 50 * 1024 * 1024
 TOTAL_CAP_BYTES = 200 * 1024 * 1024
 KILL_GRACE_S = 10.0
+# After the command exits: how long to keep reading output a descendant
+# may still be holding the pipe for.
+DRAIN_GRACE_S = 2.0
 _KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
@@ -216,9 +219,31 @@ def run(job_dir: str, cwd: str, command: str, max_runtime_s: float) -> int:
         watchdog.start()
 
     assert proc.stdout is not None
-    for raw in proc.stdout:
-        journal.output(raw.decode("utf-8", errors="replace"), cmd_seq)
+    # Output is read on a thread so the job ends when its COMMAND does.  A
+    # process the command left behind (a daemon, an ssh control master)
+    # inherits the pipe and can hold it open long after.  Reading to
+    # end-of-file kept such a job "running", and counted against the job
+    # limits, until max_runtime -- or without end once that process had left
+    # the group, where the max_runtime kill does not reach it.
+    gate = threading.Lock()
+    detached = threading.Event()
+
+    def _pump() -> None:
+        for raw in proc.stdout:
+            with gate:
+                if detached.is_set():
+                    return
+                journal.output(raw.decode("utf-8", errors="replace"), cmd_seq)
+
+    reader = threading.Thread(target=_pump, name="jobwrap-output", daemon=True)
+    reader.start()
     code = proc.wait()
+    reader.join(DRAIN_GRACE_S)
+    if reader.is_alive():
+        with gate:
+            detached.set()
+        journal.meta("output_detached", {
+            "reason": "the command exited; a process it started still holds its output"})
     if watchdog is not None:
         watchdog.cancel()
 

@@ -1877,6 +1877,10 @@ Also known as: permission audit, who-can-do-what report, escalation inventory, a
 
 For managed jobs, `job_start(cwd=...)` accepts an absolute directory or a path relative to the job's project root—not Ziya's launch directory. Omitting `cwd` uses the project root. Relative declared `outputs` remain project-relative, independent of `cwd`.
 
+A managed job ends when its command exits. If the command leaves a process behind that still holds the job's output (a daemon, an ssh control master), the wrapper stops reading 2 seconds after the command exits and records an `output_detached` event in the journal. When `job_start` is refused at the limit of 32 running jobs, the refusal lists a count per project and the longest-running jobs with their owner: that limit covers every project, conversation and Task Card run, while `job_status` and the job rail show one conversation's jobs.
+
+Set `ZIYA_JOBS_MAX_RUNNING` to a positive integer in the server's environment to change that limit of 32; restart the server for it to take effect. The limit of 8 running jobs per conversation or Task block is separate and fixed.
+
 Completed `job_wait` and `job_start(wait_s=...)` results include `outputs_missing` when the output inspection was recorded. An empty list means no declared paths were missing at that inspection; an absent field means no recorded inspection is available. This is separate from `exit_code` and does not prove output correctness or completeness. Repeated waits return the recorded inspection rather than rechecking files.
 
 Shell-server timeout errors retain captured output from completed segments and the timed-out process, within the existing output-size limit. The output is labeled incomplete, and later segments are not executed. Output redirected to files is not read back into the error. This does not recover a response lost to a client disconnect or an outer transport deadline.
