@@ -231,6 +231,38 @@ def _trim(turn: _Turn) -> None:
         turn.dropped += 1
 
 
+# How every error frame app/server.py writes begins (json.dumps keeps the
+# key order, and 'error' is the first key of each).
+_ERROR_PREFIX = 'data: {"error": '
+# Frames that mean the turn went on after an error: text or a tool call.
+_PROGRESS_PREFIXES = (_CONTENT_PREFIX, 'data: {"tool_start": ', 'data: {"tool_result": ')
+
+
+def _note_error(turn: _Turn, frame: str) -> None:
+    """Track whether the turn's last word was an error the server reported.
+
+    The source reports a known failure (expired credentials, a refused
+    request) as an error frame and then returns normally, so the pump saw a
+    clean end and the turn was recorded as ``completed`` with no error
+    (conversation 665627e5, 2026-12-07).  The error is kept until the turn
+    produces text or a tool call again: a turn resumed after a recovery
+    choice did not end on its error.  Caller holds ``_lock``."""
+    if frame.startswith(_PROGRESS_PREFIXES):
+        turn.error = None
+        return
+    if not frame.startswith(_ERROR_PREFIX):
+        return
+    try:
+        ev = json.loads(frame[6:])
+    except ValueError:
+        return
+    if not isinstance(ev, dict) or ev.get("error_type") == "tool_error":
+        return
+    text = ev.get("error")
+    if isinstance(text, str) and text:
+        turn.error = text[:500]
+
+
 def _note_apply_wait(turn: _Turn, frame: str) -> None:
     """Track whether the turn is parked in a diff-apply hold.
 
@@ -256,11 +288,14 @@ async def _publish(turn: _Turn, frame: str) -> None:
     """Record and fan out under ONE lock hold so replay and live tail
     partition the frame sequence exactly (nothing twice, nothing lost)."""
     async with _lock:
-        _record(turn, frame)
+        changed = _record(turn, frame)
         _note_apply_wait(turn, frame)
+        _note_error(turn, frame)
         turn.last_frame_at = time.time()
         queues = list(turn.subscribers)
-        _schedule_checkpoint(turn)
+        # Nothing to save for a keepalive the buffer already ends with.
+        if changed:
+            _schedule_checkpoint(turn)
     for q in queues:
         q.put_nowait(frame)
 
@@ -428,6 +463,9 @@ async def _pump(turn: _Turn, source: AsyncIterator[str]) -> None:
         await _publish(turn, _sse({"error": turn.error, "error_type": "stream_error"}))
         await _publish(turn, _sse({"type": "stream_end"}))
     else:
+        # The source returned normally after reporting an error (_note_error).
+        if turn.error and not turn.end_reason:
+            turn.end_reason = "error"
         turn.end_reason = turn.end_reason or "completed"
     finally:
         if hasattr(source, "aclose"):
