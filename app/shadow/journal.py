@@ -294,6 +294,9 @@ class JournalReader:
 
     def __init__(self, path: str):
         self.path = Path(path)
+        # (next_seq, byte offset, file identity) of the page read() last
+        # returned; see read().
+        self._resume = None
 
     def _iter(self) -> Iterator[Dict]:
         try:
@@ -316,18 +319,56 @@ class JournalReader:
         return {"head_seq": head, "tail_seq": tail}
 
     def read(self, from_seq: int, max_records: int = 500) -> Dict:
-        """Page records by seq (§5 `read`)."""
+        """Page records by seq (§5 `read`).
+
+        A reader that is asked for the page after the one it last returned
+        continues from the byte where that page ended instead of parsing
+        the journal from its first line.  A waiter polls this every 0.2 s
+        for as long as its command runs; from the top that was 42 ms per
+        poll on a 3.4 MB journal.  The position is used only while the
+        file is the one it was taken from: rotation replaces the file, and
+        the journal is then read from its start as before.
+        """
         max_records = max(1, min(int(max_records), 500))
         records: List[Dict] = []
         next_seq = from_seq
-        for rec in self._iter():
-            seq = rec.get("seq", 0)
-            if seq < from_seq:
-                continue
-            if len(records) >= max_records:
-                break
-            records.append(rec)
-            next_seq = seq + 1
+        try:
+            f = open(self.path, "rb")
+        except FileNotFoundError:
+            return {"records": records, "next_seq": next_seq}
+        with f:
+            st = os.fstat(f.fileno())
+            ident = (st.st_dev, st.st_ino)
+            offset = 0
+            resume = self._resume
+            if (resume is not None and resume[0] == from_seq and resume[2] == ident
+                    and resume[1] <= st.st_size):
+                offset = resume[1]
+                f.seek(offset)
+            while True:
+                raw = f.readline()
+                if not raw:
+                    break
+                complete = raw.endswith(b"\n")
+                try:
+                    rec = decode_line(raw.decode("utf-8"))
+                except ValueError:
+                    if complete:
+                        raise  # see decode_line
+                    break      # a line still being written: next call
+                if rec is None:
+                    if not complete:
+                        break
+                    offset += len(raw)  # blank, or unreadable for good
+                    continue
+                seq = rec.get("seq", 0)
+                if seq >= from_seq:
+                    if len(records) >= max_records:
+                        break
+                    records.append(rec)
+                    next_seq = seq + 1
+                offset += len(raw)
+        self._resume = (next_seq, offset, ident)
         return {"records": records, "next_seq": next_seq}
 
     def tail(self, last_n_commands: int = 10) -> List[Dict]:
