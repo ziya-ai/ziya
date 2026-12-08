@@ -56,6 +56,9 @@ export const HTMLMockupRenderer: React.FC<HTMLMockupRendererProps> = ({ html, is
     const previewBg = previewDark ? '#1f1f1f' : '#ffffff';
     const [isFullscreen, setIsFullscreen] = useState(false);
     const iframeRef = useRef<HTMLIFrameElement>(null);
+    // Bound the inline viewport like the pop-out: content such as a header +
+    // 100vh has no auto-height fixed point. At the ceiling it scrolls instead
+    // of resizing its own viewport forever; shorter content still fits.
     const [iframeHeight, setIframeHeight] = useState(150); // Start small, grow to fit
     
     // Generate unique ID for this mockup instance
@@ -196,9 +199,9 @@ export const HTMLMockupRenderer: React.FC<HTMLMockupRendererProps> = ({ html, is
                     style={{
                         width: '100%',
                         height: `${iframeHeight}px`,
+                        maxHeight: '80vh',
                         border: 'none',
-                        background: 'transparent',
-                        transition: 'height 0.3s ease'
+                        background: 'transparent'
                     }}
                     title="HTML Mockup Preview"
                 />
@@ -292,9 +295,9 @@ export const HTMLMockupRenderer: React.FC<HTMLMockupRendererProps> = ({ html, is
                         style={{
                             width: '100%',
                             height: `${iframeHeight}px`,
+                            maxHeight: '80vh',
                             border: 'none',
-                            borderRadius: '4px',
-                            transition: 'height 0.3s ease'
+                            borderRadius: '4px'
                         }}
                         title="HTML Mockup Preview"
                     />
