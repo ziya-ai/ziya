@@ -86,6 +86,12 @@ def assert_private_dir(path: str) -> None:
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise RuntimeError(f"{path} is not a plain directory")
+    if sys.platform == "win32":
+        # No uid and no mode bits: os.getuid does not exist, and shadow_list,
+        # which reaches this through the sessions directory, raised on every
+        # call (2026-12-05).  The directory is in the user's profile, whose
+        # ACL already confines it to the user.
+        return
     if st.st_uid != os.getuid():
         raise RuntimeError(f"{path} is not owned by uid {os.getuid()}")
     if stat.S_IMODE(st.st_mode) != 0o700:
