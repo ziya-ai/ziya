@@ -96,8 +96,18 @@ describe('terminal commands are copyable blocks, not inline prose', () => {
   });
 
   it('both signing ceremonies use it', () => {
-    expect(SRC).toMatch(/CommandBlock cmd="sudo ziya-approve"/);
-    expect(SRC).toMatch(/CommandBlock cmd="sudo ziya-approve --session"/);
+    expect(SRC).toMatch(/CommandBlock cmd=\{approveCmd\(\)\}/);
+    expect(SRC).toMatch(/CommandBlock cmd=\{approveCmd\('--session'\)\}/);
+  });
+
+  // Windows has no sudo: the command comes from the server (approveCommand on
+  // GET /api/mcp/shell-config), which knows the OS it must be typed on.
+  it('the signing command is the server-reported one, never a hardcoded sudo line', () => {
+    expect(SRC).toMatch(/config\?\.approveCommand \?\? 'sudo ziya-approve'/);
+    expect(SRC).not.toMatch(/CommandBlock cmd="sudo ziya-approve/);
+    expect(SRC).not.toMatch(/<code>sudo ziya-approve<\/code>/);
+    // exactly one literal left: the fallback for a server that predates the field
+    expect(SRC.match(/['"]sudo ziya-approve/g) ?? []).toHaveLength(1);
   });
 });
 
@@ -157,7 +167,7 @@ describe('staging hands off to the terminal with an explicit acknowledgement', (
   it('the dialog is a blocking Modal with the command as a copyable block', () => {
     const body = handlerBody('acknowledgeSessionStaged');
     expect(body).toMatch(/Modal\.confirm\(/);
-    expect(body).toMatch(/CommandBlock cmd="sudo ziya-approve --session"/);
+    expect(body).toMatch(/CommandBlock cmd=\{approveCmd\('--session'\)\}/);
     // numbered steps, and it names the button the user must come back to
     expect(body).toMatch(/<ol/);
     expect(body).toMatch(/Apply now/);
@@ -175,7 +185,7 @@ describe('staging hands off to the terminal with an explicit acknowledgement', (
     // before signing must not fail into a toast that vanishes the same way.
     const body = handlerBody('applySessionGrant');
     expect(body).toMatch(/Modal\.error\(/);
-    expect(body).toMatch(/CommandBlock cmd="sudo ziya-approve --session"/);
+    expect(body).toMatch(/CommandBlock cmd=\{approveCmd\('--session'\)\}/);
     expect(body).not.toMatch(/message\.error\(result\.message/);
   });
 });
@@ -265,7 +275,7 @@ describe('the two escalation paths do not compete for the modal', () => {
     expect(banner).toMatch(/\{persistentUnsigned && \(/);
     expect(banner).toMatch(/persistent config also holds unsigned extras/);
     // but does not repeat the competing activation ceremony as a command block
-    expect(banner).not.toMatch(/CommandBlock cmd="sudo ziya-approve"/);
+    expect(banner).not.toMatch(/CommandBlock cmd=\{approveCmd\(\)\}/);
   });
 
   it('the active-grant banner carries the same note', () => {
