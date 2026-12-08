@@ -95,8 +95,10 @@ describe('ChatContext wiring', () => {
         expect(start).toBeGreaterThan(0);
         const block = src.slice(start, src.indexOf('}));', start));
         expect(block).toMatch(/shouldDeriveTitleFromMessage\(/);
-        // No length argument: a stored title is no longer cut to the
-        // sidebar's width at creation time (design/visual-refresh.md).
-        expect(block).toMatch(/deriveTitleFromContent\(firstHuman\.content\)/);
+        // The whole message, so a first message of only attachments is
+        // titled by its filenames.  No length argument: a stored title is no
+        // longer cut to the sidebar's width at creation time
+        // (design/visual-refresh.md).
+        expect(block).toMatch(/deriveTitleFromMessage\(firstHuman\)/);
     });
 });

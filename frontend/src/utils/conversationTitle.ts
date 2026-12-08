@@ -48,6 +48,36 @@ export function deriveTitleFromContent(content: string, maxLength: number = TITL
     return firstLine.slice(0, maxLength) + (firstLine.length > maxLength ? '...' : '');
 }
 
+/** Where the composer puts an inline image in the message text. */
+const IMAGE_MARKER_RE = /<image\d+>/g;
+
+/**
+ * Derive a title from a message: its text when it has any, otherwise the
+ * names of the files attached to it, documents first.
+ *
+ * A turn sent with only attachments has no text.  Documents leave
+ * `content: ''` (their text is on `documents[].text`) and inline images
+ * leave only `<imageN>` markers, so the content alone gave '' (drawn as
+ * "Untitled") or "<image1>".
+ */
+export function deriveTitleFromMessage(
+    message: {
+        content?: string;
+        documents?: ReadonlyArray<{ filename?: string }>;
+        images?: ReadonlyArray<{ filename?: string }>;
+    },
+    maxLength: number = TITLE_STORE_MAX_LENGTH,
+): string {
+    const content = typeof message?.content === 'string' ? message.content : '';
+    if (content.replace(IMAGE_MARKER_RE, '').trim()) return deriveTitleFromContent(content, maxLength);
+    const names: string[] = [];
+    for (const a of [...(message?.documents ?? []), ...(message?.images ?? [])]) {
+        const name = (a?.filename ?? '').trim();
+        if (name && !names.includes(name)) names.push(name);
+    }
+    return deriveTitleFromContent(names.length > 0 ? names.join(', ') : content, maxLength);
+}
+
 /**
  * Title to keep when a record from elsewhere (server summary, hydrated body)
  * is merged over a local one.  A real incoming title wins; a placeholder

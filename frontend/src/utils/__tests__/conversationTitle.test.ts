@@ -7,11 +7,14 @@
  * first human message no longer triggered title derivation and the
  * conversation stayed "New Conversation" forever.
  */
+import * as fs from 'fs';
+import * as path from 'path';
 import {
     PLACEHOLDER_TITLES,
     shouldDeriveTitleFromMessage,
     shouldSeedTitleFromTaskCard,
     deriveTitleFromContent,
+    deriveTitleFromMessage,
 } from '../conversationTitle';
 
 const human = (content = 'q') => ({ role: 'human', content });
@@ -128,5 +131,83 @@ describe('shouldSeedTitleFromTaskCard', () => {
 
     it.each([...PLACEHOLDER_TITLES])('treats placeholder title %j as seedable', (title) => {
         expect(shouldSeedTitleFromTaskCard(conv({ title }))).toBe(true);
+    });
+});
+
+/**
+ * A first message sent with only attachments (deriveTitleFromMessage).
+ *
+ * Regression target: a new conversation whose first message was only pasted
+ * or dropped files stayed "Untitled".  Document text is on
+ * `documents[].text`, so `content` is '' and the content-only derivation
+ * stored '' as the title.
+ */
+describe('deriveTitleFromMessage', () => {
+    const doc = (filename: string) => ({ filename, text: 'body', type: 'txt', chars: 4 });
+    const img = (filename?: string) => ({ data: '', mediaType: 'image/png' as const, filename });
+
+    it('REGRESSION: names the attached file when the message has no text', () => {
+        const title = deriveTitleFromMessage({ content: '', documents: [doc('server.log')] });
+        expect(title).toBe('server.log');
+        expect(PLACEHOLDER_TITLES.has(title)).toBe(false);
+        // The content-only derivation is what left the placeholder.
+        expect(PLACEHOLDER_TITLES.has(deriveTitleFromContent(''))).toBe(true);
+    });
+
+    it('lists several files in the order attached, each once', () => {
+        expect(deriveTitleFromMessage({
+            content: ' \n', documents: [doc('a.log'), doc('b.csv'), doc('a.log')],
+        })).toBe('a.log, b.csv');
+    });
+
+    it('names images when only inline image markers were sent, documents first', () => {
+        expect(deriveTitleFromMessage({ content: '<image1>', images: [img('shot.png')] })).toBe('shot.png');
+        expect(deriveTitleFromMessage({
+            content: '<image1><image2>', images: [img('x.png'), img('y.png')], documents: [doc('d.pdf')],
+        })).toBe('d.pdf, x.png, y.png');
+    });
+
+    it('typed text still wins over attachments', () => {
+        expect(deriveTitleFromMessage({ content: 'why does this fail?\nmore', documents: [doc('a.log')] }))
+            .toBe('why does this fail?');
+        expect(deriveTitleFromMessage({ content: '<image1> what is this', images: [img('x.png')] }))
+            .toBe('<image1> what is this');
+    });
+
+    it('falls back to the content when nothing attached has a name', () => {
+        expect(deriveTitleFromMessage({ content: '<image1>', images: [img()] })).toBe('<image1>');
+        expect(deriveTitleFromMessage({ content: '' })).toBe('');
+    });
+
+    it('caps a long list of names like any other title', () => {
+        const title = deriveTitleFromMessage(
+            { content: '', documents: [doc('n'.repeat(30) + '.txt'), doc('m'.repeat(30) + '.txt')] }, 40);
+        expect(title).toBe('n'.repeat(30) + '.txt, ' + 'mmmm...');
+    });
+});
+
+/**
+ * The seam: the function only helps if every derivation site is given the
+ * message, and the message it is given carries the attachments.
+ */
+describe('deriveTitleFromMessage wiring', () => {
+    const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
+
+    it('every title derivation in ChatContext is given the message, not its content', () => {
+        const ctx = read('../../context/ChatContext.tsx');
+        // Shell recovery, append to an existing conversation, brand-new conversation.
+        expect(ctx).toMatch(/deriveTitleFromMessage\(firstHuman\)/);
+        expect(ctx).toMatch(/deriveTitle \? deriveTitleFromMessage\(message\)/);
+        expect(ctx).toMatch(/message\.role === 'human'\s*\? deriveTitleFromMessage\(message\)/);
+        expect(ctx).not.toMatch(/deriveTitleFromContent\(/);
+    });
+
+    it('the composer hands attachments to addMessageToConversation', () => {
+        const composer = read('../../components/SendChatContainer.tsx');
+        const call = composer.indexOf('addMessageToConversation(userMessage, targetConversationId)');
+        expect(call).toBeGreaterThan(-1);
+        const literal = composer.slice(composer.lastIndexOf('const userMessage = {', call), call);
+        expect(literal).toMatch(/documents:/);
+        expect(literal).toMatch(/images:/);
     });
 });

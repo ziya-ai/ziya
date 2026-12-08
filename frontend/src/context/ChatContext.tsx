@@ -53,7 +53,7 @@ import { gcEmptyConversations, purgeExpiredConversations } from '../utils/retent
 import { useDelegateStreaming } from '../hooks/useDelegateStreaming';
 import { folderIsEffectivelyGlobal, conversationIsEffectivelyGlobal } from '../utils/folderUtil';
 import type { ThinkingBlockData } from '../utils/thinkingBlocks';
-import { PLACEHOLDER_TITLES, shouldDeriveTitleFromMessage, deriveTitleFromContent } from '../utils/conversationTitle';
+import { PLACEHOLDER_TITLES, shouldDeriveTitleFromMessage, deriveTitleFromMessage } from '../utils/conversationTitle';
 const TERMINAL_PLAN_STATUSES = new Set(['completed', 'completed_partial', 'cancelled']);
 
 /** Return true when the server folder should replace the local copy. */
@@ -1385,7 +1385,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                                 _isShell: false, _fullMessageCount: undefined,
                                 _version: Date.now(),
                                 title: firstHuman
-                                    ? deriveTitleFromContent(firstHuman.content)
+                                    ? deriveTitleFromMessage(firstHuman)
                                     : c.title,
                             };
                         }));
@@ -1486,7 +1486,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             _fullMessageCount: undefined,
                             // Preserve existing folderId — never overwrite on message add.
                             // (Fixes bug where viewing a swarm delegate re-rooted new conversations.)
-                            title: deriveTitle ? deriveTitleFromContent(message.content) : conv.title
+                            title: deriveTitle ? deriveTitleFromMessage(message) : conv.title
                         };
                     }
                     // BUGFIX: Return same reference for unchanged conversations to prevent unnecessary re-renders
@@ -1495,7 +1495,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 : [...prevConversations, {
                     id: conversationId,
                     title: message.role === 'human'
-                        ? deriveTitleFromContent(message.content)
+                        ? deriveTitleFromMessage(message)
                         : 'New Conversation',
                     projectId: currentProject?.id,
                     messages: [message],
