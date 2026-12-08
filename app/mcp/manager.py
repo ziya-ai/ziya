@@ -190,7 +190,15 @@ class MCPManager:
         # otherwise a rug-pull between the last restart and this one is never
         # detected (old_fp is None on first connect, so no comparison runs).
         self._tool_fingerprints: Dict[str, str] = {}
-        self._fingerprint_store_path = Path.home() / ".ziya" / "mcp_tool_fingerprints.json"
+        # Under the Ziya home (ZIYA_HOME when set), like mcp_config.json, and
+        # where ziya-approve looks for the nonce and grant files.  These were
+        # ~/.ziya whatever ZIYA_HOME said, so every test run and scratch
+        # script that built a manager overwrote the running server's session
+        # nonce (voiding `ziya-approve --session` until a restart) and its
+        # fingerprint baseline.
+        from app.utils.paths import get_ziya_home
+        self._state_dir: Path = get_ziya_home()
+        self._fingerprint_store_path = self._state_dir / "mcp_tool_fingerprints.json"
         # PenPal #131 [CWE-667]: serialize the singleton's lifecycle mutators
         # (initialize / shutdown / restart_server / the detached
         # _cleanup_stuck_external_servers background task) so concurrent
@@ -217,7 +225,7 @@ class MCPManager:
         # (and rug-pull quarantine) re-engage automatically — the override
         # self-revokes on any later change.
         self._force_accepted_fingerprints: Dict[str, str] = {}
-        self._force_accept_store_path = Path.home() / ".ziya" / "mcp_force_accepts.json"
+        self._force_accept_store_path = self._state_dir / "mcp_force_accepts.json"
         self._load_persisted_force_accepts()
         # server_name -> True while quarantined pending re-authorization.
         # Quarantined servers' tools are excluded from get_all_tools()/call_tool().
@@ -265,7 +273,7 @@ class MCPManager:
             self._ephemeral_privkey.public_key().public_bytes_raw()
         ).decode("ascii")
         try:
-            _nonce_path = Path.home() / ".ziya" / ".session_nonce"
+            _nonce_path = self._state_dir / ".session_nonce"
             _nonce_path.parent.mkdir(parents=True, exist_ok=True)
             _nonce_path.write_text(self._session_nonce)
             try:
@@ -286,7 +294,7 @@ class MCPManager:
         try:
             from app.plugins import get_max_approval_ttl
             _max_ttl = get_max_approval_ttl()
-            _policy_path = Path.home() / ".ziya" / ".approval_max_ttl"
+            _policy_path = self._state_dir / ".approval_max_ttl"
             if _max_ttl is not None:
                 _policy_path.write_text(str(int(_max_ttl)))
                 try:
@@ -1312,7 +1320,8 @@ class MCPManager:
         the default provider) at init and fails closed if the signature, nonce,
         or scope_hash does not check out. The manager merely carries it.
         """
-        grant_path = Path.home() / ".ziya" / f"session_grant_{server_name}.json"
+        from app.utils.paths import get_ziya_home
+        grant_path = get_ziya_home() / f"session_grant_{server_name}.json"
         try:
             raw = grant_path.read_text()
         except OSError:

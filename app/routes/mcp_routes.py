@@ -124,6 +124,14 @@ def _compute_signature_status(server_env: dict) -> dict:
         return {"hasEscalation": True, "authorized": False, "pendingDelta": {}}
 
 
+def _ziya_home() -> Path:
+    """The Ziya home (ZIYA_HOME when set).  The manager writes the session
+    nonce there and ziya-approve reads the pending request and writes the
+    grant there, so the session-grant routes must use the same directory."""
+    from app.utils.paths import get_ziya_home
+    return get_ziya_home()
+
+
 def _session_pending_status(ziya_home: Path) -> dict:
     """Report the staged-but-unsigned temporary shell request, if any.
 
@@ -774,7 +782,7 @@ def get_shell_config():
             # Lets the UI rehydrate the "Apply now" affordance after a modal
             # close/reopen, since that staging lives on disk, not in the config.
             # The delta lets the staged banner list the request, not just flag it.
-            _pending_status = _session_pending_status(Path.home() / ".ziya")
+            _pending_status = _session_pending_status(_ziya_home())
 
             # Applied temporary grant, if any. The manager stashes it in
             # _session_grants and forwards it at every shell spawn; report it
@@ -955,7 +963,7 @@ async def apply_session_grant():
             # does not revoke it.
             for _spent in ("pending_session_shell.json", "session_grant_shell.json"):
                 try:
-                    (Path.home() / ".ziya" / _spent).unlink()
+                    (_ziya_home() / _spent).unlink()
                 except OSError:
                     pass
             return {
@@ -1005,7 +1013,7 @@ def request_session_grant(config: ShellConfig):
             "ALLOWED_INTERPRETERS": ",".join(config.allowedInterpreters),
             "ALWAYS_BLOCKED_COMMANDS": ",".join(config.alwaysBlocked),
         }
-        pending_path = Path.home() / ".ziya" / "pending_session_shell.json"
+        pending_path = _ziya_home() / "pending_session_shell.json"
         pending_path.parent.mkdir(parents=True, exist_ok=True)
         with open(pending_path, "w") as f:
             json.dump(pending_env, f, indent=2)
@@ -1042,7 +1050,7 @@ def discard_session_grant():
         removed = False
         for _spent in ("pending_session_shell.json", "session_grant_shell.json"):
             try:
-                (Path.home() / ".ziya" / _spent).unlink()
+                (_ziya_home() / _spent).unlink()
                 removed = True
             except OSError:
                 pass

@@ -36,7 +36,15 @@ class FileStateManager:
     """Manages file states and changes within a conversation context"""
     
     def __init__(self):
-        self.state_file = os.path.join(os.path.expanduser("~"), ".ziya", "file_states.json")
+        # Under the Ziya home, so ZIYA_HOME moves it like every other store.
+        # It used to be ~/.ziya whatever ZIYA_HOME said, so a test run (which
+        # redirects only ZIYA_HOME) loaded the user's live file.
+        from app.utils.paths import get_ziya_home
+        self.state_file = str(get_ziya_home() / "file_states.json")
+        # The file on disk is encrypted with a key this process does not
+        # hold: it belongs to another Ziya process.  Never moved, never
+        # overwritten (see _load_state, _save_state).
+        self._foreign_state_file = False
         self.conversation_states: Dict[str, Dict[str, FileState]] = {}
         self.conversation_diffs: Dict[str, List[Dict[str, Any]]] = {}
         self._conversation_access_times: Dict[str, float] = {}
@@ -89,17 +97,25 @@ class FileStateManager:
                         return
                     
                     raw = open(self.state_file, 'rb').read()
+                    from app.utils.encryption import is_encrypted, get_encryptor
+                    if is_encrypted(raw):
+                        try:
+                            raw = get_encryptor().decrypt(raw)
+                        except Exception as e:  # noqa: BLE001 -- any key or envelope failure
+                            # Not this process's file to judge.  A process
+                            # without the key (a test run, a script, a second
+                            # install) used to move the running server's
+                            # state aside here, seven times in one day.
+                            self._foreign_state_file = True
+                            logger.warning(
+                                f"File state {self.state_file} is encrypted with a key this "
+                                f"process does not hold ({e}). Leaving it in place; file "
+                                f"states are not loaded or saved by this process. Delete "
+                                f"the file if its key is gone for good.")
+                            return
                     try:
-                        from app.utils.encryption import is_encrypted, get_encryptor
-                        if is_encrypted(raw):
-                            encryptor = get_encryptor()
-                            plaintext = encryptor.decrypt(raw)
-                            data = json.loads(plaintext)
-                        else:
-                            data = json.loads(raw)
+                        data = json.loads(raw)
                     except (json.JSONDecodeError, ValueError) as e:
-                        # ValueError here is usually a decrypt failure, not bad
-                        # JSON; the message says which.
                         logger.warning(f"File state JSON corrupted: {e}. Resetting.")
                         self._backup_and_reset()
                         return
@@ -135,6 +151,10 @@ class FileStateManager:
     
     def _save_state(self):
         """Save file states to disk."""
+        if getattr(self, "_foreign_state_file", False):
+            if os.path.exists(self.state_file):
+                return  # another process's file: not ours to replace
+            self._foreign_state_file = False
         try:
             # PenPal #142 [CWE-667]: snapshot the shared dicts under the lock
             # before iterating them. The build loops below previously iterated
@@ -193,7 +213,9 @@ class FileStateManager:
             with self._lock:
                 from app.utils.encryption import get_encryptor
                 encryptor = get_encryptor()
-                plaintext = json.dumps(data, indent=2).encode("utf-8")
+                # No indent: at 28 MB the pretty-printed dump took 0.16 s per
+                # save against 0.09 s, and a turn start saves three times.
+                plaintext = json.dumps(data, separators=(",", ":")).encode("utf-8")
 
                 payload = (encryptor.encrypt(plaintext, "file_state")
                            if encryptor.is_enabled("file_state") else plaintext)

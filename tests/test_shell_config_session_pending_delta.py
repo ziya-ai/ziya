@@ -84,6 +84,9 @@ def fake_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".ziya").mkdir(parents=True)
     monkeypatch.setattr(mcp_routes.Path, "home", staticmethod(lambda: home))
+    # The session-grant files live under the Ziya home, which ziya-approve
+    # and the manager's nonce both follow (ZIYA_HOME when set).
+    monkeypatch.setenv("ZIYA_HOME", str(home / ".ziya"))
     monkeypatch.setenv("ZIYA_ENABLE_MCP", "true")
     monkeypatch.setattr(mcp_routes, "get_mcp_manager", lambda: _FakeManager())
     return home
