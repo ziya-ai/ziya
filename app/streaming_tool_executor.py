@@ -285,6 +285,17 @@ class StreamingToolExecutor:
     # click Apply.  app/utils/server_turn.py asks for the hold only when
     # this is set.
     DIFF_HOLD_NEEDS_VIEWER = True
+    # A turn a person sent that loses its credential after it has done work
+    # waits for the credential to be renewed and repeats the failed model
+    # call (_hold_for_credentials).  Ending it there left the work unfinished
+    # and Retry started the turn over (conversation 665627e5, 2026-12-07).
+    AUTH_WAIT_MAX_SECONDS = 12 * 3600
+    AUTH_WAIT_POLL_SECONDS = 20.0
+    # Waits in a row with no completed model call between them; past this
+    # the error is shown, so a check that disagrees with the endpoint
+    # cannot keep a turn cycling.
+    AUTH_WAIT_MAX_CONSECUTIVE = 3
+    _AUTH_WAIT_DECISION = 'auth_wait_decision'
     def __init__(self, profile_name: Optional[str] = None, region: str = 'us-west-2', model_id: Optional[str] = None,
                  model_override: Optional[str] = None, endpoint_override: Optional[str] = None):
         """
@@ -2412,6 +2423,86 @@ class StreamingToolExecutor:
                 f"failure; the credential check says: {first}")
         return help_text
 
+    def _auth_wait_applies(self, conversation_id: Optional[str], iteration: int, *,
+                           unattended: bool, is_delegate: bool,
+                           throttle_state: Dict[str, Any]) -> bool:
+        """Whether a credential failure in this turn is waited out.
+
+        Only a turn a person sent that has already done work.  A first model
+        call that fails shows the error at once: nothing is lost and the
+        person is there.  Task Card runs and delegates hold or fail their
+        own way, and a server-started turn is restarted by the spawn
+        supervisor.
+        """
+        if iteration <= 0 or not conversation_id or unattended or is_delegate:
+            return False
+        if getattr(self, '_background_turn', False):
+            return False
+        if throttle_state.get('auth_waits', 0) >= self.AUTH_WAIT_MAX_CONSECUTIVE:
+            return False
+        try:
+            from app.utils import chat_spawn
+            return not chat_spawn.is_server_turn(conversation_id)
+        except Exception as e:  # noqa: BLE001 -- unknown: treat as a person's turn
+            logger.debug(f"auth wait: server-turn lookup failed: {e}")
+            return True
+
+    async def _hold_for_credentials(self, iteration: int, throttle_state: Dict[str, Any],
+                                    cancel_requested) -> AsyncGenerator[Dict[str, Any], None]:
+        """Keep the turn open until this endpoint's credential is valid again.
+
+        Yields the chunks to forward (one line of text when the wait starts
+        and one when it ends, a heartbeat per check), then
+        ``{'type': _AUTH_WAIT_DECISION, 'resume': bool}``.  ``resume`` is
+        True when the caller should repeat the failed model call.
+
+        The wait starts only when the credential check
+        (credential_preflight.credential_failure) confirms the credential is
+        bad.  An endpoint with no check, a skipped check, or a check that
+        could not reach the network answers ``resume: False`` at once and
+        the caller shows the error as before.  The wait ends without
+        resuming when ``cancel_requested()`` is true (Stop, or a message the
+        user sent) or after AUTH_WAIT_MAX_SECONDS.  Never raises.
+        """
+        endpoint = getattr(self, 'endpoint', None)
+
+        async def _still_bad() -> Optional[str]:
+            try:
+                from app.utils.credential_preflight import credential_failure
+                return await asyncio.to_thread(credential_failure, endpoint)
+            except Exception as e:  # noqa: BLE001 -- "cannot verify" is not "invalid"
+                logger.debug(f"auth wait: credential check failed: {e}")
+                return None
+
+        help_text = await _still_bad()
+        if not help_text:
+            yield {'type': self._AUTH_WAIT_DECISION, 'resume': False}
+            return
+        throttle_state['auth_waits'] = throttle_state.get('auth_waits', 0) + 1
+        said = ' '.join([ln.strip() for ln in help_text.splitlines() if ln.strip()][:2])
+        logger.warning(
+            f"🔐 AUTH_WAIT: credential failure at iteration {iteration}; the turn waits "
+            f"for it to be renewed (up to {self.AUTH_WAIT_MAX_SECONDS:.0f}s)")
+        yield {'type': 'text', 'content': (
+            f"\n\n🔐 *{said} This turn is waiting and continues by itself once the "
+            f"credentials are valid again. Stop ends it.*\n\n")}
+        deadline = time.monotonic() + self.AUTH_WAIT_MAX_SECONDS
+        resumed = False
+        while time.monotonic() < deadline and not cancel_requested():
+            await asyncio.sleep(self.AUTH_WAIT_POLL_SECONDS)
+            yield {'type': 'heartbeat', 'heartbeat': True}
+            if cancel_requested():
+                break
+            if not await _still_bad():
+                resumed = True
+                break
+        if resumed:
+            logger.info(f"🔐 AUTH_WAIT: credential valid again; repeating iteration {iteration}")
+            yield {'type': 'text', 'content': "\n\n🔐 *Credentials are valid again; continuing.*\n\n"}
+        else:
+            logger.info(f"🔐 AUTH_WAIT: ended without a valid credential at iteration {iteration}")
+        yield {'type': self._AUTH_WAIT_DECISION, 'resume': resumed}
+
     def _handle_usage_event(
         self,
         stream_event,
@@ -3299,6 +3390,8 @@ class StreamingToolExecutor:
         throttle_state = {
             'retry_count': 0,
             'max_retries': 5,
+            # Credential waits in a row (_hold_for_credentials).
+            'auth_waits': 0,
             # Separate budget for "Model produced invalid sequence" (see
             # _classify_and_handle_error): one re-sample covers a glitch.
             'model_output_retries': 0,
@@ -4218,6 +4311,25 @@ class StreamingToolExecutor:
                             # Non-retryable (e.g. CONTEXT_LIMIT) — surface to user
                             non_retryable_error_surfaced = True
                             if stream_event.error_type == ErrorType.AUTH:
+                                # A person's turn that has done work waits
+                                # for the credential and repeats this call.
+                                _auth_resumed = False
+                                if self._auth_wait_applies(
+                                        conversation_id, iteration, unattended=unattended,
+                                        is_delegate=is_delegate, throttle_state=throttle_state):
+                                    async for _aev in self._hold_for_credentials(
+                                            iteration, throttle_state,
+                                            lambda: bool(_pending_feedback) or (
+                                                cancel_event is not None and cancel_event.is_set())):
+                                        if _aev.get('type') == self._AUTH_WAIT_DECISION:
+                                            _auth_resumed = _aev['resume']
+                                        else:
+                                            yield _aev
+                                if _auth_resumed:
+                                    # The re-send path the signature retry uses.
+                                    non_retryable_error_surfaced = False
+                                    thinking_signature_retry_pending = True
+                                    break
                                 # Route through the same credential-help
                                 # template every other auth-error surface
                                 # uses, instead of showing raw provider text.
@@ -4297,6 +4409,7 @@ class StreamingToolExecutor:
                         # failures later in the turn get a fresh retry budget;
                         # consecutive failures still exhaust the same limit.
                         throttle_state['retry_count'] = 0
+                        throttle_state['auth_waits'] = 0
                         chunk = {'type': 'message_stop',
                                  'stop_reason': stream_event.stop_reason,
                                  'stop_category': stream_event.stop_category,
@@ -6522,6 +6635,23 @@ Please retry the tool call with valid JSON. Ensure:
                 
                 # Non-retryable: yield error chunk and return
                 from app.utils.context_debug import is_context_overflow_error
+                # A person's turn that lost its credential after doing work
+                # waits for it and repeats this model call.
+                if error_info['type'] == 'auth' and self._auth_wait_applies(
+                        conversation_id, iteration, unattended=unattended,
+                        is_delegate=is_delegate, throttle_state=throttle_state):
+                    _auth_resumed = False
+                    async for _aev in self._hold_for_credentials(
+                            iteration, throttle_state,
+                            lambda: bool(_pending_feedback) or (
+                                cancel_event is not None and cancel_event.is_set())):
+                        if _aev.get('type') == self._AUTH_WAIT_DECISION:
+                            _auth_resumed = _aev['resume']
+                        else:
+                            yield _aev
+                    if _auth_resumed:
+                        self._cleanup_iteration_resources()
+                        continue  # Repeat the same iteration
                 if is_context_overflow_error(error_str) and self._background_turn:
                     # Tagged for the client (see the ErrorEvent branch above).
                     from app.utils.provider_error_chunks import build_context_limit_chunk
