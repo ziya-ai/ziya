@@ -121,6 +121,41 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return TaskRun(**normalize_run_record(data))
         return None
 
+    # path -> (mtime_ns, size, inode, cancel_requested, pause_requested).
+    # Shared by every instance (keys are absolute paths).
+    _flag_cache: Dict[str, tuple] = {}
+
+    def control_flags(self, run_id: str) -> tuple:
+        """``(cancel_requested, pause_requested)`` of a run.
+
+        The executor asks at every block boundary, on the event loop.
+        ``get()`` parses and validates the whole record for that (22 ms for
+        a 7 MB record, several times per boundary); the loop was caught in
+        it while three other threads wanted the GIL (stall report of
+        2026-12-07).  Here the flags come from the raw record and are kept
+        against the file's stamp.  Every writer replaces the file by
+        rename, so a request from any instance or process changes the
+        stamp; while it is unchanged a check is one stat.
+        """
+        path = self._run_file(run_id)
+        try:
+            st = path.stat()
+        except OSError:
+            return (False, False)
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        key = str(path)
+        hit = self._flag_cache.get(key)
+        if hit is not None and hit[:3] == stamp:
+            return hit[3:]
+        data = self._read_json(path)
+        if not data:
+            return (False, False)       # unreadable now; not kept, tried again
+        flags = (bool(data.get("cancel_requested")), bool(data.get("pause_requested")))
+        if len(self._flag_cache) > 4096:
+            self._flag_cache.clear()
+        self._flag_cache[key] = stamp + flags
+        return flags
+
     def read_run_file(self, path: str) -> Optional[Dict[str, Any]]:
         """Read ONE run record by path, as a raw dict.
 

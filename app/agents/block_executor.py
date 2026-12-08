@@ -377,6 +377,9 @@ class ExecutionContext:
     def cancel_requested(self) -> bool:
         if self.storage is None:
             return False
+        flags = getattr(self.storage, "control_flags", None)
+        if flags is not None:
+            return flags(self.run_id)[0]
         run = self.storage.get(self.run_id)
         return bool(run and run.cancel_requested)
 
@@ -449,6 +452,9 @@ class ExecutionContext:
     def pause_requested(self) -> bool:
         if self.storage is None:
             return False
+        flags = getattr(self.storage, "control_flags", None)
+        if flags is not None:
+            return flags(self.run_id)[1]
         run = self.storage.get(self.run_id)
         return bool(run and run.pause_requested)
 
