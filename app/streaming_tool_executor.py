@@ -1716,8 +1716,30 @@ class StreamingToolExecutor:
         # category is off globally; disabled removes it.  Before the task
         # allowlist, so a card's allowlist can still narrow the result.
         from app.utils.project_tool_modes import apply_to_tools as _apply_project_modes
-        all_tools, _pm_added, _pm_removed = _apply_project_modes(
-            all_tools, project_root, wrap=DirectMCPTool)
+        from app.utils.bench_prompt import (
+            mcp_filter_for_root, apply_mcp_filter,
+            agent_tool_scope_for_root, apply_agent_tool_scope,
+        )
+        from app.utils.turn_executor import run_on_turn_executor
+
+        # Project modes, the bench filter and the agent scope are read from
+        # the project, conversation and agent records on disk.  They are read
+        # together on the turn pool, not on the event loop: a file call gives
+        # up the GIL, and the loop then waits to get it back from the threads
+        # assembling other turns' prompts.  With several turns started at
+        # once by chat_spawn that took seconds per turn (watchdog dump,
+        # 2026-12-05; tests/test_tool_prep_off_event_loop.py).  The tool list
+        # is filtered from the results below, in the order described there.
+        def _read_scope(all_tools):
+            all_tools, added, removed = _apply_project_modes(
+                all_tools, project_root, wrap=DirectMCPTool)
+            mcp_filter = mcp_filter_for_root(
+                project_root, conversation_id, tools=all_tools, tool_allowlist=tool_allowlist)
+            return (all_tools, added, removed, mcp_filter,
+                    agent_tool_scope_for_root(project_root, conversation_id))
+
+        all_tools, _pm_added, _pm_removed, _mcp_filter, _agent_turn = \
+            await run_on_turn_executor(_read_scope, all_tools)
         if _pm_added or _pm_removed:
             logger.info(
                 f"🗂️ PROJECT_TOOL_MODES: added {_pm_added} removed {_pm_removed}"
@@ -1735,9 +1757,6 @@ class StreamingToolExecutor:
         # The same step ORDERS the list: builtins, on-hand servers by name,
         # loaded servers in load order, so a load only appends to the array
         # that heads the cached prefix.
-        from app.utils.bench_prompt import mcp_filter_for_root, apply_mcp_filter
-        _mcp_filter = mcp_filter_for_root(
-            project_root, conversation_id, tools=all_tools, tool_allowlist=tool_allowlist)
         # Native deferral (design/mcp-on-demand.md, "Anthropic's native
         # path"): the API holds within-reach servers' definitions out of
         # context itself, so they are KEPT here and marked defer_loading in
@@ -1761,8 +1780,6 @@ class StreamingToolExecutor:
         # this conversation limits MCP servers to the ones its tool list
         # names.  Built-in tools stay.  After the bench filter (a shelved
         # server stays shelved) and before the task allowlist.
-        from app.utils.bench_prompt import agent_tool_scope_for_root, apply_agent_tool_scope
-        _agent_turn = agent_tool_scope_for_root(project_root, conversation_id)
         if _agent_turn is not None:
             all_tools, _n_agent = apply_agent_tool_scope(all_tools, _agent_turn)
             if _n_agent:

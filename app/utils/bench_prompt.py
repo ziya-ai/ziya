@@ -6,22 +6,48 @@ id; ``_inject_task_results`` in app/server.py resolves it the same way.
 """
 from __future__ import annotations
 
+import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.utils.logging_utils import logger
 
 
+# A resolved id is remembered for a moment.  One lookup is about 55 file
+# calls (both paths are resolved component by component, then the index and
+# the project record are read), and a turn asks several times: for the MCP
+# placements, the filter and the agent scope, then again on every tool call
+# for the agent's rules.  Each file call gives up the GIL, so beside one
+# CPU-bound thread a lookup took 240 ms instead of 1 ms.  Only a found id is
+# kept, so a project created a moment ago resolves on the next call.
+_PID_TTL_SECONDS = 2.0
+_PID_CACHE_MAX = 256
+_pid_cache: Dict[Tuple[str, str], Tuple[float, str]] = {}
+
+
 def project_id_for_root(project_root: Optional[str]) -> Optional[str]:
     if not project_root:
         return None
+    # The id belongs to one Ziya home's projects.
+    key = (os.environ.get("ZIYA_HOME", ""), project_root)
+    now = time.monotonic()
+    hit = _pid_cache.get(key)
+    if hit and now - hit[0] < _PID_TTL_SECONDS:
+        return hit[1]
     try:
         from app.storage.projects import ProjectStorage
         from app.utils.paths import get_ziya_home
         project = ProjectStorage(get_ziya_home()).get_by_path(project_root)
-        return project.id if project else None
     except Exception as e:  # noqa: BLE001 -- prompt assembly must never fail a turn
         logger.debug("bench_prompt: project lookup failed for %s: %s", project_root, e)
         return None
+    if project is None:
+        _pid_cache.pop(key, None)
+        return None
+    if len(_pid_cache) >= _PID_CACHE_MAX:
+        _pid_cache.clear()
+    _pid_cache[key] = (now, project.id)
+    return project.id
 
 
 def resolve_bench_prompt(project_root: Optional[str], conversation_id: Optional[str]):
