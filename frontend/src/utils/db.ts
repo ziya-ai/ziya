@@ -555,6 +555,12 @@ class ConversationDB implements DB {
                 this.migrated = true;
                 reject(tx.error);
             };
+            // An abort with no request error (quota at commit, a forced
+            // close) fires only this event; without it init never settled.
+            tx.onabort = () => {
+                this.migrated = true;
+                reject(tx.error || new Error('Migration transaction was aborted'));
+            };
         });
     }
 
@@ -1234,6 +1240,7 @@ class ConversationDB implements DB {
         return new Promise<void>((resolve, reject) => {
             tx.oncomplete = () => { this.markShellDirty(id); resolve(); };
             tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error('Transaction was aborted'));
         });
     }
 
@@ -1741,6 +1748,14 @@ class ConversationDB implements DB {
                 tx.onerror = () => {
                     console.error('❌ Import transaction failed:', tx.error);
                     reject(tx.error);
+                };
+                // A quota failure at commit fires only this event.  Without
+                // it the import never settled and kept the cross-tab write
+                // lock, so no tab could save to IndexedDB until this one was
+                // reloaded.
+                tx.onabort = () => {
+                    console.error('❌ Import transaction aborted:', tx.error);
+                    reject(tx.error || new Error('Import transaction was aborted'));
                 };
             });
         } catch (error) {
