@@ -95,6 +95,14 @@ _END = None
 # single-key dict {'content': x} is byte-stable, so a prefix test is exact.
 _CONTENT_PREFIX = 'data: {"content": '
 
+# What a plain content frame ends with: the closing quote of the text, the
+# closing brace, and the SSE terminator.
+_CONTENT_SUFFIX = '"}\n\n'
+
+# The keepalive frame app/server.py emits (always this exact serialization).
+# A turn parked in a diff-apply hold emits one every 15 s, for days.
+_HEARTBEAT_FRAME = 'data: {"heartbeat": true, "type": "heartbeat"}\n\n'
+
 # Present in every ``diff_wait`` frame; a cheap pre-test before parsing.
 _APPLY_WAIT_MARK = '"diff_wait"'
 
@@ -154,6 +162,9 @@ class _Turn:
         self.turn_id = uuid.uuid4().hex
         self.task: Optional[asyncio.Task] = None
         self.frames: Deque[str] = deque()
+        # The last buffered frame is a plain {"content": <str>} frame, so
+        # the next content delta can be folded into it (see _record).
+        self.tail_is_content = False
         self.frame_bytes = 0
         self.dropped = 0
         self.subscribers: Set[asyncio.Queue] = set()
@@ -213,25 +224,56 @@ _lock = asyncio.Lock()
 
 # ── recording ─────────────────────────────────────────────────────────────
 
-def _record(turn: _Turn, frame: str) -> None:
+def _plain_content(frame: str) -> bool:
+    """True when ``frame`` is exactly ``{"content": <str>}``.  Parses the
+    frame given, which is one delta; never the accumulated text."""
+    if not (frame.startswith(_CONTENT_PREFIX) and frame.endswith(_CONTENT_SUFFIX)):
+        return False
+    try:
+        cur = json.loads(frame[6:])
+    except ValueError:
+        return False
+    return isinstance(cur, dict) and set(cur) == {"content"} and isinstance(cur["content"], str)
+
+
+def _record(turn: _Turn, frame: str) -> bool:
     """Append a frame, folding into the previous one when both are plain
-    content deltas.  Caller holds ``_lock``."""
+    content deltas.  Caller holds ``_lock``.  Returns whether the buffer
+    changed (a repeated keepalive does not change it).
+
+    The fold joins the two serialized frames: the previous frame without its
+    closing ``"}`` and terminator, then the new frame's text from after its
+    opening quote.  Each JSON string body is valid by itself, so the join is
+    the serialization of the concatenated text.  The fold used to parse and
+    re-serialize the whole accumulated frame for every delta, which cost
+    457 ms of event-loop time over one 61,500-character answer.
+
+    Consecutive keepalive frames are kept as one.  A turn parked waiting for
+    Apply emits nothing else, and after 82 hours its heartbeats had pushed
+    the answer and the ``diff_wait`` frame out of the replay buffer, so a
+    reload replayed heartbeats only.
+    """
     buf = turn.frames
-    if frame.startswith(_CONTENT_PREFIX) and buf and buf[-1].startswith(_CONTENT_PREFIX):
-        try:
-            prev = json.loads(buf[-1][6:])
-            cur = json.loads(frame[6:])
-            if set(prev) == {"content"} and set(cur) == {"content"}:
-                folded = _sse({"content": prev["content"] + cur["content"]})
-                turn.frame_bytes += len(folded) - len(buf[-1])
-                buf[-1] = folded
-                _trim(turn)
-                return
-        except (ValueError, KeyError, TypeError):
-            pass  # not a clean content frame after all; append verbatim
+    if frame == _HEARTBEAT_FRAME:
+        if buf and buf[-1] == _HEARTBEAT_FRAME:
+            return False
+        turn.tail_is_content = False
+    elif _plain_content(frame):
+        if turn.tail_is_content and buf:
+            folded = buf[-1][:-len(_CONTENT_SUFFIX)] + frame[len(_CONTENT_PREFIX) + 1:]
+            turn.frame_bytes += len(folded) - len(buf[-1])
+            buf[-1] = folded
+            _trim(turn)
+            turn.frames_rev += 1
+            return True
+        turn.tail_is_content = True
+    else:
+        turn.tail_is_content = False
     buf.append(frame)
     turn.frame_bytes += len(frame)
     _trim(turn)
+    turn.frames_rev += 1
+    return True
 
 
 def _trim(turn: _Turn) -> None:
