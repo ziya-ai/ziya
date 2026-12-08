@@ -221,8 +221,17 @@ def test_start_server_execs_only_after_uvicorn_returns():
     import app.main as m
     src = inspect.getsource(m.start_server)
     assert "uvicorn.run(" not in src
-    assert (src.index("update_watch.set_server(server)") < src.index("server.run()")
-            < src.index("update_watch.exec_if_pending()"))
+    run = src.index("server.run()")
+    assert src.index("update_watch.set_server(server)") < run
+    # The call start_server makes itself comes after uvicorn returns.
+    assert run < src.rindex("update_watch.exec_if_pending()")
+    # The only other call is in the exit deadline's hook, which runs once
+    # serve() has returned (app/utils/exit_deadline.py), never after Ctrl-C.
+    early = src[:run]
+    assert early.count("update_watch.exec_if_pending()") == 1
+    hook = early[early.index("def _restart_unless_interrupted"):
+                 early.index("exit_deadline.arm_after_serve(")]
+    assert "update_watch.exec_if_pending()" in hook
 
 
 def test_ctrl_c_exits_quietly_and_never_restarts():

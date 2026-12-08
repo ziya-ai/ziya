@@ -686,6 +686,44 @@ def start_server(args):
             server = uvicorn.Server(uvicorn.Config(app, host=bind_host, port=args.port,
                                                    log_config=uvicorn_log_config()))
             update_watch.set_server(server)
+
+            def _restart_unless_interrupted() -> None:
+                # Ctrl-C never restarts on the way out (see below).
+                if not getattr(server, "_captured_signals", None):
+                    update_watch.exec_if_pending()
+
+            def _halt_running_turns() -> None:
+                # uvicorn has stopped serving and the turns still running
+                # are about to be cancelled.  Record them as ended by the
+                # stop and hand the server-started ones to the spawn
+                # supervisor, which resumes them after the restart.  A second
+                # Ctrl-C skips the lifespan shutdown, so this is the one
+                # place every stop passes.
+                from app.agents import chat_turn_relay
+                chat_turn_relay.halt_for_shutdown()
+
+            def _before_forced_exit() -> None:
+                # The exit deadline passed with a turn still blocked: save
+                # what the unfinished turns have produced, which their own
+                # closing saves will now never write.
+                from app.agents import chat_turn_relay
+                from app.utils import server_turn
+                for flush in (chat_turn_relay.flush_unfinished_sync,
+                              server_turn.flush_writers_sync):
+                    try:
+                        flush()
+                    except Exception:  # noqa: BLE001 -- the exit goes on
+                        pass
+                _restart_unless_interrupted()
+
+            # Once uvicorn has finished nothing may hold the process: a pool
+            # worker inside a blocking read (a model stream) would keep it
+            # until the read timed out.  See app/utils/exit_deadline.py.
+            from app.utils import exit_deadline
+            exit_deadline.arm_after_serve(
+                server, lambda: 0 if server.started else 3,
+                on_return=_halt_running_turns,
+                before_exit=_before_forced_exit)
             try:
                 server.run()
             except KeyboardInterrupt:
