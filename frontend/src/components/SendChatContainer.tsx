@@ -1930,7 +1930,9 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
           )}
 
           {/* The research mode for the next question (design/research-modes.md) */}
-          {!shouldSendAsFeedback && <ResearchModeButton />}
+          {/* Shown while typing feedback too: the choice is for the next
+              question, and hiding the button closed its open menu. */}
+          <ResearchModeButton />
 
           {/* Feedback button when streaming with input */}
           {shouldSendAsFeedback ? (
