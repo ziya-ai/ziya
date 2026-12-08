@@ -87,7 +87,10 @@ export async function timedFetchJson<T>(
     } catch (e) {
         // Our abort surfaces as a DOMException indistinguishable from a
         // caller-initiated one, so the flag — not the error — decides.
-        if (timedOut) throw new SyncTimeoutError(label, timeoutMs);
+        if (timedOut) {
+            void diagnoseTimeout(label);
+            throw new SyncTimeoutError(label, timeoutMs);
+        }
         throw e;
     } finally {
         clearTimeout(timer);
@@ -113,9 +116,78 @@ export async function timedFetchOk(
         const res = await fetch(url, { ...init, signal: controller.signal });
         return { ok: res.ok, status: res.status };
     } catch (e) {
-        if (timedOut) throw new SyncTimeoutError(label, timeoutMs);
+        if (timedOut) {
+            void diagnoseTimeout(label);
+            throw new SyncTimeoutError(label, timeoutMs);
+        }
         throw e;
     } finally {
         clearTimeout(timer);
+    }
+}
+
+// ── Where a timeout's time went ──────────────────────────────────────────
+// "listChats timed out" is printed for three different conditions (reports
+// of 2026-11-21, 12-06 and 12-07), and the message alone cannot tell them
+// apart: the request never left the browser (its six connections per origin
+// are held by streams), the server's thread pool for plain `def` routes is
+// full, or that one handler is slow.  Two probes separate them.
+
+/** Async route, answered on the event loop from memory. */
+export const LOOP_PROBE_URL = '/api/chat/turns/active';
+/** Plain `def` route: needs a thread from the server's sync-route pool. */
+export const POOL_PROBE_URL = '/api/update/status';
+export const DIAGNOSIS_INTERVAL_MS = 60_000;
+
+let lastDiagnosisAt = -Infinity;
+
+export function _resetDiagnosisForTests(): void {
+    lastDiagnosisAt = -Infinity;
+}
+
+async function probe(url: string, probeMs: number): Promise<number | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), probeMs);
+    const started = performance.now();
+    try {
+        const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+        await res.text();
+        return Math.round(performance.now() - started);
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * After a sync timeout: one line saying which resource did not answer.
+ * At most once per DIAGNOSIS_INTERVAL_MS; resolves to the line, or null
+ * when skipped.  Never throws.
+ */
+export async function diagnoseTimeout(label: string, probeMs = 5000): Promise<string | null> {
+    const now = Date.now();
+    if (now - lastDiagnosisAt < DIAGNOSIS_INTERVAL_MS) return null;
+    lastDiagnosisAt = now;
+    try {
+        const [loopMs, poolMs] = await Promise.all([
+            probe(LOOP_PROBE_URL, probeMs), probe(POOL_PROBE_URL, probeMs)]);
+        let verdict: string;
+        if (loopMs === null) {
+            verdict = `requests are not reaching the server's event loop within ${probeMs}ms: `
+                + 'this browser\'s connections to the server are all in use '
+                + '(streams in this or other tabs), or the event loop is blocked';
+        } else if (poolMs === null) {
+            verdict = `the event loop answers (${loopMs}ms) but a plain route does not within `
+                + `${probeMs}ms: the server's sync-route thread pool is full`;
+        } else {
+            verdict = `the server answers (event loop ${loopMs}ms, plain route ${poolMs}ms): `
+                + `the ${label} handler itself is slow`;
+        }
+        const line = `⏱️ SYNC_TIMEOUT_DIAGNOSIS[${label}]: ${verdict}`;
+        console.warn(line);
+        return line;
+    } catch {
+        return null;
     }
 }
