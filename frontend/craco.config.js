@@ -11,6 +11,21 @@ module.exports = {
         },
       });
 
+      // Lazy chunks load at high fetch priority.  A script tag webpack
+      // inserts is a low-priority request, and during a folder scan it was
+      // not started while the page's slow calls were in flight (/bench,
+      // /api/default-included-folders, the 1 Hz progress polls): the
+      // D3Renderer chunk waited 13.8 s and no diagram could start, while
+      // requests sent after it at high priority were answered in under a
+      // second.  lazyChunkFetchPriority.test.ts builds through this hook.
+      webpackConfig.module.parser = {
+        ...(webpackConfig.module.parser || {}),
+        javascript: {
+          ...((webpackConfig.module.parser || {}).javascript || {}),
+          dynamicImportFetchPriority: 'high',
+        },
+      };
+
       // satellite.js re-exports an optional WASM bulk propagator whose
       // runtimes dynamically import '#wasm-single-thread' /
       // '#wasm-multi-thread' (Emscripten builds that contain
@@ -20,6 +35,13 @@ module.exports = {
       // so skip those two imports; calling the WASM runtime would reject with
       // "Cannot find module" instead of breaking the build.
       webpackConfig.plugins = webpackConfig.plugins || [];
+      // Scope the close watchdog to rc-dialog (including static Modal.confirm),
+      // not every animation in antd. Keep the adapter's own rc-motion import real.
+      webpackConfig.plugins.push(new webpack.NormalModuleReplacementPlugin(/^rc-motion$/, resource => {
+        if (/[\\/]rc-dialog[\\/]/.test(resource.context)) {
+          resource.request = path.resolve(__dirname, 'src/utils/DialogMotion.tsx');
+        }
+      }));
       webpackConfig.plugins.push(new webpack.IgnorePlugin({
         resourceRegExp: /^#wasm-(single|multi)-thread$/,
         contextRegExp: /[\\/]satellite\.js[\\/]/,
