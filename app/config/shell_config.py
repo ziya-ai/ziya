@@ -9,6 +9,7 @@ Always provide complete command with all arguments needed for one-shot execution
 import copy
 import json
 import os
+import sys
 from pathlib import Path
 
 from app.utils.logging_utils import logger
@@ -58,6 +59,35 @@ DEFAULT_SHELL_CONFIG = {
     ],
     "timeout": 30
 }
+
+# Native Windows programs the allowlist gains on Windows.  The shell tool
+# starts executables itself and takes its POSIX tools from Git for Windows
+# (shell_server._git_usr_bin); it never runs PowerShell or cmd.exe.  Only
+# programs that exist as files can therefore be listed: a cmdlet
+# (Get-ChildItem) or a cmd builtin (dir, type) cannot run whatever is
+# written here.  Each entry stands in for a POSIX entry above that Git for
+# Windows does not supply, or that sees only MSYS state there, and has no
+# mode that writes or starts anything:
+#   where       which, with native paths and PATHEXT (finds npm.cmd)
+#   tasklist    ps / lsof (MSYS ps lists only MSYS processes without -W)
+#   findstr     grep
+#   systeminfo  uname / uptime / free
+# Left out on purpose: powershell, pwsh, cmd and wsl run text this allowlist
+# never parses; certutil, reg, sc, schtasks, wmic, net and ipconfig each
+# have a mutating mode behind the same command word.
+WINDOWS_ALLOWED_COMMANDS = ["where", "tasklist", "findstr", "systeminfo"]
+
+
+def platform_allowed_commands(platform: str = sys.platform) -> list:
+    """Commands the base allowlist gains on *platform*."""
+    return list(WINDOWS_ALLOWED_COMMANDS) if platform == "win32" else []
+
+
+# Part of the base config, not a plugin addition: the privilege floor
+# (scope_canonical._floor) is computed from the base, so these need no
+# signature, which Windows has no way to mint (ziya-approve --provision is
+# POSIX-only).
+DEFAULT_SHELL_CONFIG["allowedCommands"] += platform_allowed_commands()
 
 
 def get_default_shell_config():

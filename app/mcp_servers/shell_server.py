@@ -159,9 +159,34 @@ def _windows_note() -> str:
     if _git_usr_bin() is None:
         return (". On this Windows host most of these commands are unavailable: "
                 "they come from Git for Windows, which was not found")
-    return (". On this Windows host the commands come from Git for Windows. As in "
-            "bash, an unquoted backslash is an escape: write paths as C:/Users/... "
-            "or quote them")
+    return (". This Windows host is not PowerShell or cmd.exe: cmdlets and cmd "
+            "builtins (dir, type, copy) do not exist. The POSIX commands come "
+            "from Git for Windows. As in bash, an unquoted backslash is an "
+            "escape: write paths as C:/Users/... or quote them")
+
+
+# Allowlist entries that are shell syntax, or that the executor answers
+# in-process, rather than files on PATH.
+_NOT_EXECUTABLES = _SHELL_KEYWORDS | {'cd', 'read', '[[', ']]', ']'}
+
+
+def _command_word(entry: str) -> str:
+    """The command word of an allowlist entry (``npx jest`` -> ``npx``)."""
+    return entry.split(None, 1)[0] if entry.strip() else ''
+
+
+def _missing_commands(commands) -> frozenset:
+    """Command words of *commands* with no executable on the child's PATH.
+
+    Used on Windows, where which POSIX tools exist depends on the Git
+    distribution: the full installer has no lsof, dig or bc, and MinGit
+    (bundled with other tools) also drops df, du, id, stat, seq, tee and
+    more.  The answer is read from PATH instead of being kept as a list.
+    """
+    path = _clean_child_env().get('PATH')
+    words = {_command_word(c) for c in commands} - _NOT_EXECUTABLES - {''}
+    return frozenset(
+        w for w in words if not os.path.isabs(resolve_executable(w, path)))
 
 
 def _shell_path(path: str) -> str:
@@ -1333,6 +1358,15 @@ class ShellServer:
                     if op not in self.allowed_commands and f'git {op}' not in self.allowed_commands:
                         self.allowed_commands.append(f'git {op}')
 
+        # Allowed commands this Windows host has no program for.  They stay
+        # allowed (a later install works after a restart) but are left out of
+        # the description the model reads, so it does not spend calls on
+        # ``lsof: command not found``.  Without Git for Windows nearly
+        # everything is missing and _windows_note says so instead.
+        self._unavailable = (
+            _missing_commands(self.allowed_commands)
+            if _IS_WINDOWS and _git_usr_bin() else frozenset())
+
         print(f"Shell server starting with {len(self.safe_command_patterns)} allowed command patterns", file=sys.stderr)
         available_commands = ', '.join(sorted(set([p.split('_')[0] if '_' in p else p for p in self.safe_command_patterns.keys()])))
         print(f"Available commands: {available_commands}", file=sys.stderr)
@@ -1343,6 +1377,9 @@ class ShellServer:
         print(f"Interpreters: {self.wp_manager.policy.get('allowed_interpreters', [])}", file=sys.stderr)
         if _IS_WINDOWS:
             print(f"Git for Windows tools: {_git_usr_bin() or 'not found'}", file=sys.stderr)
+            if self._unavailable:
+                print("Allowed but not installed (left out of the tool description): "
+                      f"{', '.join(sorted(self._unavailable))}", file=sys.stderr)
         
     def _timeout_bounds(self, task_scope: Any) -> tuple:
         """Return ``(default, ceiling)`` seconds for one shell call.
@@ -3030,6 +3067,11 @@ class ShellServer:
                 base_commands.add(pattern_name[4:])  # Remove 'env_' prefix
             else:
                 base_commands.add(pattern_name)
+
+        # Windows only: leave out what is not installed (see __init__).
+        unavailable = getattr(self, '_unavailable', frozenset())
+        base_commands = {c for c in base_commands
+                         if _command_word(c) not in unavailable}
 
         base_commands.update(self._describe_git_privileges())
 
