@@ -35,6 +35,9 @@ interface FolderTreeProps {
 }
 
 const ACTIVE_TAB_KEY = 'ZIYA_ACTIVE_TAB';
+// Tab shown when nothing is stored yet (a browser that has never opened Ziya).
+// '3' is the Chats tab.  A stored choice always wins.
+const DEFAULT_TAB_KEY = '3';
 
 export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => {
     // We only need minimal context now since MUIFileExplorer handles its own state
@@ -79,7 +82,7 @@ export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => 
     // Add ref for the panel element
     const [showActionButtons, setShowActionButtons] = useState(true);
     const panelRef = useRef<HTMLDivElement>(null);
-    const [activeTab, setActiveTab] = useState(() => localStorage.getItem(ACTIVE_TAB_KEY) || '1');
+    const [activeTab, setActiveTab] = useState(() => localStorage.getItem(ACTIVE_TAB_KEY) || DEFAULT_TAB_KEY);
     // Lazy parked-count badge — populated when BacklogBrowser first fetches
     // and broadcasts BACKLOG_COUNT_EVENT ('ziya:backlog-count').
     const [backlogCount, setBacklogCount] = useState(0);
@@ -260,7 +263,7 @@ export const FolderTree = React.memo(({ isPanelCollapsed }: FolderTreeProps) => 
             <FolderScanProgress onCancel={handleCancelScan} />
             <Tabs
                 activeKey={activeTab}
-                defaultActiveKey="1"
+                defaultActiveKey={DEFAULT_TAB_KEY}
                 destroyInactiveTabPane={false}
                 style={{
                     height: '100%',

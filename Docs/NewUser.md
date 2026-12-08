@@ -168,11 +168,21 @@ options. If **more than one** non-Bedrock provider is configured, it won't guess
 
 ### Selecting context
 
-The file tree on the left shows your project. Check the files you want the model to see. The token count in the toolbar shows how much context you're using — uncheck files you don't need to stay within the model's limits.
+The left panel opens on the **Chats** tab the first time you use Ziya. Switch to the **Files** tab to see your project's file tree. Check the files you want the model to see. The token count in the toolbar shows how much context you're using — uncheck files you don't need to stay within the model's limits. The panel reopens on whichever tab you used last.
 
 ### Chatting
 
 Type your question in the input at the bottom and press Enter. The model responds with explanations, code suggestions, or diffs.
+
+Inline HTML mockups and figures grow to fit their content up to `80vh`, then scroll internally. Use the pop-out preview for a larger view.
+
+### Moving and resizing
+
+Press Escape to cancel a drag. Switching away from the window or losing the held mouse button also cancels it. Drop a conversation or folder on a valid row or the root drop zone to move it; releasing elsewhere leaves it in place. Width changes already shown by simple resizers remain, but cancellation does not commit a drop, table sort/reorder or task-pane snap.
+
+### Waiting for commands
+
+Managed-job waits observe a running command. Cancelling a wait does not stop the command; use `job_kill` to terminate it. Waits use a separate bounded worker pool so they do not occupy the default workers used by interactive requests.
 
 ### Applying code changes
 
@@ -288,6 +298,12 @@ at your terminal first and under `strict` it is refused. Your terminal shows
 ---
 
 ## Troubleshooting
+
+**A project, file-tree or handoff load times out** — The request is aborted and an error appears instead of leaving the interface disabled. Retry the project switch, refresh the file tree, or reopen the handoff drawer. Deadlines cover stalled response bodies as well as requests.
+
+**The chat token estimate drops to zero** — A failed estimate or invalid reply falls back to zero and logs a warning; a later successful estimate replaces it. Zero in this case is not proof that the conversation uses no tokens.
+
+**A closed modal still blocks clicks briefly** — If its close animation cannot finish, a one-second watchdog completes the modal's normal cleanup. This requires the JavaScript event loop to remain responsive.
 
 **"AWS credentials have expired"** — Run `aws sso login` to refresh, then restart Ziya.
 
