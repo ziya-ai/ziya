@@ -489,14 +489,43 @@ def _hold_segment(frame: Any) -> Optional[str]:
     return segment if isinstance(segment, str) and segment else None
 
 
+# The writers of turns still running (flush_writers_sync).
+_live_writers: "weakref.WeakSet[ServerTurnWriter]" = weakref.WeakSet()
+
+
+def flush_writers_sync() -> List[str]:
+    """Save what every running server-started turn has said so far, as a
+    ``streaming`` checkpoint.  Callable from any thread; never raises.
+
+    For a process about to be exited with a turn that never unwound
+    (app/utils/exit_deadline.py): its closing save will not run, and the
+    last checkpoint can be CHECKPOINT_SECONDS behind.  The record is what a
+    resumed turn continues from.  Returns the conversations written."""
+    written: List[str] = []
+    for writer in list(_live_writers):
+        if writer._closing:                # its closing save is being written
+            continue
+        try:
+            writer._seq += 1
+            writer._persist(writer._seq, writer.asm.content, "streaming", writer.asm.error)
+            written.append(writer.conversation_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"server turn: flush failed for "
+                           f"{writer.conversation_id[:8]}: {exc!r}")
+    return written
+
+
 class ServerTurnWriter:
     """Tees a turn's frames into the conversation record."""
 
     def __init__(self, project_id: str, conversation_id: str,
-                 trigger: Optional[Dict[str, Any]] = None) -> None:
+                 trigger: Optional[Dict[str, Any]] = None,
+                 turn_mode: Optional[Dict[str, str]] = None) -> None:
         self.project_id = project_id
         self.conversation_id = conversation_id
         self.trigger = dict(trigger or {})
+        # The research mode the turn runs at, saved on each message of it.
+        self.turn_mode = dict(turn_mode) if turn_mode else None
         self.message_id = str(uuid.uuid4())
         self.turn_id: Optional[str] = None
         self.thinking_turn_id = new_thinking_turn_id()
@@ -676,6 +705,7 @@ class ServerTurnWriter:
     async def wrap(self, source: AsyncIterator[str]) -> AsyncIterator[str]:
         """Yield ``source``'s frames unchanged, saving as they pass."""
         how = "complete"
+        _live_writers.add(self)
         try:
             async for frame in source:
                 segment = _hold_segment(frame)
@@ -699,7 +729,10 @@ class ServerTurnWriter:
                     await source.aclose()  # type: ignore[union-attr]
                 except Exception:  # noqa: BLE001
                     pass
-            await self._finish(how)
+            try:
+                await self._finish(how)
+            finally:
+                _live_writers.discard(self)
 
 
 # ── starting one ──────────────────────────────────────────────────────────

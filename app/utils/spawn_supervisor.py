@@ -26,6 +26,10 @@ acts on what it finds:
   once the credential is valid again           finds it valid (checked every
                                                AUTH_CHECK_S), or when asked
                                                (``resume_outage``)
+  a node whose server-started turn was         resumed at once after the
+  running when the server was stopped          restart, nothing counted; a
+  (``note_shutdown``)                          conversation in no tree is
+                                               held as a tree of one
   a child created over the running cap         left queued; started when a
   (chat_spawn: "queued")                       running turn ends
   a parent whose children have all reported    resumed (the join's wake); a
@@ -123,6 +127,12 @@ NOTICE_TITLE = "Ziya supervisor"
 NOTICE_FLAG = "supervisor"
 LOG_RETENTION_S = 30 * 86400.0
 _TERMINAL = ("gone", "stopped", "overflow")
+# Causes whose restart is not counted against MAX_POKES or in the run's
+# retried total: the model service was down, or the server was stopped.
+_UNCOUNTED = ("infra", "shutdown")
+# What a turn cut off by a server stop leaves as the record's last word:
+# the writer's closing save, its last checkpoint, or nothing at all.
+_HALTED_STATUSES = ("interrupted", "streaming", "unanswered")
 _HUMAN = ("human", "user")
 _ASSISTANT = ("assistant", "ai")
 
@@ -149,6 +159,13 @@ class _Root:
     # A node of the tree died of an expired credential and none has been
     # released since: the passes check the credential (AUTH_CHECK_S).
     auth_wait: bool = False
+    # Id of the root's turn that was running when the server was stopped
+    # (note_shutdown): resumed at once after the restart, nothing counted.
+    halted: str = ""
+    # Not a spawn tree: one conversation whose server-started turn was
+    # running when the server was stopped, held here only to be resumed.
+    # No completion check, and no closing note unless a restart was needed.
+    lone: bool = False
     # Children whose parent was resumed with their report in hand while
     # they were still working: id -> the join's _Child.  Followed until the
     # turn ends cleanly; the tree stays open meanwhile.
@@ -258,7 +275,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
                 "probes": c.probes, "since": c.since, "lastCause": c.last_cause,
                 "failed": c.failed, "reason": c.reason,
                 "busy": list(c.busy), "resumes": c.resumes,
-                "after": c.after,
+                "after": c.after, "halted": c.halted,
             } for cid, c in join.children.items()],
         })
     return {
@@ -270,11 +287,12 @@ def _serialize(root_id: str) -> Dict[str, Any]:
             "checked": root.checked, "retried": root.retried, "failed": root.failed,
             "outageAt": root.outage_at, "outageKind": root.outage_kind,
             "outageTold": root.outage_told, "authWait": root.auth_wait,
+            "halted": root.halted, "lone": root.lone,
             "addenda": root.addenda,
             "aftercare": [{
                 "id": cid, "title": c.title, "pokes": c.pokes, "probes": c.probes,
                 "since": c.since, "lastCause": c.last_cause, "busy": list(c.busy),
-                "resumes": c.resumes, "after": c.after,
+                "resumes": c.resumes, "after": c.after, "halted": c.halted,
             } for cid, c in root.aftercare.items()],
         },
         "joins": joins,
@@ -328,7 +346,8 @@ def _restore(state: Dict[str, Any]) -> None:
         checked=bool(rs.get("checked")), retried=int(rs.get("retried") or 0),
         failed=[f for f in (rs.get("failed") or []) if isinstance(f, dict)],
         outage_at=rs.get("outageAt"), outage_kind=str(rs.get("outageKind") or ""),
-        outage_told=bool(rs.get("outageTold")), auth_wait=bool(rs.get("authWait")))
+        outage_told=bool(rs.get("outageTold")), auth_wait=bool(rs.get("authWait")),
+        halted=str(rs.get("halted") or ""), lone=bool(rs.get("lone")))
     _roots[root_id].addenda = {
         str(pid): dict(batch) for pid, batch in (rs.get("addenda") or {}).items()
         if isinstance(batch, dict)}
@@ -339,7 +358,8 @@ def _restore(state: Dict[str, Any]) -> None:
                 pokes=int(c.get("pokes") or 0), probes=int(c.get("probes") or 0),
                 since=c.get("since"), last_cause=str(c.get("lastCause") or ""),
                 busy=[str(b) for b in (c.get("busy") or [])],
-                resumes=int(c.get("resumes") or 0), after=str(c.get("after") or "open"))
+                resumes=int(c.get("resumes") or 0), after=str(c.get("after") or "open"),
+                halted=str(c.get("halted") or ""))
     for old, new in (state.get("aliases") or {}).items():
         sj._aliases.setdefault(str(old), str(new))
     for j in state.get("joins") or []:
@@ -360,7 +380,8 @@ def _restore(state: Dict[str, Any]) -> None:
                 resumes=int(c.get("resumes") or 0),
                 # A file from before ``after`` existed: a child that had
                 # reported then is not looked at again.
-                after=str(c.get("after", "done" if c.get("reported") else "")))
+                after=str(c.get("after", "done" if c.get("reported") else "")),
+                halted=str(c.get("halted") or ""))
         sj._joins[parent] = sj._Join(
             parent, children, root_id=root_id, wakes=int(j.get("wakes") or 0),
             next_wake_at=float(j.get("nextWakeAt") or 0.0),
@@ -429,7 +450,11 @@ async def claim_orphans() -> List[str]:
 # ── hooks from the join ───────────────────────────────────────────────────
 
 def on_register(join: Any, watch: bool = True) -> None:
-    _roots.setdefault(join.root_id, _Root(join.root_id))
+    root = _roots.setdefault(join.root_id, _Root(join.root_id))
+    if root.lone:
+        # A conversation held only to be resumed has spawned reporting
+        # children: from here it is a tree like any other.
+        root.lone, root.checked, root.resumed = False, False, False
     save(join.root_id)
     if watch:
         ensure_loop()
@@ -493,8 +518,11 @@ def _outcome_sync(conversation_id: str) -> Dict[str, Any]:
     if last_ai < 0 or last_ai < last_human:
         return {"status": "unanswered", "error": ""}
     msg = messages[last_ai]
+    turn = msg.get("serverTurn")
     return {"status": str(msg.get("turnStatus") or "complete"),
-            "error": str(msg.get("turnError") or "")[:300]}
+            "error": str(msg.get("turnError") or "")[:300],
+            # Which turn wrote it, for a node halted by a server stop.
+            "turnId": str(turn.get("turnId") or "") if isinstance(turn, dict) else ""}
 
 
 async def _default_outcome(conversation_id: str) -> Dict[str, Any]:
@@ -686,9 +714,10 @@ def _exhausted(cause: str, outcome: Dict[str, Any], pokes: int) -> str:
 
 
 def poke_text(cause: str, outcome: Dict[str, Any], attempt: int, has_parent: bool,
-              reported: bool = False) -> str:
+              reported: bool = False, lone: bool = False) -> str:
     """The notice a restarted or reminded node reads.  ``reported``: it has
-    already posted its report and was working on after that."""
+    already posted its report and was working on after that.  ``lone``: it
+    is in no spawn tree (``_Root.lone``)."""
     if reported:
         report = ('if that leaves you with anything to add to the report you already posted, '
                   'post only what is new to the conversation that started you with '
@@ -696,11 +725,13 @@ def poke_text(cause: str, outcome: Dict[str, Any], attempt: int, has_parent: boo
                   'report and is not waiting for you. If there is nothing to add, say so and '
                   'end the turn')
     else:
-        report = _report_phrase(has_parent)
+        report = _report_phrase(has_parent, lone)
     return _poke_text(cause, outcome, attempt, report)
 
 
-def _report_phrase(has_parent: bool) -> str:
+def _report_phrase(has_parent: bool, lone: bool = False) -> str:
+    if lone:
+        return "finish the answer you were giving"
     return ('post your report to the conversation that started you with '
             'chat_post(chat_id="parent", mode="context"): what you established, the '
             'evidence for each point, anything blocked and why'
@@ -728,6 +759,15 @@ def _poke_text(cause: str, outcome: Dict[str, Any], attempt: int, report: str) -
                 f"carry on with your assignment, then {report}. If you start more long work, "
                 "wait on it inside the turn where you can (job_wait); if you end the turn "
                 "with it still running you are resumed again when it ends.")
+    if cause == "shutdown":
+        return (f"{NOTICE_PREFIX}: the server was stopped while your last turn was running, "
+                "and has been started again. The user did not type this.]\n"
+                "The stop cut that turn off. Nothing was wrong with the work, and no restart "
+                "was counted against this conversation. Carry on from where it stopped: "
+                "re-read your last messages and any status file you kept under .ziya/, and "
+                "do not redo what is finished. A tool call that was still running when the "
+                "server stopped is not shown above and may or may not have taken effect: "
+                f"check before repeating anything that changes something. Then {report}.")
     if cause == "infra":
         return (f"{NOTICE_PREFIX}: your last turn {_how(outcome)}. The model service was "
                 f"unreachable: an outage, not a fault of the work, so no restart was counted "
@@ -963,6 +1003,14 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         if oc.get("elsewhere"):
             return "", "", oc
         cause, reason = classify(oc)
+        if node.halted:
+            # Its turn was running when the server was stopped.  If that turn
+            # is still the record's last word, the stop is why it ended.
+            if (on and cause == "died" and not oc.get("error")
+                    and oc.get("status") in _HALTED_STATUSES
+                    and oc.get("turnId", "") in ("", node.halted)):
+                return "due", "shutdown", oc
+            node.halted = ""               # a later turn has ended since
         if on:
             cause, reason = read_in_outage(root, now, cause, reason, oc, conversation_id)
         if cause in _TERMINAL:
@@ -1006,7 +1054,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         waited = list(node.busy)
         node.resumes += 1
         node.busy, node.since = [], None
-        text = poke_text("work_ended", oc, node.resumes, has_parent, reported)
+        text = poke_text("work_ended", oc, node.resumes, has_parent, reported,
+                         lone=bool(getattr(node, "lone", False)))
         try:
             await poke(conversation_id, "work_ended", text, sj.turn_mode(conversation_id))
         except Exception as exc:  # noqa: BLE001 -- tried again on the next pass
@@ -1025,6 +1074,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         node.since, node.last_cause = now, detail
     if node.last_cause == "infra":
         delay = 0.0 if released else probe_wait_s(node.probes)
+    elif node.last_cause == "shutdown":
+        delay = 0.0                        # the server is back: carry on now
     else:
         delays = NUDGE_DELAYS if node.last_cause == "unreported" else DIED_DELAYS
         delay = delays[min(node.pokes, len(delays) - 1)]
@@ -1049,12 +1100,17 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
     if node.last_cause == "infra":
         node.probes += 1
         attempt = node.probes
+    elif node.last_cause == "shutdown":
+        # Spent whether or not the turn starts: a resume that cannot be made
+        # is an ordinary restart from then on, with its delays and budget.
+        node.halted, attempt = "", 0
     else:
         node.pokes += 1
         node.probes = 0
         attempt = node.pokes
     node.since = None
-    text = poke_text(node.last_cause, oc, attempt, has_parent, reported)
+    text = poke_text(node.last_cause, oc, attempt, has_parent, reported,
+                     lone=bool(getattr(node, "lone", False)))
     try:
         await poke(conversation_id, node.last_cause, text, sj.turn_mode(conversation_id))
     except Exception as exc:  # noqa: BLE001 -- the attempt is spent; the next waits its delay
@@ -1257,7 +1313,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             # What it spent getting to its report is not held against it.
             node.pokes, node.probes, node.since, node.last_cause = 0, 0, None, ""
             node.busy, node.after = [], "open"
-        before = (node.since, node.pokes, node.probes)
+        before = (node.since, node.pokes, node.probes, node.halted)
         action, detail = await _follow_up(
             cid, node, now, has_parent=True, on=True, outcome=outcome, poke=poke, work=work,
             slot=slot, root=root, probe_gate=probe_gate(root_id, node, cid),
@@ -1270,7 +1326,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             node.started = True
             active.add(cid)
             out["poked"].append(cid)
-            if root is not None and detail != "infra":
+            if root is not None and detail not in _UNCOUNTED:
                 root.retried += 1
             _log(root_id, "poked", node=cid, cause=detail, after_report=True,
                  attempt=node.probes if detail == "infra" else node.pokes)
@@ -1283,7 +1339,8 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             active.add(cid)
             out["resumed"].append(cid)
             _log(root_id, "resumed_after_work", node=cid, resume=node.resumes)
-        return action not in ("", "wait") or before != (node.since, node.pokes, node.probes)
+        return action not in ("", "wait") or before != (
+            node.since, node.pokes, node.probes, node.halted)
 
     # A handoff moves the responsibility: the continuation is what is waited
     # on, followed and reported to from here on.
@@ -1318,7 +1375,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 if child.since is not None or child.busy:
                     child.since, child.busy, dirty = None, [], True
                 continue
-            before = (child.since, child.pokes, child.probes)
+            before = (child.since, child.pokes, child.probes, child.halted)
             action, detail = await _follow_up(
                 cid, child, now, has_parent=True, on=on, outcome=outcome, poke=poke,
                 work=work, slot=slot, root=root,
@@ -1331,8 +1388,9 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 child.started = True
                 active.add(cid)
                 out["poked"].append(cid)
-                # An outage probe is not a retry of the node's work.
-                if root is not None and detail != "infra":
+                # An outage probe, or a resume after a server stop, is not a
+                # retry of the node's work.
+                if root is not None and detail not in _UNCOUNTED:
                     root.retried += 1
                 _log(join.root_id, "poked", node=cid, cause=detail,
                      attempt=child.probes if detail == "infra" else child.pokes)
@@ -1347,7 +1405,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 out["resumed"].append(cid)
                 _log(join.root_id, "resumed_after_work", node=cid, resume=child.resumes)
             dirty = dirty or action in ("terminal", "poked", "poke_failed", "busy", "resumed") \
-                or before != (child.since, child.pokes, child.probes)
+                or before != (child.since, child.pokes, child.probes, child.halted)
         if root is not None and await _tell_outage(root, now):
             dirty = True
 
@@ -1515,7 +1573,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             released=free(root_id, root_id))
         await _tell_outage(root, now)
         if action == "poked":
-            if detail != "infra":
+            if detail not in _UNCOUNTED:
                 root.retried += 1
             out["poked"].append(root_id)
             _log(root_id, "poked", node=root_id, cause=detail,
@@ -1528,7 +1586,9 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
             out["resumed"].append(root_id)
             _log(root_id, "resumed_after_work", node=root_id, resume=root.resumes)
         elif action == "terminal":
-            root.failed.append({"id": root_id, "title": "this conversation", "reason": detail})
+            if not root.lone:              # one conversation: no run to sum up
+                root.failed.append(
+                    {"id": root_id, "title": "this conversation", "reason": detail})
             await _close(root_id, detail)
             out["closed"].append(root_id)
             continue
@@ -1565,12 +1625,71 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
     return out
 
 
+# ── a server stop ─────────────────────────────────────────────────────────
+
+def _node_for(conversation_id: str) -> Tuple[Any, str]:
+    """``(node, root id)`` for a conversation held by a supervised tree: its
+    entry in the join that waits on it, in a tree's after-report list, or
+    the root itself.  ``(None, "")`` when no tree holds it."""
+    from app.utils import spawn_join as sj
+    for join in sj._joins.values():
+        child = join.children.get(conversation_id)
+        if child is not None:
+            return child, join.root_id
+    for root_id, root in _roots.items():
+        if conversation_id in root.aftercare:
+            return root.aftercare[conversation_id], root_id
+    root = _roots.get(conversation_id)
+    return (root, conversation_id) if root is not None else (None, "")
+
+
+def note_shutdown(turns: List[Tuple[str, str]]) -> List[str]:
+    """The server is stopping with these server-started turns still running:
+    ``(conversation id, turn id)`` from ``chat_turn_relay.halt_for_shutdown``.
+
+    Each is marked on the node of the tree that holds it.  A conversation in
+    no tree becomes a tree of one (``_Root.lone``).  The state is written
+    now, before the process ends, so the next server start claims these
+    trees like any other and its first pass resumes each turn at once, with
+    no restart counted (``_follow_up``, cause "shutdown").  Until now such a
+    node was restarted after a minute at the cost of one of its three
+    restarts, and a turn in no tree was not resumed at all.
+
+    Sync, on the loop's thread.  Never raises.  Returns the conversations
+    recorded."""
+    noted: List[str] = []
+    if not enabled():
+        return noted
+    touched: Dict[str, List[str]] = {}
+    for conversation_id, turn_id in turns:
+        try:
+            if not conversation_id:
+                continue
+            node, root_id = _node_for(conversation_id)
+            if node is None:
+                node = _roots[conversation_id] = _Root(
+                    conversation_id, resumed=True, checked=True, lone=True)
+                root_id = conversation_id
+            node.halted = str(turn_id or "unknown")
+            node.since = None
+            touched.setdefault(root_id, []).append(conversation_id)
+            noted.append(conversation_id)
+        except Exception as exc:  # noqa: BLE001 -- one node must not stop the rest
+            logger.warning(f"🧭 SUPERVISOR: could not record the stop for "
+                           f"{str(conversation_id)[:8]}: {exc!r}")
+    for root_id, nodes in touched.items():
+        save(root_id)
+        _log(root_id, "halted", nodes=nodes)
+    return noted
+
+
 # ── what fires a pass ─────────────────────────────────────────────────────
 
 def note_turn_end(conversation_id: Optional[str]) -> None:
     """Called by the relay when any turn ends.  Never raises."""
     try:
-        from app.utils import chat_spawn
+        from app.utils import chat_spawn, spawn_digest
+        spawn_digest.note_activity(conversation_id)
         if _auto and _roots and conversation_id and conversation_id in _nodes():
             request_pass()                 # the pass drains the start queue
         elif chat_spawn.queued_count():
@@ -2275,6 +2394,7 @@ def status(conversation_id: Optional[str] = None, compact: bool = False) -> List
                 for s in sj.states(join, active).values():
                     counts[s] = counts.get(s, 0) + 1
             out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
+                        "lone": root.lone,
                         "retried": root.retried, "joins": joins_n, "children": counts,
                         "afterReport": len(root.aftercare),
                         "failed": list(root.failed), "outage": outage,
@@ -2288,9 +2408,11 @@ def status(conversation_id: Optional[str] = None, compact: bool = False) -> List
                 {"id": cid, "title": c.title, "state": sj.child_state(cid, c, active),
                  "pokes": c.pokes, "probes": c.probes, "lastCause": c.last_cause,
                  "reason": c.reason, "waitingOn": list(c.busy),
-                 "reported": c.reported, "afterReport": c.after}
+                 "reported": c.reported, "afterReport": c.after,
+                 "halted": bool(c.halted)}
                 for cid, c in join.children.items()]})
         out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
+                    "lone": root.lone, "halted": bool(root.halted),
                     "checked": root.checked, "retried": root.retried,
                     "failed": list(root.failed), "outage": outage, "joins": joins,
                     # Reported, parent resumed, still working or being restarted.

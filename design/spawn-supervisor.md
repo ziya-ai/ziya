@@ -73,6 +73,7 @@ human message has no answer after it.
 | Waiting on its own children | none | - |
 | Running a server-started turn in this process, no frame for 10 min, not held | cancel; it is then "died" | - |
 | Ended in error, interrupted, cut off by a restart, or never started | restart: a notice saying how the last turn ended, then a turn | 3, after 1, 5, 15 min |
+| Running a server-started turn when the server was stopped | resume at once after the restart: a notice saying the server was stopped, then a turn; no restart counted ("A server stop" below) | once |
 | Ended because the model service was unreachable (credential, network, throttling) | probe: a notice, then a turn; no restart counted ("Outages" below) | unbounded, after 5, 10, 20, 40, 60 min |
 | Ended complete, no report posted to its parent | remind: a notice saying how to report, then a turn | 3, at once, then 5, 15 min |
 | Ended complete with a managed job or Task Card run of its own still going | none, and no budget spent; the work is noted on the node | - |
@@ -362,12 +363,100 @@ credential lapse was therefore gone by morning, and the handoff the person
 then committed had no tree to be followed in
 (`tests/test_spawn_supervisor_credential_lapse.py`).
 
+## A server stop
+
+Stopping the server (Ctrl-C, SIGTERM, a restart) let every running turn go
+(user report, 2026-12-05). A node of a tree was restarted a minute after
+the next start, at the cost of one of its three restarts. A server-started
+turn in no tree (a `chat_post` submit, a `chat_spawn` child without
+`report=true`) was only marked interrupted. A stop made with a second
+Ctrl-C recorded each server-started turn as `stopped`, which reads as a
+person's decision and is never restarted.
+
+- **Handover.** `chat_turn_relay.halt_for_shutdown` marks every running
+  turn as ended by the stop (`end_reason: server_shutdown`, so the turn
+  writer records `interrupted`) and gives the server-started ones to
+  `note_shutdown`. It runs from the lifespan shutdown, and again when
+  uvicorn's `serve()` returns (`exit_deadline.arm_after_serve(on_return=)`
+  in `app/main.py`): with a browser attached to a running turn, one Ctrl-C
+  waits for that connection, and the second one that ends the wait makes
+  uvicorn skip the lifespan shutdown.
+- **What is recorded.** The turn's id on its node (`_Child.halted`,
+  `_Root.halted`), written to the tree's state file before the process
+  ends. A conversation in no tree becomes a tree of one (`_Root.lone`): no
+  completion check, and no closing note unless a restart was needed later.
+- **Resume.** The next start claims these trees like any other. A halted
+  node whose record still ends with that turn (`interrupted`, a `streaming`
+  checkpoint, or nothing written) is due at once, with cause `shutdown`: a
+  notice saying the server was stopped, then a turn from the record. No
+  restart is counted and the run's retried total does not move. The attempt
+  spends the mark, so a resume that cannot be made is an ordinary restart
+  from then on, and a later turn ending in the conversation clears it.
+- **Last state.** A turn that unwinds writes its closing save as before. One
+  that has not unwound when the exit deadline passes
+  (`app/utils/exit_deadline.py`, 5 s after the server finishes) has its
+  relay frames and its record message written from the deadline's thread
+  (`chat_turn_relay.flush_unfinished_sync`,
+  `server_turn.flush_writers_sync`).
+- A held conversation that spawns reporting children is an ordinary tree
+  from that call (`on_register`).
+
+Not handed over:
+
+- A turn a browser started. The browser saves that answer, so the record a
+  resume would continue from is not the server's. An open tab can send the
+  question again when it finds the turn was ended by a restart
+  (`frontend/src/utils/turnAutoResume.ts`); that starts the turn from the
+  question, not from where it stopped.
+- A turn that only waits for its diffs to be applied: its response is saved
+  and what it waits for is a person.
+- A turn cut off by a crash or a kill: nothing ran to record it. A tree
+  node is then restarted on the ordinary schedule; a turn in no tree is
+  marked interrupted (`mark_interrupted_server_turns`).
+- A tool call that was running at the stop. A tool block is written to the
+  record when its result arrives, so the resumed turn does not see it; the
+  notice says to check before repeating anything that changes something.
+
+Another live server on the same home claims the stopped server's trees
+within its 60 s sweep, as it does for any tree whose owner is gone, and the
+held turns are then resumed there.
+
+With `ZIYA_SPAWN_SUPERVISOR=0` nothing is held at a stop.
+
 ## Switch
 
 `ZIYA_SPAWN_SUPERVISOR=0`: no restarts, reminders, hung cancels or
 completion check. A child that ends without a report is failed at once
 ("finished without reporting"), which is the first join's behaviour. State
 is still written and a failed wake is still retried.
+
+## Tree status
+
+Children can work for hours or days, and a parent hears nothing until a
+join wake. The wait endpoint (`GET /api/v1/chats/{id}/supervisor/wait`)
+returns, beside `remaining`, a `tree` built by `app/utils/spawn_digest.py`:
+every conversation under `{id}` at any depth, depth first, with its join
+state, its last activity, the hold reasons of its running turn, the work it
+waits on, its restart count and failure reason, and the newest supervisor
+actions on that subtree from `<root>.jsonl`. The composer's wait indicator
+shows "latest activity 4m ago in “…”" on its line, and the tree on request.
+
+The activity time is the newest of the running turn's last frame (relay
+`frame_info`), what this process last saw of the node (a report, a turn
+ending, a logged supervisor action) and, only when neither is known, the
+record's `lastActiveAt`, read once per node. The record alone moves only
+on a message, so a child inside a long `job_wait` would look idle.
+
+Ephemeral (decided 2026-12-06): nothing is written to a transcript or a
+record, and no model call is made. Only trees whose joins live in the
+answering process are seen. After a restart a node known only from its
+record keeps that time until this process sees something of it.
+
+In the sidebar a conversation's children roll up into it
+(`utils/chatTreeActivity.ts`): it sorts by the newest time under it and
+joins the active tier while anything under it runs, and the folders above
+read it the same way. A row keeps its own time; a folded parent's hidden
+line ends with the newest activity among what it hides ("↳ 4m").
 
 ## Not covered
 
@@ -382,8 +471,10 @@ is still written and a failed wake is still retried.
   held, so it is not called hung.
 - A task that cannot be done. The node fails with a reason and the tree
   finishes without it.
-- A sidebar mark for the tree as a whole. Each server-started turn still
-  marks its own conversation.
+- A sidebar mark for the tree as a whole beyond the roll-ups under "Tree
+  status". Each server-started turn still marks its own conversation, and a
+  folded parent shows the newest record activity under it, not the
+  server's tree status.
 
 ## Tests
 
@@ -406,6 +497,13 @@ is still written and a failed wake is still retried.
 - Six levels: the dead leaf is the only node acted on; its report then
   climbs one level per pass to the root.
 - Two passes at once start one turn.
+- A server stop (`tests/test_shutdown_resume.py`): a turn in no tree and a
+  tree child that were running are resumed in the first pass after the
+  restart, from the record, with nothing counted; a child cut off for
+  another reason waits its delay and is counted; a stop that skips the
+  lifespan shutdown records `interrupted`, not `stopped`; a browser's turn
+  and one waiting for Apply are not held; the deadline flush writes what an
+  unfinished turn produced.
 - The completion check resumes a root once and then closes; a complete
   root closes with no note; a root whose resumed turn died is restarted.
 - A turn ending in a tree requests a pass; one outside does not.

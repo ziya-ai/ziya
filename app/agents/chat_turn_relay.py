@@ -886,10 +886,80 @@ def has_viewer(conversation_id: Optional[str]) -> bool:
     return bool(turn.subscribers)
 
 
+def halt_for_shutdown() -> List[str]:
+    """The server is stopping.  Every turn still running is marked as ended
+    by the stop, so its record says ``interrupted`` (resumable) and not
+    ``stopped`` (a person's decision, which is never restarted), and the
+    server-started ones are handed to the spawn supervisor, which resumes
+    them after the restart (``spawn_supervisor.note_shutdown``).
+
+    Not handed over: a turn a browser started (the browser saves that
+    answer, so the record the resume would continue from is not the
+    server's), and a turn that only waits for its diffs to be applied (its
+    response is saved and what it waits for is a person).
+
+    Sync and repeatable.  Called on the loop's thread, from ``shutdown_all``
+    and, because a second Ctrl-C skips the lifespan shutdown, when uvicorn's
+    ``serve()`` returns (app.main.start_server).  Never raises.  Returns the
+    conversations handed over."""
+    try:
+        running = [t for t in list(_turns.values()) if not t.done]
+        for t in running:
+            if not t.end_reason:
+                t.end_reason = "server_shutdown"
+        handed = [(t.conversation_id, t.turn_id) for t in running
+                  if t.server_authored and not t.awaiting_apply
+                  and t.end_reason == "server_shutdown"]
+        if not handed:
+            return []
+        from app.utils import spawn_supervisor
+        noted = spawn_supervisor.note_shutdown(handed)
+        logger.info(f"📡 CHAT_TURN_RELAY: {len(noted)} running turn(s) recorded to be "
+                    f"resumed after the restart")
+        return noted
+    except Exception as exc:  # noqa: BLE001 -- the stop goes on regardless
+        logger.warning(f"📡 CHAT_TURN_RELAY: could not record running turns at stop: {exc!r}")
+        return []
+
+
+def flush_unfinished_sync() -> List[str]:
+    """Write the frames and status of every turn that has not finished.
+    Callable from any thread; never raises.
+
+    For a process about to be exited with a turn that never unwound
+    (app/utils/exit_deadline.py).  That turn's pump did not reach its final
+    checkpoint and ``shutdown_all`` cancelled the interval one, so without
+    this the frames since the last save are lost.  The record stays
+    ``active``, which the next start reads as interrupted by a restart.
+    Returns the conversations written."""
+    written: List[str] = []
+    for turn in list(_turns.values()):
+        if turn.done:
+            continue
+        for _attempt in range(3):          # the deque can change under the copy
+            try:
+                turn.snap_seq += 1
+                status = {**turn.status(), "subscribers": 0, "headers": dict(turn.headers),
+                          "boot_id": _BOOT_ID, "pid": os.getpid()}
+                _save_sync(turn, turn.snap_seq, status, list(turn.frames), turn.dropped)
+                written.append(turn.conversation_id)
+                break
+            except RuntimeError:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"📡 CHAT_TURN_RELAY: flush failed for "
+                               f"{turn.conversation_id[:8]}: {exc!r}")
+                break
+    return written
+
+
 async def shutdown_all() -> None:
     """Cancel every running turn.  Called from the server lifespan.  Each
     pump's final checkpoint records the turn as cancelled by shutdown, so
-    a tab reattaching after the restart can still replay what it produced."""
+    a tab reattaching after the restart can still replay what it produced.
+    The server-started ones are first handed to the spawn supervisor, which
+    resumes them after the restart (``halt_for_shutdown``)."""
+    halt_for_shutdown()
     async with _lock:
         turns = list(_turns.values())
     for t in turns:
