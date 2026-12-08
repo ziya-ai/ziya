@@ -1065,6 +1065,7 @@ from app.utils.process_utils import resolve_executable
 from app.config.scope_canonical import (
     is_env_scope_authorized, strip_escalations,
     SIG_ENV_KEY, SESSION_GRANT_ENV_KEY, SESSION_NONCE_ENV_KEY,
+    anchor_block_reason, approve_command,
 )
 # Heredoc detection + body-stripping live in write_policy as the single source
 # of truth.  shell_server previously kept a twin _HEREDOC_RE that had to be
@@ -1154,12 +1155,18 @@ class ShellServer:
             elif _grant:
                 _why = ("the session grant did not verify for this session "
                         "(stale grant from a previous server start, or minted "
-                        "for another server); redo `sudo ziya-approve --session`")
+                        f"for another server); redo `{approve_command('--session')}`")
             elif _sig:
                 _why = ("ZIYA_SCOPE_SIG did not match the escalation delta "
-                        "(config changed after signing); re-run `sudo ziya-approve`")
+                        f"(config changed after signing); re-run `{approve_command()}`")
             else:
                 _why = "no signature or session grant accompanied the escalated values"
+            # Windows: a signature that is itself fine is still refused when
+            # the elevation gate it depends on is not intact.  Say that, not
+            # "did not match", or the user re-signs forever.
+            _gate = anchor_block_reason() if (_sig or _grant) else ""
+            if _gate:
+                _why = f"approvals are not honored on this machine: {_gate}"
             self._scope_clamp_notice = (
                 "Escalated shell config was present at startup but FAILED "
                 f"verification and was clamped to the built-in floor: {_why}"

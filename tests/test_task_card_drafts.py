@@ -293,7 +293,8 @@ class TestDraftIsSignable:
         assert block_id in rows, "the draft's escalating block must be reported"
         # The whole point: a runnable command, which the preview endpoint
         # cannot produce because an unsaved spec has no block ids.
-        assert rows[block_id]["signCommand"].startswith("sudo ziya-approve")
+        from app.config.scope_canonical import approve_command
+        assert rows[block_id]["signCommand"].startswith(approve_command("--task"))
         assert card_id in rows[block_id]["signCommand"]
 
         # And the signer's input exists: the by-id endpoint stages the

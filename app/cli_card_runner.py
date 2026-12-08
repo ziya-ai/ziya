@@ -435,16 +435,17 @@ def _warn_unauthorized_scopes(root_block, deck_scope=None, card_scope=None,
     # escalation in mcp_config.json, which is a different thing entirely; an
     # operator who follows a generic hint runs that, is asked to sign nine
     # unrelated commands, and the card still runs at the floor (2026-10-11).
+    from app.config.scope_canonical import approve_command
     if card_id and project_id:
         print(_c("90", "  To sign these blocks (one confirmation):"))
-        print(_c("90", f"    sudo ziya-approve --task {card_id} "
-                       f"--project {project_id} --all"))
+        print(_c("90", "    " + approve_command(
+            "--task", card_id, "--project", project_id, "--all")))
         print(_c("90", "  or one block at a time with --block <id>, or Approve "
                        "in the GUI deck. Plain `ziya-approve` with no flags "
                        "signs the shell-config escalation, not this card."))
     else:
         print(_c("90", "  Approve the card in the GUI deck, or sign it with "
-                       "`sudo ziya-approve --task <card id> --project "
+                       f"`{approve_command('--task')} <card id> --project "
                        "<project id> --all` (plain `ziya-approve` signs the "
                        "shell config, not a card)."))
 

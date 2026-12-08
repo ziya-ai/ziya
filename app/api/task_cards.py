@@ -398,10 +398,8 @@ def _escalation_rows(
                 denial_reason = "check_failed"
         sign_command = ""
         if check_approvals and not authorized:
-            sign_command = (
-                f"sudo ziya-approve --task {card_id} "
-                f"--block {block_id} --project {project_id}"
-            )
+            sign_command = sc.approve_command(
+                "--task", card_id, "--block", block_id, "--project", project_id)
             # Stage the DECRYPTED scope so the out-of-process signer (which
             # runs under sudo with no plugin system / KEK and therefore
             # cannot decrypt the card itself) can recompute the identical
@@ -516,8 +514,9 @@ def get_card_scope_status(project_id: str, card_id: str):
     # Minted here rather than assembled in the frontend so the CLI's flag
     # vocabulary lives in one place — a client-built string rots silently.
     _unsigned = [b for b in blocks if not b["authorized"]]
+    from app.config.scope_canonical import approve_command
     sign_all_command = (
-        f"sudo ziya-approve --task {card_id} --project {project_id} --all"
+        approve_command("--task", card_id, "--project", project_id, "--all")
         if len(_unsigned) > 1 else ""
     )
 

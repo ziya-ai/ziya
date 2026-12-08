@@ -4680,7 +4680,8 @@ def cmd_task(args):
         if any(signed is False for signed in audit_by_name.values()):
             print(f"\n\033[33m🔒 Unsigned tasks request escalated permissions "
                   f"but run at the default floor until approved.\033[0m")
-            print(f"   Approve: \033[36msudo ziya-approve --cli-task <name> "
+            from app.config.scope_canonical import approve_command
+            print(f"   Approve: \033[36m{approve_command('--cli-task')} <name> "
                   f"--root {root}\033[0m   "
                   f"Audit all: \033[36mziya-approve --list\033[0m")
         print(f"\nRun: ziya task <name>")
@@ -4774,14 +4775,15 @@ def cmd_task(args):
     # verify whenever the task runs alongside any other escalation.
     if task_def.get("allow"):
         from app.utils.scope_approvals import cli_task_key, is_cli_task_authorized
+        from app.config.scope_canonical import approve_command
         src = resolve_task_source_file(task_name, root)
         task_key = cli_task_key(str(src), task_name) if src else f"cli:?#{task_name}"
         if not is_cli_task_authorized(task_key, task_def.get("allow")):
             print(
                 f"\033[33m🔒 Task '{task_name}' requests escalated permissions "
                 f"that are not approved — running at the default floor.\033[0m\n"
-                f"   To approve: \033[36msudo ziya-approve --cli-task {task_name} "
-                f"--root {root}\033[0m",
+                f"   To approve: \033[36m"
+                f"{approve_command('--cli-task', task_name, '--root', root)}\033[0m",
                 file=sys.stderr,
             )
             task_def = {**task_def, "allow": None}

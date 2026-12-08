@@ -31,6 +31,15 @@ reads — ``ZIYA_SCOPE_SIG`` in ``mcpServers.shell.env`` of
 Editing any granted privilege later changes the delta hash, so the old signature
 no longer verifies and the config silently drops back to the floor until
 re-approved. That is the "authorization binds to content" property (§4.1).
+
+Windows has no ``sudo`` and no second UID for the same person, so the wall is
+the elevation boundary instead (see "Windows: the approval gate" in
+``app/config/scope_canonical.py``).  The key lives under
+``<Program Files>\\Ziya``, readable by SYSTEM and Administrators only.  Run
+unelevated, ``ziya-approve`` asks Windows for elevation (a User Account Control
+prompt on the secure desktop) and runs the approval in the elevated window,
+where the delta is shown and confirmed; ``--yes`` is not honored there, so
+accepting the prompt alone never signs anything.
 """
 
 from __future__ import annotations
@@ -63,6 +72,8 @@ def _provision(force: bool) -> int:
         /etc/ziya/approve_ed25519.pub    root:root 0644  (public  — verifier)
         /etc/sudoers.d/ziya-approve      0440            (timestamp_timeout=0)
     """
+    if sc._is_windows():
+        return _provision_windows(force)
     if not hasattr(os, "geteuid"):
         # Provisioning writes /etc/ziya and a sudoers drop-in; there is
         # nothing to integrate with on Windows.
@@ -166,6 +177,128 @@ def _provision(force: bool) -> int:
         "\nProvisioning complete. Approve escalations with:  sudo ziya-approve\n"
         "The Ziya agent (normal user) cannot read the private key and cannot "
         "run sudo to effect.\n"
+    )
+    return 0
+
+
+# ── Windows: elevation in place of sudo ───────────────────────────────────────
+# Well-known SIDs, in icacls' ``*SID`` form: account names are localized.
+_SID_SYSTEM = "*S-1-5-18"
+_SID_ADMINISTRATORS = "*S-1-5-32-544"
+_SID_USERS = "*S-1-5-32-545"
+
+
+def _windows_is_elevated() -> bool:
+    """True when this process holds an enabled Administrators token."""
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001 - cannot tell: treat as not elevated
+        return False
+
+
+def _windows_system32() -> str:
+    """The system directory, from the API: this runs elevated, and PATH or
+    %SystemRoot% may have been set by whoever started it."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260):
+            return buf.value
+    except Exception:  # noqa: BLE001
+        pass
+    return r"C:\Windows\System32"
+
+
+def _icacls(path: Path, *args: str) -> bool:
+    exe = os.path.join(_windows_system32(), "icacls.exe")
+    res = subprocess.run([exe, str(path), *args], capture_output=True, text=True)
+    if res.returncode != 0:
+        sys.stderr.write(
+            f"ERROR: icacls {' '.join(args)} failed on {path}:\n"
+            f"{res.stdout}{res.stderr}\n"
+        )
+        return False
+    return True
+
+
+def _provision_windows(force: bool) -> int:
+    r"""One-time, per-machine setup on Windows: the Ed25519 approval keypair
+    under ``<Program Files>\Ziya``.
+
+        approve_ed25519        SYSTEM, Administrators            (private)
+        approve_ed25519.pub    SYSTEM, Administrators, Users: R  (public)
+
+    There is no sudoers entry to write.  What gates the signer on Windows is
+    User Account Control, which this reads and reports but never changes.
+    """
+    if not _windows_is_elevated():
+        sys.stderr.write(
+            "--provision needs an elevated process. Run "
+            f"'{sc.approve_command('--provision')}' and accept the Windows "
+            "elevation prompt.\n"
+        )
+        return 2
+
+    priv = Path(sc.private_key_path())
+    pub = Path(sc.public_key_path())
+    key_dir = priv.parent
+    if key_dir.exists() and not priv.exists() and any(key_dir.iterdir()):
+        sys.stderr.write(
+            f"{key_dir} already exists and holds no Ziya signing key. Refusing "
+            "to adopt it: remove the folder and re-run.\n"
+        )
+        return 2
+    key_dir.mkdir(parents=True, exist_ok=True)
+    # Close the folder to everyone but SYSTEM and Administrators BEFORE any key
+    # material exists in it.  A new folder under Program Files inherits read
+    # access for Users, and a private key written first would be readable
+    # until its own ACL was set.
+    if not (_icacls(key_dir, "/setowner", _SID_ADMINISTRATORS)
+            and _icacls(key_dir, "/inheritance:r", "/grant:r",
+                        f"{_SID_SYSTEM}:(OI)(CI)F",
+                        f"{_SID_ADMINISTRATORS}:(OI)(CI)F")):
+        return 2
+
+    from cryptography.hazmat.primitives import serialization
+    if priv.exists() and not force:
+        sys.stdout.write(
+            f"Keypair already present at {priv} (use --force to regenerate). "
+            f"Leaving as-is.\n"
+        )
+    else:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        priv.write_bytes(Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ))
+    # The public key is always re-derived from the private key, so a .pub that
+    # was already in the folder is never adopted as the trust anchor.
+    pub.write_bytes(sc.load_private_key(str(priv)).public_key().public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH,
+    ) + b"\n")
+
+    if not (_icacls(priv, "/inheritance:r", "/grant:r",
+                    f"{_SID_SYSTEM}:F", f"{_SID_ADMINISTRATORS}:F")
+            and _icacls(key_dir, "/grant", f"{_SID_USERS}:RX")
+            and _icacls(pub, "/grant", f"{_SID_USERS}:R")):
+        return 2
+    sys.stdout.write(f"  private: {priv} (SYSTEM and Administrators only)\n")
+    sys.stdout.write(f"  public:  {pub} (readable by Users)\n")
+
+    ok, why = sc.windows_uac_policy_status()
+    if not ok:
+        sys.stdout.write(
+            f"\nNOTE for administrator accounts: {why}.\n"
+            "Until that changes, Ziya run from an administrator account does "
+            "not honor approvals. A standard account is not affected.\n"
+        )
+    sys.stdout.write(
+        "\nProvisioning complete. Approve escalations with:  "
+        f"{sc.approve_command()}\n"
+        "Ziya (unelevated) cannot read the private key; reaching it takes a "
+        "Windows elevation prompt.\n"
     )
     return 0
 
@@ -1028,6 +1161,103 @@ def _approve_cli_task(task_name: str, root: Optional[str],
     return 0
 
 
+# Runs in the elevated process.  -I keeps the working directory and PYTHON*
+# variables off sys.path: an approval is often started from inside a project,
+# and a project's own ``app`` package must not be what gets imported elevated.
+_ELEVATED_BOOTSTRAP = (
+    "import sys; sys.path.insert(0, sys.argv[1]); "
+    "from app.utils.ziya_approve import _elevated_entry; "
+    "raise SystemExit(_elevated_entry(sys.argv[2:]))"
+)
+
+
+def _elevated_entry(argv: list) -> int:
+    """main() for the elevated window: run, then hold the window open so the
+    outcome can be read before it closes."""
+    try:
+        rc = main(argv)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 2
+    except BaseException:  # noqa: BLE001 - show it; the window is about to close
+        import traceback
+        traceback.print_exc()
+        rc = 2
+    try:
+        input("\nPress Enter to close this window. ")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return int(rc or 0)
+
+
+def _windows_relaunch_elevated(argv: list) -> int:
+    """Run this same invocation elevated, wait for it, return its exit code.
+
+    ``ShellExecuteEx`` with the ``runas`` verb is the Windows equivalent of
+    prefixing ``sudo``: Windows shows its elevation prompt and starts the
+    process with an Administrators token only if a human accepts it.  The
+    elevated process may run as a different account (a standard user supplies
+    an administrator's credentials), so the invoking user's home is passed
+    along; that is the role SUDO_USER plays on POSIX.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    forwarded = list(argv) + ["--user-home", str(Path.home())]
+    if os.environ.get("ZIYA_HOME"):
+        forwarded += ["--ziya-home", os.environ["ZIYA_HOME"]]
+    app_root = str(Path(__file__).resolve().parents[2])
+    info = _ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040             # SEE_MASK_NOCLOSEPROCESS
+    info.lpVerb = "runas"
+    info.lpFile = sys.executable
+    info.lpParameters = subprocess.list2cmdline(
+        ["-I", "-c", _ELEVATED_BOOTSTRAP, app_root, *forwarded])
+    info.lpDirectory = os.getcwd()
+    info.nShow = 1                      # SW_SHOWNORMAL
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfo)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        if ctypes.get_last_error() == 1223:     # ERROR_CANCELLED
+            sys.stderr.write("Elevation was declined; nothing was signed.\n")
+            return 1
+        sys.stderr.write(
+            f"Could not start an elevated process (error "
+            f"{ctypes.get_last_error()}). Open a terminal with \"Run as "
+            "administrator\" and run the same command there.\n"
+        )
+        return 2
+    if not info.hProcess:
+        return 2
+    try:
+        kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)     # INFINITE
+        code = wintypes.DWORD(2)
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return int(code.value)
+    finally:
+        kernel32.CloseHandle(info.hProcess)
+
+
 def _confirm(prompt: str) -> bool:
     """Read a yes/no confirmation from a genuine interactive terminal.
 
@@ -1069,7 +1299,8 @@ def _confirm(prompt: str) -> bool:
     # Neither path available (no TTY anywhere) — refuse rather than auto-approve.
     sys.stderr.write(
         "No interactive terminal available; refusing to sign non-interactively. "
-        "Run from a real terminal, or pass --yes (still sudo-gated).\n"
+        + ("Run it from a terminal window.\n" if sc._is_windows() else
+           "Run from a real terminal, or pass --yes (still sudo-gated).\n")
     )
     return False
 
@@ -1130,7 +1361,7 @@ def _list_audit(root: Optional[str]) -> int:
             sys.stdout.write(f"        key    : {e.store_key}\n")
             if e.surface == "cli" and not e.signed:
                 sys.stdout.write(
-                    f"        approve: sudo ziya-approve --cli-task {e.label}"
+                    f"        approve: {sc.approve_command('--cli-task', e.label)}"
                     + (f" --root {root}" if root else "") + "\n")
             sys.stdout.write("\n")
 
@@ -1150,6 +1381,69 @@ def _list_audit(root: Optional[str]) -> int:
     return 0
 
 
+def _windows_preflight(args, argv: list) -> Optional[int]:
+    """The Windows front half of main(): decide whether this process carries
+    on (None) or the invocation is finished here (an exit code).
+
+    Unelevated, every mode that needs the signing key is handed to an elevated
+    copy of this command; before asking for elevation, the gate is judged from
+    here, where it can be (an elevated process reads the key by design).
+    """
+    if args.user_home:
+        os.environ["USERPROFILE"] = args.user_home
+        os.environ["HOME"] = args.user_home
+    if args.ziya_home:
+        os.environ["ZIYA_HOME"] = args.ziya_home
+    # The approver is recorded from USER; Windows calls it USERNAME.
+    if not os.environ.get("USER") and os.environ.get("USERNAME"):
+        os.environ["USER"] = os.environ["USERNAME"]
+    if args.yes:
+        # On POSIX --yes is still behind sudo.  Here it would turn "accept the
+        # elevation prompt" into "sign", for a delta nobody was shown.
+        sys.stderr.write(
+            "--yes is not honored on Windows: the approval is confirmed in "
+            "the elevated window.\n"
+        )
+        args.yes = False
+
+    elevated = _windows_is_elevated()
+    if args.list_audit or args.show:
+        if args.list_audit and elevated:
+            sys.stderr.write(
+                "Note: run --list from a normal (unelevated) terminal. An "
+                "elevated process can read the signing key, so it reports "
+                "every approval as not honored.\n"
+            )
+        return None
+    if elevated:
+        if not args.provision and not Path(sc.private_key_path()).exists():
+            sys.stderr.write(
+                f"No approval key at {sc.private_key_path()}. Run "
+                f"'{sc.approve_command('--provision')}' first.\n"
+            )
+            return 2
+        return None
+    if not args.provision:
+        if not Path(sc.public_key_path()).exists():
+            sys.stderr.write(
+                f"No approval key at {sc.public_key_path()}. Run "
+                f"'{sc.approve_command('--provision')}' first.\n"
+            )
+            return 2
+        reason = sc.anchor_block_reason()
+        if reason:
+            sys.stderr.write(
+                f"Approvals are not honored on this machine yet: {reason}.\n"
+                "Nothing was signed.\n"
+            )
+            return 2
+    sys.stdout.write(
+        "Windows will ask for elevation. The approval is shown and confirmed "
+        "in the elevated window that opens.\n"
+    )
+    return _windows_relaunch_elevated(argv)
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ziya-approve",
@@ -1157,8 +1451,10 @@ def main(argv: Optional[list] = None) -> int:
     )
     parser.add_argument(
         "--provision", action="store_true",
-        help="One-time root setup: generate the /etc/ziya approval keypair and "
-             "the locked-down sudoers entry. Run as: sudo ziya-approve --provision.",
+        help="One-time machine setup: generate the approval keypair. POSIX: "
+             "/etc/ziya plus the locked-down sudoers entry, run as "
+             "'sudo ziya-approve --provision'. Windows: <Program Files>\\Ziya, "
+             "asks for elevation.",
     )
     parser.add_argument(
         "--force", action="store_true",
@@ -1236,7 +1532,19 @@ def main(argv: Optional[list] = None) -> int:
         help="Consent provider that authorized this session grant "
              "(default: os-credential; the trust anchor is the root key).",
     )
+    # Windows only, set by the unelevated ziya-approve when it starts its
+    # elevated copy: whose ~/.ziya to act on (the elevated account may differ).
+    parser.add_argument("--user-home", default=None, dest="user_home",
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--ziya-home", default=None, dest="ziya_home",
+                        help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if sc._is_windows():
+        _rc = _windows_preflight(
+            args, list(argv) if argv is not None else sys.argv[1:])
+        if _rc is not None:
+            return _rc
 
     # Root provisioning — no key/config needed; must run before signing paths.
     if args.provision:

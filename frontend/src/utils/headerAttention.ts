@@ -104,7 +104,7 @@ export function deriveShellAttention(cfg: any): Attention {
     const reasons: string[] = [];
     const sig = cfg.signatureStatus;
     if (sig?.hasEscalation && !sig.authorized) {
-        reasons.push('Shell escalation is not signed — run sudo ziya-approve, then Restart');
+        reasons.push(`Shell escalation is not signed — run ${cfg.approveCommand ?? 'sudo ziya-approve'}, then Restart`);
     }
     if (cfg.sessionPending) {
         reasons.push('A session escalation is staged and waiting to be signed/applied');

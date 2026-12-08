@@ -33,8 +33,9 @@ Security model (docs/ASR/task-authorization-design.md section 4.0):
 import base64
 import json
 import os
+import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 # Public verification key. Overridable via env for tests / non-standard installs;
 # the default sits beside the root-owned private key in the root-owned dir.
@@ -55,7 +56,8 @@ def public_key_path() -> str:
     constant at import lets the location be overridden after import (tests,
     non-standard installs) and avoids a frozen-at-import coupling bug.
     """
-    return os.environ.get(PUBLIC_KEY_ENV_KEY, _DEFAULT_PUBLIC_KEY_PATH)
+    override = os.environ.get(PUBLIC_KEY_ENV_KEY)
+    return override if override is not None else _default_public_key_path()
 
 
 def private_key_path() -> str:
@@ -65,7 +67,68 @@ def private_key_path() -> str:
     user / agent gets PermissionError on the ``root:root 0600`` file. Override
     via ``ZIYA_APPROVE_PRIVKEY`` for tests / non-standard installs.
     """
-    return os.environ.get("ZIYA_APPROVE_PRIVKEY", _DEFAULT_PRIVATE_KEY_PATH)
+    override = os.environ.get("ZIYA_APPROVE_PRIVKEY")
+    return override if override is not None else _default_private_key_path()
+
+
+def approve_command(*args: Any) -> str:
+    """The approval command as a human types it on this OS.
+
+    POSIX: ``sudo ziya-approve ...``.  Windows has no sudo to prefix:
+    ``ziya-approve`` asks for elevation itself (a User Account Control prompt)
+    and runs the approval in the elevated window.  Every message that tells a
+    user what to run is built here, so the two spellings cannot drift.
+    """
+    head = "ziya-approve" if _is_windows() else "sudo ziya-approve"
+    return " ".join([head, *[str(a) for a in args if a]])
+
+
+_KEY_FILE = "approve_ed25519"
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _windows_key_dir() -> str:
+    r"""The machine-wide key directory on Windows: ``<Program Files>\Ziya``.
+
+    Read from HKLM, not from %ProgramFiles%: a server's config env is laid
+    over the inherited one at spawn, so an environment variable can be set by
+    whatever can write mcp_config.json, and the verifier's trust anchor must
+    not be.  Program Files rather than ProgramData because a standard user
+    cannot create entries there, so a public key cannot be planted before an
+    administrator provisions one.
+    """
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            for name in ("ProgramW6432Dir", "ProgramFilesDir"):
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                except OSError:
+                    continue
+                if value:
+                    return os.path.join(str(value), "Ziya")
+    except Exception:  # noqa: BLE001 - fall through to the fixed default
+        pass
+    return r"C:\Program Files\Ziya"
+
+
+def _default_public_key_path() -> str:
+    if _is_windows():
+        return os.path.join(_windows_key_dir(), _KEY_FILE + ".pub")
+    return _DEFAULT_PUBLIC_KEY_PATH
+
+
+def _default_private_key_path() -> str:
+    if _is_windows():
+        return os.path.join(_windows_key_dir(), _KEY_FILE)
+    return _DEFAULT_PRIVATE_KEY_PATH
 
 # Env var that carries a pre-existing root-minted signature into the subprocess.
 SIG_ENV_KEY = "ZIYA_SCOPE_SIG"
@@ -216,6 +279,190 @@ def canonical(delta: Dict[str, Any]) -> bytes:
     return json.dumps(delta, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+# ── Windows: the approval gate ────────────────────────────────────────────────
+# POSIX rests on a UID wall: the signing key is root's, and becoming root is an
+# OS authentication.  Windows has no second UID for the same person; its wall
+# is the elevation boundary.  The key is readable by SYSTEM and Administrators
+# only, and a process gets an Administrators token only through a User Account
+# Control prompt.  That wall exists only under conditions POSIX gets for free,
+# so the verifier checks them and honors no signature when one is missing:
+#   1. this process cannot read the signing key (it is not elevated, UAC is
+#      on, the key's ACL is intact);
+#   2. this process cannot replace the public key it verifies with;
+#   3. if this user is an administrator, elevating asks a human every time, on
+#      the secure desktop: UAC at "Always notify" (consent or credentials), or
+#      Administrator protection.  The default UAC level elevates Windows' own
+#      programs without asking and "Never notify" elevates everything without
+#      asking; under either, an unelevated process can become elevated with
+#      no prompt, which is no wall.
+# A standard user has no administrator token to elevate into: their prompt
+# asks for another account's credentials, so (3) does not apply to them.
+
+_UAC_POLICY_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+_TOKEN_ELEVATION_DEFAULT = 1    # no linked token: a standard user
+
+
+def _win_uac_policy() -> Dict[str, Optional[int]]:
+    """The UAC policy values from HKLM; None for one that is absent or unreadable."""
+    out: Dict[str, Optional[int]] = {
+        "EnableLUA": None,
+        "ConsentPromptBehaviorAdmin": None,
+        "TypeOfAdminApprovalMode": None,
+    }
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, _UAC_POLICY_KEY,
+            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            for name in out:
+                try:
+                    value, _ = winreg.QueryValueEx(key, name)
+                    out[name] = int(value)
+                except (OSError, TypeError, ValueError):
+                    pass
+    except Exception:  # noqa: BLE001 - unreadable policy is judged as unset
+        pass
+    return out
+
+
+def _win_token_elevation_type() -> Optional[int]:
+    """This process's TokenElevationType: 1 default, 2 full, 3 limited.
+
+    None when it cannot be read; the caller then assumes an administrator.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+                kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+            return None
+        try:
+            value = wintypes.DWORD(0)
+            size = wintypes.DWORD(0)
+            if not advapi32.GetTokenInformation(
+                    token, 18, ctypes.byref(value),  # TokenElevationType
+                    ctypes.sizeof(value), ctypes.byref(size)):
+                return None
+            return int(value.value)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _readable(path: str) -> bool:
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
+
+
+def _modifiable(path: str) -> bool:
+    """True when this process can rewrite `path` or add a file beside it."""
+    try:
+        fd = os.open(path, os.O_RDWR)       # existing file; nothing is truncated
+    except OSError:
+        pass
+    else:
+        os.close(fd)
+        return True
+    probe = os.path.join(os.path.dirname(path), f".ziya-gate-probe-{os.getpid()}")
+    try:
+        fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError:
+        return False
+    os.close(fd)
+    try:
+        os.unlink(probe)
+    except OSError:
+        pass
+    return True
+
+
+_UAC_REMEDY = (
+    "Set User Account Control to \"Always notify\" (Control Panel > User "
+    "Accounts > Change User Account Control settings), turn on Administrator "
+    "protection, or run Ziya from a standard (non-administrator) account"
+)
+
+
+def windows_uac_policy_status() -> Tuple[bool, str]:
+    """(ok, reason): does an administrator's elevation ask a human every time?"""
+    policy = _win_uac_policy()
+    if policy["EnableLUA"] == 0:
+        return False, ("User Account Control is turned off, so every process "
+                       "of an administrator is already elevated. " + _UAC_REMEDY)
+    if policy["TypeOfAdminApprovalMode"] == 2:      # Administrator protection
+        return True, ""
+    behavior = policy["ConsentPromptBehaviorAdmin"]
+    if behavior in (1, 2):      # credentials / consent, on the secure desktop
+        return True, ""
+    if behavior == 0:
+        what = "User Account Control elevates without prompting"
+    elif behavior in (3, 4):
+        what = "User Account Control prompts off the secure desktop"
+    else:                       # 5, the default, also when the value is unset
+        what = ("User Account Control is at its default level, which elevates "
+                "Windows' own programs without asking")
+    return False, (f"{what}, so an unelevated process can become elevated "
+                   f"with no human in the loop. {_UAC_REMEDY}")
+
+
+def windows_gate_status() -> Tuple[bool, str]:
+    """(ok, reason): can signed approvals be honored on this Windows machine?
+
+    Judged from the calling process, which must be the one that verifies (the
+    server or its shell subprocess), never the elevated signer: reading the
+    signing key is the signer's job and here it is the failure.
+    """
+    if _readable(_default_private_key_path()):
+        return False, (
+            "the approval signing key is readable by this process: Ziya is "
+            "running elevated (\"Run as administrator\"), User Account Control "
+            "is off, or the key's permissions were widened. Start Ziya from a "
+            "normal, unelevated session")
+    if _modifiable(_default_public_key_path()):
+        return False, (
+            "the approval public key, or its folder, is writable by this "
+            "process, so it cannot be trusted. Re-run "
+            f"'{approve_command('--provision')}'")
+    if _win_token_elevation_type() == _TOKEN_ELEVATION_DEFAULT:
+        return True, ""         # standard user: nothing to elevate into
+    return windows_uac_policy_status()
+
+
+def anchor_block_reason(path: Optional[str] = None) -> str:
+    """Why no signature is honored against the public key at `path`
+    (default: public_key_path()); "" when signatures are judged normally.
+
+    Only the built-in Windows location is gated.  A path named by
+    ZIYA_APPROVE_PUBKEY in the server's own environment, or passed by a
+    caller, is the operator's choice of anchor, exactly as on POSIX.
+    """
+    if not _is_windows():
+        return ""
+    path = path or public_key_path()
+    default = _default_public_key_path()
+    if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(default)):
+        return ""
+    ok, reason = windows_gate_status()
+    return "" if ok else reason
+
+
 def _load_public_key(path: Optional[str] = None):
     """Load the Ed25519 public verification key, tolerant of common formats.
 
@@ -228,6 +475,8 @@ def _load_public_key(path: Optional[str] = None):
     )
 
     path = path or public_key_path()
+    if anchor_block_reason(path):
+        return None
     p = Path(path)
     if not p.exists():
         return None

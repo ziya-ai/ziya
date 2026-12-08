@@ -692,6 +692,12 @@ async def initialize_mcp():
         logger.error(f"Error initializing MCP: {e}")
         raise HTTPException(status_code=500, detail=f"Error initializing MCP: {str(e)}")
 
+def _approve_command(*args: str) -> str:
+    """The approval command for this server's OS (see scope_canonical)."""
+    from app.config.scope_canonical import approve_command
+    return approve_command(*args)
+
+
 @router.get("/shell-config")
 def get_shell_config():
     """
@@ -795,6 +801,7 @@ def get_shell_config():
                 "allowedInterpreters": allowed_interpreters,
                 "alwaysBlocked": always_blocked,
                 "signatureStatus": _compute_signature_status(_file_env),
+                "approveCommand": _approve_command(),
                 "sessionPending": _pending_status["pending"],
                 "sessionPendingDelta": _pending_status["delta"],
                 "sessionGrant": _session_grant,
@@ -818,6 +825,7 @@ def get_shell_config():
                 "allowedWritePatterns": DEFAULT_WRITE_POLICY["allowed_write_patterns"],
                 "allowedInterpreters": DEFAULT_WRITE_POLICY["allowed_interpreters"],
                 "alwaysBlocked": DEFAULT_WRITE_POLICY["always_blocked"],
+                "approveCommand": _approve_command(),
             }
         
     except Exception as e:
@@ -884,8 +892,8 @@ async def apply_session_grant():
         if record is None:
             return {
                 "success": False,
-                "message": "No session grant found. Run `sudo ziya-approve "
-                           "--session` while the server is running to mint one.",
+                "message": f"No session grant found. Run `{_approve_command('--session')}` "
+                           "while the server is running to mint one.",
             }
 
         # Advisory pre-verification (UX only — the subprocess remains the
@@ -908,7 +916,7 @@ async def apply_session_grant():
             _refusal = (
                 "the grant is bound to a different server session — it is "
                 "stale, or was minted while another Ziya server owned "
-                "~/.ziya/.session_nonce. Re-run `sudo ziya-approve --session` "
+                f"~/.ziya/.session_nonce. Re-run `{_approve_command('--session')}` "
                 "while THIS server is running, then apply again"
             )
         elif not verify_session_grant(
@@ -1007,8 +1015,8 @@ def request_session_grant(config: ShellConfig):
             pass
         return {
             "success": True,
-            "message": "Session escalation staged. Run `sudo ziya-approve "
-                       "--session`, then click \"Apply for this session\".",
+            "message": f"Session escalation staged. Run `{_approve_command('--session')}`, "
+                       "then click \"Apply for this session\".",
             # Same delta the GET reports, so the banner can list the request
             # immediately without re-fetching (a re-fetch would reset the
             # modal's edited fields to the persisted config).

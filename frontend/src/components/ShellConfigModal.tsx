@@ -30,6 +30,11 @@ interface ShellConfig {
     allowedInterpreters: string[];
     alwaysBlocked: string[];
     signatureStatus?: SignatureStatus;
+    // The approval command as the SERVER's OS wants it typed: `sudo
+    // ziya-approve` on macOS/Linux, `ziya-approve` on Windows (which asks for
+    // elevation itself). The command runs on the server's machine, so the
+    // browser's OS says nothing about it.
+    approveCommand?: string;
     sessionPending?: boolean;
     // Beyond-floor entries of the staged temporary request, computed
     // server-side from the pending file with the same canonical code as
@@ -95,6 +100,11 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
             fetchShellConfig();
         }
     }, [visible]);
+
+    // Every place that names the signing command builds it here, so the
+    // modal never shows a `sudo` prefix to a Windows user.
+    const approveCmd = (flag = '') =>
+        `${config?.approveCommand ?? 'sudo ziya-approve'}${flag ? ` ${flag}` : ''}`;
 
     // Returns the fresh config (or null) so callers — e.g. the post-Save
     // check — can branch on the just-fetched signatureStatus.
@@ -203,7 +213,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                                 Run this in a terminal while this Ziya server is
                                 running, then click <b>Apply now</b> again:
                             </p>
-                            <CommandBlock cmd="sudo ziya-approve --session" />
+                            <CommandBlock cmd={approveCmd('--session')} />
                         </div>
                     ),
                 });
@@ -234,7 +244,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                     </p>
                     <p style={{ marginBottom: 0 }}>
                         Want it to survive restarts? Use <b>Save (persistent)</b>{' '}
-                        instead, then sign with <code>sudo ziya-approve</code>.
+                        instead, then sign with <code>{approveCmd()}</code>.
                     </p>
                 </div>
             ),
@@ -267,7 +277,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                     <ol style={{ paddingLeft: 20, marginBottom: 8 }}>
                         <li>
                             In a terminal, run:
-                            <CommandBlock cmd="sudo ziya-approve --session" />
+                            <CommandBlock cmd={approveCmd('--session')} />
                         </li>
                         <li style={{ marginTop: 6 }}>
                             Come back and click{' '}
@@ -467,7 +477,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
             Modal.confirm({
                 title: 'Unsaved Changes',
                 icon: <WarningOutlined style={{ color: '#faad14' }} />,
-                content: 'Save (persistent) writes your edits to ~/.ziya/mcp_config.json and restarts the shell server — new privileges still need `sudo ziya-approve` afterwards (the modal will walk you through it). Discard closes without changing anything.',
+                content: `Save (persistent) writes your edits to ~/.ziya/mcp_config.json and restarts the shell server — new privileges still need ${approveCmd()} afterwards (the modal will walk you through it). Discard closes without changing anything.`,
                 okText: 'Save Changes',
                 cancelText: 'Discard Changes',
                 okButtonProps: {
@@ -550,7 +560,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                     key="apply-session"
                     loading={loading}
                     onClick={confirmSessionStage}
-                    title="Temporary: stage this escalation for the current server session only. Signed with `sudo ziya-approve --session`; voided on the next server restart; never written to the persistent config."
+                    title={`Temporary: stage this escalation for the current server session only. Signed with ${approveCmd('--session')}; voided on the next server restart; never written to the persistent config.`}
                 >
                     This session only…
                 </Button>,
@@ -559,7 +569,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                     type="primary"
                     loading={loading}
                     onClick={() => saveConfig(true)}
-                    title="Persistent: write to ~/.ziya/mcp_config.json and restart. New privileges beyond the default floor still require `sudo ziya-approve` before taking effect. Discards any staged session-only request."
+                    title={`Persistent: write to ~/.ziya/mcp_config.json and restart. New privileges beyond the default floor still require ${approveCmd()} before taking effect. Discards any staged session-only request.`}
                 >
                     Save (persistent)
                 </Button>
@@ -617,7 +627,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                                     <b>To activate</b> (persists across restarts): run this
                                     in a terminal…
                                 </div>
-                                <CommandBlock cmd="sudo ziya-approve" />
+                                <CommandBlock cmd={approveCmd()} />
                                 <Button
                                     size="small"
                                     type="primary"
@@ -661,7 +671,7 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                                 <div style={{ marginTop: 10 }}>
                                     <b>To activate</b> (this session only): run this in a terminal…
                                 </div>
-                                <CommandBlock cmd="sudo ziya-approve --session" />
+                                <CommandBlock cmd={approveCmd('--session')} />
                                 <Button
                                     size="small"
                                     type="primary"
@@ -683,13 +693,13 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                                     For permanent access use <b>Save (persistent)</b>{' '}
                                     instead — note that Save discards this staged request
                                     and starts the persistent path, which requires its own{' '}
-                                    <code>sudo ziya-approve</code> signature.
+                                    <code>{approveCmd()}</code> signature.
                                 </div>
                                 {persistentUnsigned && (
                                     <div style={{ marginTop: 4, fontSize: 12, opacity: 0.75 }}>
                                         The persistent config also holds unsigned extras; those
                                         stay inactive regardless of this temporary grant until
-                                        signed with <code>sudo ziya-approve</code>.
+                                        signed with <code>{approveCmd()}</code>.
                                     </div>
                                 )}
                             </div>
@@ -722,13 +732,13 @@ const ShellConfigModal: React.FC<ShellConfigModalProps> = ({ visible, onClose })
                                 <div style={{ marginTop: 8, fontSize: 12, opacity: 0.75 }}>
                                     To keep these across restarts, use{' '}
                                     <b>Save (persistent)</b> +{' '}
-                                    <code>sudo ziya-approve</code>.
+                                    <code>{approveCmd()}</code>.
                                 </div>
                                 {persistentUnsigned && (
                                     <div style={{ marginTop: 4, fontSize: 12, opacity: 0.75 }}>
                                         The persistent config also holds unsigned extras; those
                                         are not part of this grant and stay inactive until
-                                        signed with <code>sudo ziya-approve</code>.
+                                        signed with <code>{approveCmd()}</code>.
                                     </div>
                                 )}
                             </div>

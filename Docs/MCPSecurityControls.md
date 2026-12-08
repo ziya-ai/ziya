@@ -300,6 +300,12 @@ modules cannot forward the grant at spawn — and when multiple live servers
 share the single-slot nonce file (last writer wins; grants aimed at any other
 server fail the nonce check silently).
 
+The nonce file, the pending request and the grant all live in the Ziya home:
+`ZIYA_HOME` when it is set, otherwise `~/.ziya`. The server, the session-grant
+routes and `ziya-approve` resolve it the same way, so a process started with
+its own `ZIYA_HOME` (a test run, a second install) has its own nonce and does
+not replace the running server's.
+
 **The provider seam (pluggable trust anchors).** A session grant is honored only
 if signed by a key the subprocess trusts. The grant record carries a `provider`
 field; verification dispatches to that provider's anchor. This makes the consent
@@ -323,6 +329,61 @@ it is the subprocess's trust-anchor list. Flipping to the
 key; otherwise an unauthenticated local caller could simply select `bypass` and
 re-open the escalation hole. Provider *selection* lives at the durable-trust tier;
 only the per-session *grant* flows through the lightweight path.
+
+### Windows: the elevation boundary in place of `sudo`
+
+Windows has no `sudo` and no second UID for the same person, so the wall that
+root provides on macOS and Linux is the elevation boundary there. Signatures,
+the verifier and the fail-closed floor are the same on every OS.
+
+| | macOS / Linux | Windows |
+|---|---|---|
+| Signing key | `/etc/ziya/approve_ed25519`, `root:root 0600` | `<Program Files>\Ziya\approve_ed25519`, SYSTEM and Administrators only |
+| Public key | `/etc/ziya/approve_ed25519.pub` | `<Program Files>\Ziya\approve_ed25519.pub`, read-only to Users |
+| One-time setup | `sudo ziya-approve --provision` | `ziya-approve --provision` |
+| Approve | `sudo ziya-approve …` | `ziya-approve …` |
+| `--yes` | honored (still behind `sudo`) | not honored |
+
+Run unelevated, `ziya-approve` asks Windows for elevation (a User Account
+Control prompt) and runs the approval in the elevated window, where the delta is
+shown and confirmed. Accepting the prompt alone signs nothing. Every message and
+UI element that names the command gets it from `approve_command()` in
+`app/config/scope_canonical.py` (the Shell Configuration dialog reads it as
+`approveCommand` from `GET /api/mcp/shell-config`), so a Windows user is never
+shown a `sudo` line.
+
+On Windows the wall exists only under conditions the verifier checks, from its
+own process, each time it verifies (`windows_gate_status`). When one fails no
+signature is honored, the shell runs at the floor, and `ziya-approve` names the
+failed condition before it asks for elevation:
+
+1. **The verifier cannot read the signing key.** It can when Ziya was started
+   elevated, when User Account Control is off, or when the key's permissions
+   were widened.
+2. **The verifier cannot rewrite the public key or add a file beside it.**
+3. **For an administrator account, elevating asks a human every time on the
+   secure desktop:** User Account Control at "Always notify"
+   (`ConsentPromptBehaviorAdmin` 1 or 2), or Administrator protection. The
+   Windows default level is refused: it elevates Windows' own programs without
+   asking, which lets an unelevated process become elevated with no prompt. A
+   standard account is not held to this; it has no administrator token to
+   elevate into, and its prompt asks for another account's credentials.
+
+The key folder is read from the registry (HKLM), not from `%ProgramFiles%`: a
+server's configured `env` is laid over the inherited environment at spawn, so a
+path built from an environment variable could be pointed at a folder the agent
+wrote. It is under Program Files rather than ProgramData because a standard user
+cannot create entries there, so a public key cannot be planted before an
+administrator provisions one. A key named by `ZIYA_APPROVE_PUBKEY` in the
+server's own environment is not gated, as on other platforms.
+
+**Limits.** Microsoft does not service same-account User Account Control as a
+security boundary, at any level. A standard account that elevates with a
+separate administrator's credentials, or Administrator protection, is the
+configuration equivalent to the root wall; "Always notify" on an administrator
+account is a human gate with that caveat. The Windows path has been tested with
+the OS probes replaced (`tests/test_windows_approval_gate.py`); it has not yet
+been exercised on a Windows machine.
 
 ### `cli-ephemeral`: a deliberate deviation for the interactive CLI (ASR F-004/F-007)
 

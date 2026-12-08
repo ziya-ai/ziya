@@ -41,6 +41,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from app.config.scope_canonical import approve_command as _approve_command
+
 # Fields that describe STRUCTURE or IDENTITY; an edit may not touch them.
 # Restructuring is what the whole-``root`` path is for, and ``id`` is the
 # key of the signed-approval ledger.  ``scope`` as a whole is refused
@@ -54,7 +56,7 @@ _STRUCTURAL_FIELDS = frozenset({"id", "body", "block_type", "scope"})
 SIGNING_NOTE = (
     "Grants are not authorized by the card file: shell_commands and "
     "writable paths outside the default safe-write paths take effect only "
-    "when a root-signed approval (sudo ziya-approve, via the Task Card "
+    f"when a root-signed approval ({_approve_command()}, via the Task Card "
     "editor's escalation panel) matches the block's current scope, and an "
     "unsigned grant runs at the permission floor.  Editing the deck file "
     "by any other means therefore gains nothing.  Ask the user to add the "
