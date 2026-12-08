@@ -18,7 +18,7 @@ import { getHandoffState } from '../api/handoffApi';
 import { elideInlineImages } from '../utils/elideInlineImages';
 import { BENCH_CHANGED_EVENT, MCP_STATUS_CHANGED_EVENT } from '../hooks/useBench';
 // Global request deduplication cache
-const activeRequests = new Map<string, Promise<any>>();
+const activeRequests = new Map<string, Promise<number>>();
 
 // Muting a turn or deselecting a file shrinks the next request without
 // losing anything, so the pressure warning names those first; a hand-off
@@ -34,7 +34,7 @@ const postTokenCount = async (
 ): Promise<number> => {
     if (activeRequests.has(cacheKey)) {
         console.debug('Reusing existing token count request');
-        return activeRequests.get(cacheKey)!.catch(() => 0);
+        return activeRequests.get(cacheKey)!;
     }
     try {
         const requestPromise = fetch('/api/token-count', {
@@ -44,13 +44,20 @@ const postTokenCount = async (
         }).then(async (response) => {
             if (!response.ok) {
                 const errorData = await response.json();
-                throw new Error(errorData.detail || 'Token count request failed');
+                throw new Error(errorData?.detail || 'Token count request failed');
             }
             const data = await response.json();
-            return data.token_count as number;
-        });
+            const count = data?.token_count;
+            if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+                throw new Error('Invalid token_count response');
+            }
+            return count;
+        }).catch((error) => {
+            console.warn('Error getting token count:', error);
+            return 0;
+        }).finally(() => activeRequests.delete(cacheKey));
+        // Share the handled promise, including cleanup: no detached rejection.
         activeRequests.set(cacheKey, requestPromise);
-        requestPromise.finally(() => activeRequests.delete(cacheKey));
         return requestPromise;
     } catch (error) {
         activeRequests.delete(cacheKey);
