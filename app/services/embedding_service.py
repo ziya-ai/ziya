@@ -31,6 +31,11 @@ DEFAULT_DIM = 256
 DEFAULT_MODEL = "amazon.titan-embed-text-v2:0"
 DEFAULT_REGION = "us-east-1"
 
+# Bounds on one embedding call (see BedrockTitanProvider._get_client).
+EMBED_CONNECT_TIMEOUT_S = 5
+EMBED_READ_TIMEOUT_S = 10
+EMBED_MAX_ATTEMPTS = 2
+
 # Batch size for backfill operations (avoid API throttling)
 BACKFILL_BATCH_SIZE = 20
 BACKFILL_BATCH_DELAY = 0.5  # seconds between batches
@@ -75,8 +80,18 @@ class BedrockTitanProvider(EmbeddingProvider):
     def _get_client(self):
         if self._client is None:
             import boto3
+            from botocore.config import Config
             session = boto3.Session(profile_name=self._profile)
-            self._client = session.client("bedrock-runtime", region_name=self._region)
+            # An embedding answers in about 0.2 s.  With botocore's defaults
+            # (60 s to connect, 60 s to read, five attempts) an endpoint that
+            # accepted the connection and never answered held the caller for
+            # 308 s; the callers are the four turn-start workers, so no
+            # conversation could start a turn for five minutes.
+            self._client = session.client(
+                "bedrock-runtime", region_name=self._region,
+                config=Config(connect_timeout=EMBED_CONNECT_TIMEOUT_S,
+                              read_timeout=EMBED_READ_TIMEOUT_S,
+                              retries={"total_max_attempts": EMBED_MAX_ATTEMPTS, "mode": "standard"}))
         return self._client
 
     @property
