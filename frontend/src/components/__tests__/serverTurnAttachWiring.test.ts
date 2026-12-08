@@ -98,11 +98,13 @@ describe('spawned children reach the sidebar during the spawning turn', () => {
   const handler = slice(ctx, 'const pullBackendCreated = async',
     "window.addEventListener('conversationOrganizedFromBackend'");
 
-  it('the premise holds: the full sync is skipped while this tab streams', () => {
-    // If this gate goes, the targeted pull below is no longer what gets
-    // the children on screen, and these tests should be revisited.
-    const sync = slice(ctx, 'const syncWithServer = async () => {', 'syncApi.listChats(');
-    expect(sync).toMatch(/localStreaming\.length > 0\) \{[\s\S]*?return;/);
+  it('the premise holds: the full sync runs at most every 30 s', () => {
+    // The sync no longer stops while this tab streams
+    // (context/__tests__/syncRunsWhileStreaming.test.ts), but it is a 30 s
+    // poll; the targeted pull below is what puts the children on screen at
+    // the moment the tool returns.
+    const tail = ctx.slice(ctx.indexOf('syncWithServerRef.current = syncWithServer;'));
+    expect(tail).toMatch(/setInterval\(syncWithServer, 30_000\)/);
   });
 
   it('the handler passes the tool result to a pull of the created conversations', () => {

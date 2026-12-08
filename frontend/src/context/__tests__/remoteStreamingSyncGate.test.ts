@@ -68,16 +68,19 @@ describe('remote-owned streams do not gate syncWithServer', () => {
     expect(sync).toMatch(/if \(localStreaming\.length > 0\) \{/);
   });
 
-  it('the guard is no longer silent when it skips', () => {
+  it('locally owned streams are logged and protected, not a reason to skip the cycle', () => {
+    // The cycle used to return here; a tab that always owned a stream then
+    // never synced (syncRunsWhileStreaming.test.ts).
     const sync = sliceBetween(
       'const syncWithServer = async () => {',
       'const serverChats = await syncApi.listChats(projectId, false);',
     );
     const guard = sync.indexOf('if (localStreaming.length > 0) {');
     expect(guard).toBeGreaterThan(-1);
-    const body = sync.slice(guard, guard + 300);
-    expect(body).toMatch(/console\.debug\(`📡 SERVER_SYNC: skipping/);
-    expect(body).toContain('return;');
+    const body = sync.slice(guard, sync.indexOf('if (document.hidden)', guard));
+    expect(body).toMatch(/console\.debug\(`📡 SERVER_SYNC: /);
+    expect(body).not.toContain('return;');
+    expect(sync).toContain('const syncProtectedIds = new Set<string>(localStreaming);');
   });
 });
 

@@ -934,6 +934,46 @@ export function hydrationWouldDropMessages(local: any, full: any): boolean {
 }
 
 /**
+ * Put the conversations this tab is streaming back as live state holds them.
+ *
+ * The server sync builds its result from IndexedDB shells and the server's
+ * list.  For a conversation this tab is streaming, neither is current: the
+ * turn's messages are in React state first.  Each `merged` entry whose id is
+ * in `protectedIds` is replaced by the object in `live`, and a protected
+ * conversation that `live` holds and `merged` lacks is appended when
+ * `belongs` accepts it (it may be in another project's list).  `merged` is
+ * returned itself when nothing changes, so an idle cycle makes no new array.
+ */
+export function keepLiveConversations<T extends { id: string }>(
+    merged: T[],
+    live: readonly T[],
+    protectedIds: ReadonlySet<string>,
+    belongs: (c: T) => boolean,
+): T[] {
+    if (protectedIds.size === 0) return merged;
+    const liveById = new Map<string, T>();
+    for (const c of live) {
+        if (c && protectedIds.has(c.id)) liveById.set(c.id, c);
+    }
+    if (liveById.size === 0) return merged;
+    let changed = false;
+    const seen = new Set<string>();
+    const out = merged.map(c => {
+        const held = liveById.get(c.id);
+        if (!held) return c;
+        seen.add(c.id);
+        if (held !== c) changed = true;
+        return held;
+    });
+    liveById.forEach((held, id) => {
+        if (seen.has(id) || !belongs(held)) return;
+        out.push(held);
+        changed = true;
+    });
+    return changed ? out : merged;
+}
+
+/**
  * Fold a full server record from bulk hydration into the in-memory one.
  * Returns `local` unchanged when it is newer.  Otherwise the server's
  * metadata and _version are adopted; its messages are adopted unless that

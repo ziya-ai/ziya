@@ -3353,19 +3353,22 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 if (!isServerReachable) {
                     return;
                 }
-                // Skip polling while THIS TAB owns a stream.  Its own state is
-                // authoritative during streaming; the server poll would race
-                // with addMessageToConversation / queueSave and clobber
-                // in-progress conversation data.  Streams owned by another tab
-                // (learned via BroadcastChannel) do not gate the poll: we hold
-                // no in-flight writes for them, and a remote id whose
-                // streaming-ended was never received would otherwise block
-                // sync for the life of the page — silently.
+                // Conversations THIS TAB is streaming pass through the sync
+                // untouched.  Its own state is authoritative for them; a
+                // server or IndexedDB copy merged in mid-turn would race with
+                // addMessageToConversation / queueSave and clobber the turn.
+                // Every other conversation is synced as usual.  The whole
+                // cycle used to be skipped while any local stream ran, so a
+                // tab that always had one (spawned children, several turns in
+                // flight) never synced: one had not read the conversation
+                // list for 23 hours.  Streams owned by another tab (learned
+                // via BroadcastChannel) are not protected: we hold no
+                // in-flight writes for them.
                 const localStreaming = Array.from(streamingConversationsRef.current)
                     .filter(id => !remoteStreamingIdsRef.current.has(id));
+                const syncProtectedIds = new Set<string>(localStreaming);
                 if (localStreaming.length > 0) {
-                    console.debug(`📡 SERVER_SYNC: skipping — ${localStreaming.length} local conversation(s) streaming`);
-                    return;
+                    console.debug(`📡 SERVER_SYNC: ${localStreaming.length} local conversation(s) streaming — left untouched by this sync`);
                 }
                 // Skip polling when tab is not visible
                 if (document.hidden) {
@@ -3435,6 +3438,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     const activeConvId = thisIsSwitch ? null : currentConversationRef.current;
 
                     for (const sc of serverChats) {
+                        // Streaming here: never pulled mid-turn.
+                        if (syncProtectedIds.has(sc.id)) continue;
                         const local = localMap.get(sc.id);
                         // Fetch-decision core extracted to utils/syncMerge.ts
                         // (pure + unit-testable).  Behavior unchanged: see
@@ -3484,6 +3489,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     // attempted-id dedup (both involve refs/limits that
                     // belong to this sync cycle, not the decision).
                     serverChats.forEach((sc: any) => {
+                        // Streaming here: the server's summary is not merged
+                        // over it (step 6 puts the live object back).
+                        if (syncProtectedIds.has(sc.id)) return;
                         const decision = syncMerge.mergeServerChat(
                             sc,
                             mergedMap.get(sc.id),
@@ -3565,6 +3573,10 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             if (conv.id === currentConversationRef.current) {
                                 continue;
                             }
+                            // Nor one this tab is streaming.
+                            if (syncProtectedIds.has(conv.id)) {
+                                continue;
+                            }
                             // Honor the grace period documented above: a conversation
                             // touched within the last 60s may simply not have
                             // round-tripped to the server yet (dual-write is debounced
@@ -3595,6 +3607,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             if (deletedIds.includes(c.id)) return false;
                             // Don't push inactive (deleted) conversations back to server
                             if (c.isActive === false) return false;
+                            // Streaming here: the IDB copy is mid-turn, and the
+                            // dual-write carries the turn up when it lands.
+                            if (syncProtectedIds.has(c.id)) return false;
                             // A conversation owned by ANOTHER project (a global
                             // one listed here) is not this project's to push:
                             // bulk_sync_chats skips foreign chats by design, so
@@ -3716,6 +3731,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     // Only write if something actually changed to avoid churning IndexedDB on idle polls
                     const localVersionMap = new Map(localProjectConvs.map((l: any) => [l.id, l._version || 0]));
                     const changedConvs = mergedProjectConvs.filter(mc => {
+                        if (syncProtectedIds.has(mc.id)) return false;
                         const localVer = localVersionMap.get(mc.id);
                         // New conversation (not in local) or version bumped
                         return localVer === undefined || (mc._version || 0) > localVer;
@@ -3788,7 +3804,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         // The conversation the user is actively viewing must never be
                         // dropped from state by a sync.  Capture once for the filter.
                         const activeConvId = currentConversationRef.current;
-                        const safeConvs: any[] = mergedProjectConvs.filter((mc: any) =>
+                        let safeConvs: any[] = mergedProjectConvs.filter((mc: any) =>
                             mc.id === activeConvId ||
                             prevIds.has(mc.id) ||
                             serverIdSet.has(mc.id) ||
@@ -3848,9 +3864,18 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             safeConvs.push(p);
                         }
 
+                        // Conversations this tab is streaming: the object in
+                        // state, not the shell built above.
+                        safeConvs = syncMerge.keepLiveConversations(
+                            safeConvs, prev as any[], syncProtectedIds,
+                            (p: any) => !p.projectId || p.projectId === projectId
+                                || conversationIsEffectivelyGlobal(p, idbFolders));
+
                         // Preserve in-memory messages that were lazy-loaded during
                         // this session but not yet persisted to IDB.
                         for (const mc of safeConvs) {
+                            // Already the state object; nothing to restore.
+                            if (syncProtectedIds.has(mc.id)) continue;
                             // For shell records, messages are stripped to
                             // first+last (≤2) — compare against the real
                             // on-disk count instead.  Comparing the stripped
@@ -3960,6 +3985,18 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         const syncFolders = await db.getFolders();
                         React.startTransition(() => {
                             setConversations(prev => {
+                                // A conversation this tab is streaming, or was
+                                // when this sync began, keeps the object state
+                                // holds NOW: the turn may have added messages
+                                // since mergedResult was built.
+                                const liveIds = new Set<string>(syncProtectedIds);
+                                streamingConversationsRef.current.forEach(id => {
+                                    if (!remoteStreamingIdsRef.current.has(id)) liveIds.add(id);
+                                });
+                                const merged = syncMerge.keepLiveConversations(
+                                    mergedResult!, prev, liveIds,
+                                    (p: any) => !p.projectId || p.projectId === projectId
+                                        || conversationIsEffectivelyGlobal(p, syncFolders));
                                 // Late preservation: catch in-memory conversations created
                                 // between when this sync built its merged data (against a
                                 // possibly-stale conversationsRef.current snapshot) and now.
@@ -3968,7 +4005,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                                 // when its IDB write hadn't landed before the sync read
                                 // local shells AND the sync's prev-only preservation read
                                 // ran before React committed startNewChat's setConversations.
-                                const mergedIdSet = new Set(mergedResult!.map((c: any) => c.id));
+                                const mergedIdSet = new Set(merged.map((c: any) => c.id));
                                 const PRESERVATION_MAX_AGE_MS = 5 * 60 * 1000;
                                 const nowTs = Date.now();
                                 const missed = prev.filter((p: any) =>
@@ -4009,9 +4046,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                                         missed.push(fromPrev);
                                     }
                                 }
-                                if (missed.length === 0) return mergedResult!;
+                                if (missed.length === 0) return merged;
                                 console.debug(`📡 SERVER_SYNC: late preservation rescued ${missed.length} prev-only conversation(s)`);
-                                return [...mergedResult!, ...missed];
+                                return [...merged, ...missed];
                             });
                         });
                     }

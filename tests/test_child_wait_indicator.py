@@ -4,6 +4,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.api.chats import router
+from app.utils import spawn_digest
 from app.utils import spawn_join as sj
 from app.utils import spawn_supervisor as sup
 
@@ -18,6 +19,7 @@ async def test_composer_count_follows_reports_not_running_turns(monkeypatch):
     monkeypatch.setattr(sup, "on_addendum", lambda *a, **k: None)
     monkeypatch.setattr(sup, "on_transfer", lambda *a, **k: None)
     monkeypatch.setattr(sj, "_default_active", lambda: ["one", "parent"])
+    monkeypatch.setattr(spawn_digest, "_default_record_at", lambda cid: 0.0)
     app = FastAPI()
     app.include_router(router)
     async with httpx.AsyncClient(
