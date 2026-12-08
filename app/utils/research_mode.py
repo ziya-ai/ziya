@@ -172,6 +172,57 @@ def child_context(parent_mode: Any) -> Optional[Dict[str, str]]:
     return {"parentRigor": rigor} if rigor in CHILD_OF else None
 
 
+# On an assistant message: the selectors its turn ran at.  The transcript
+# marks where the mode changes from one answer to the next (frontend
+# TurnModeMark).  Written always, defaults included, so an answer after a
+# one-question Exhaustive can be shown as back at Standard.
+TURN_MODE_FIELD = "turnMode"
+
+
+def turn_stamp(mode: Optional[ResearchMode]) -> Dict[str, str]:
+    mode = mode or DEFAULT_MODE
+    return {**mode.selectors(),
+            **({"childOf": mode.child_of} if mode.child_of else {})}
+
+
+def spawn_plan(own: Any, turn_mode: Any, report: bool) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
+    """For a conversation about to start children: ``(left, context)``.
+
+    ``left`` is how many levels of children it may still start; None when no
+    research mode limits it.  At 0 or below chat_spawn refuses.  ``context``
+    is what to write on each child (CHILD_FIELD), or None.
+
+    ``own`` is the conversation's own CHILD_FIELD and ``turn_mode`` the mode
+    of the turn that is spawning, as a dict.  The count starts at the turn's
+    ``levels`` and each level of children carries one less.  A reporting
+    child is marked as an avenue of the investigation; a child started
+    without ``report`` inside one carries only the count, so the guard holds
+    through it.
+    """
+    own = own if isinstance(own, dict) else {}
+    turn = turn_mode if isinstance(turn_mode, dict) else {}
+    inherited = own.get("parentRigor") if own.get("parentRigor") in CHILD_OF else None
+    rigor = inherited or (turn.get("rigor") if turn.get("rigor") in CHILD_OF else None)
+    left = _as_int(own.get(LEVELS_LEFT))
+    if left is None:
+        if inherited == "deep":
+            left = 0          # written before levels were a setting
+        elif not inherited and rigor:
+            left = resolve(turn).limits()["levels"]
+    if left is not None and left <= 0:
+        return left, None
+    context: Optional[Dict[str, Any]] = None
+    if report and rigor:
+        context = {"parentRigor": rigor}
+        for key in ("perRound", "rounds"):
+            value = coerce(own).get(key) or coerce(turn).get(key)
+            if value is not None:
+                context[key] = value
+    if left is not None and (context is not None or own):
+        context = {**(context or {}), LEVELS_LEFT: left - 1}
+    return left, context
+
+
 # ── prompt text ───────────────────────────────────────────────────────────
 # Standard, off, act and conversational have no text: the prompt at the
 # defaults is the prompt that existed before these selectors.

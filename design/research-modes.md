@@ -155,9 +155,9 @@ asking, never from an answer. Mocks: conversation of 2026-12-04.
   checked; the box opens checked when the conversation keeps a mode. A
   choice is held in memory per conversation and spent by the next send, so
   it is never saved. When Action is not Act and the box is unchecked, a
-  second box, "Keep Look only for this conversation", is checked: that one
-  selector is kept and the rest is for the next question; it can be
-  unchecked. Folder and project defaults are set only in the settings dialog.
+  second box, "Keep Look only for this conversation", keeps that one
+  selector. It opens unchecked for a fresh pick (changed 2026-12-07: checked,
+  a one-question Quick take left Look only on the conversation). Folder and project defaults are set only in the settings dialog.
   Reopened, each box shows what is kept now: Keep is unchecked while any
   part of the mode is for the next question only, and the Action box is
   unchecked while Action is. The Action box is not shown for an Action that
@@ -176,8 +176,27 @@ asking, never from an answer. Mocks: conversation of 2026-12-04.
   diffs, commits, posts or tickets) and allows working material: scratch
   files under .ziya/ or /tmp, datasets, queries, jobs, the ledger. It stays
   prompt text (`_POSTURE`); the tools do not enforce it.
-- **Answers carry their mode** (not built): a badge with the mode name (settings on
-  hover) and the escalation beside it: Go deeper (arms Deep for one
+- **Answers carry their mode** (display built 2026-12-07, `TurnModeMark.tsx`;
+  the escalation actions are not built). Each answer saves the selectors its
+  turn ran at as `turnMode` (defaults included; `oneShot` when part of it was
+  for that question only; `childOf` on an avenue of an investigation).
+  - **Pill** beside "AI" on the answer where the mode differs from the
+    stamped answer before it ("Exhaustive · that question only", then
+    "Quick"); settings on hover; also on the answer while it streams. An
+    unchanged mode shows none, so a conversation that starts in Deep and
+    stays there has one pill.
+  - **Note above the composer**, only while the last answer (or the one
+    streaming) ran at another mode than the next question will: "Last
+    answer ran at Exhaustive (that question only). Next question: Quick."
+    A one-question choice is spent at send, so the chip cannot say this.
+  - Nothing in the transcript is restyled when the composer's mode
+    changes. Rejected 2026-12-07: a coloured edge down Deep and Exhaustive
+    answers (took gutter space in a steady Deep conversation), and the
+    same edge shown only on answers that differ from the composer (the
+    transcript shifted every time the composer changed).
+
+  Answers saved before this carry no stamp and show nothing. Not built: the
+  escalation beside the badge: Go deeper (arms Deep for one
   question), Escalate to Exhaustive on a Deep answer, Investigate at Deep
   when a turn ends with avenues it did not pursue, and a one-question step
   out of Look only ("Apply the fix").
@@ -186,9 +205,9 @@ asking, never from an answer. Mocks: conversation of 2026-12-04.
 
 Needed with it:
 
-- **The mode each turn ran at is stored on its answer.** Today it is not
-  recorded anywhere, so the badge has nothing to show and a past answer's
-  depth cannot be established.
+- **The mode each turn ran at is stored on its answer** (built 2026-12-07).
+  A turn this browser reattaches to after a reload is not stamped: the
+  browser does not know what it was sent at.
 - **`researchPreference` reaches other browsers.** It is not on
   `ChatSummary` and the sync merge for a newer server copy keeps the local
   value, so a browser holding an old copy writes it back on its next save.
@@ -272,6 +291,31 @@ A Deep parent's child runs **Standard with a Deep context**:
 
 So recursion under Deep is recommended by children and decided by the
 parent, never mandated.
+
+### Child limits (built 2026-12-07)
+
+Three limits on child conversations, set with steppers under Customize
+beside Send when Depth is Deep, and in the confirmation that arms
+Exhaustive. Each row reads "up to N". They are carried and kept with the
+selectors (`levels`, `perRound`, `rounds` in the request and in
+`researchPreference`); a limit at its default is not stored.
+
+| Limit | Deep | Exhaustive | Enforced |
+|---|---|---|---|
+| Levels of children | up to 1 (1 to 3) | up to 5 (1 to 5) | yes: `chat_spawn` refuses a level past it |
+| Children per round | up to 6 (1 to 16) | no limit (1 to 16) | no: prompt text |
+| Rounds | up to 2 (1 to 8) | no limit (1 to 8) | no: prompt text |
+
+- The count of levels is written on each child (`researchContext.levelsLeft`)
+  and goes down by one per level. A child at 0 cannot spawn. A child started
+  without `report` inside an investigation carries the count and nothing
+  else, so the guard holds through it.
+- At Deep with more than one level, a child is told it may hand parts of
+  its avenue to reporting children of its own; it still pursues nothing
+  outside its avenue.
+- Exhaustive's limits are for its one question and are never kept. Arming
+  writes all three out, so a limit kept for Deep is not used for the run.
+- The settings dialog does not show them.
 
 ### Children under Exhaustive
 
@@ -462,7 +506,8 @@ it (`research_mode.mode_for_record`):
   reporting child, and has the parent decide per avenue whether to descend.
 - Depth and running-turn caps for a reporting spawn from an exhaustive
   turn: 5 levels and 64 turns (ordinary: 3 and 32).
-- Deep's "6 children per round, 2 rounds" is prompt text; nothing counts it.
+- Children per round and rounds are prompt text; nothing counts them. Levels
+  are enforced (see "Child limits").
 - No context is written without `report=true`, or below deep.
 - A turn the user types into such a child is browser-started and runs at
   the child's saved preference, not the child mode.
@@ -491,8 +536,9 @@ How it differs from "Where the controls are":
 - **The selectors are always saved on the record.** There is no tab-only
   layer for them (the model pin has one). A spawned child and a
   server-started turn therefore always see them.
-- **Scope "Server default" saves the selectors on the project**, the
-  outermost research layer. The dialog says where they will be saved.
+- **Scope "Server default" saves the selectors on the conversation**
+  (changed 2026-12-07 from the project, where a depth followed every new
+  conversation). The dialog says where they will be saved.
 - **Exhaustive is disarmed when the question is sent**, not when its turn
   ends. A retry of that turn after an error runs at the saved level.
 - **Not in the dialog:** the Verification row (skeptics are not built),

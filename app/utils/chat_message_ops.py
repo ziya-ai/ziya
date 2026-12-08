@@ -52,7 +52,10 @@ from app.utils.file_locking import lock_exclusive, unlock
 # client copy on bulk-sync.  ``parts`` and ``turnStatus`` are the server's
 # saved facts of an assistant turn (design/conversation-single-writer.md,
 # "save facts, render at display time"); a browser copy never replaces them.
-CORE_FIELDS = ("id", "role", "content", "images", "timestamp", "parts", "turnStatus")
+# ``turnMode`` is the research mode the turn ran at, set when the message is
+# first saved: a tab holding an older copy must not erase it.
+CORE_FIELDS = ("id", "role", "content", "images", "timestamp", "parts", "turnStatus",
+               "turnMode")
 
 # Server-owned record field holding tombstones for removed messages.
 TOMBSTONE_FIELD = "_deletedMessages"

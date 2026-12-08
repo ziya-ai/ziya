@@ -547,6 +547,7 @@ class ServerTurnWriter:
                             "id": self.message_id, "role": "assistant", "content": content,
                             "timestamp": now, SERVER_AUTHORED_FIELD: True, "turnStatus": status,
                             "serverTurn": {"turnId": self.turn_id, **self.trigger},
+                            **({"turnMode": dict(self.turn_mode)} if self.turn_mode else {}),
                             **({"heldForApply": True} if held else {}),
                         })
                     else:
@@ -739,11 +740,11 @@ async def start_server_turn(
     pin, headers = resolve_model(model_pin_for(raw, project, project_id))
     # ``research_mode``: the mode of the turn this one continues (a parent
     # resumed by spawn_join); it wins per selector over the saved layers.
-    from app.utils.research_mode import mode_for_record
-    body = body_from_record(
-        raw, getattr(project, "path", None), pin,
-        mode_for_record(raw, project, project_id, research_mode).to_dict())
-    writer = ServerTurnWriter(project_id, conversation_id, trigger)
+    from app.utils.research_mode import mode_for_record, turn_stamp
+    mode = mode_for_record(raw, project, project_id, research_mode)
+    body = body_from_record(raw, getattr(project, "path", None), pin, mode.to_dict())
+    writer = ServerTurnWriter(project_id, conversation_id, trigger,
+                              turn_mode=turn_stamp(mode))
     # A browser that attaches to this turn saves its end-of-stream message
     # under this id, so the id-merge leaves one message on the record.
     headers = {**headers, SERVER_MESSAGE_ID_HEADER: writer.message_id,

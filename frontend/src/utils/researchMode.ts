@@ -304,3 +304,151 @@ export function isArmed(conversationId: string | null | undefined): boolean {
 export function takeArmed(conversationId: string | null | undefined): boolean {
   return takeOverlay(conversationId)?.rigor === 'exhaustive';
 }
+
+// ── The mode a turn ran at, on its answer ─────────────────────────────────
+
+/**
+ * Saved on an assistant message as `turnMode`: the selectors its turn ran
+ * at, defaults included.  `oneShot`: part of it was for that question only.
+ * `childOf`: the turn was one avenue of such an investigation (server-set).
+ */
+export type TurnModeStamp = ResearchSelectors & { oneShot?: boolean; childOf?: 'deep' | 'exhaustive' };
+
+/** The stamp for a turn sent at `mode`, with `held` what was for it alone. */
+export function turnStamp(mode: ResearchSelectors, held: Partial<ResearchSelectors> | null): TurnModeStamp {
+  const stamp: TurnModeStamp = {
+    rigor: mode.rigor, evidence: mode.evidence, posture: mode.posture, output: mode.output,
+  };
+  if (KEYS.some(k => held?.[k] !== undefined)) stamp.oneShot = true;
+  return stamp;
+}
+
+/** A stored stamp, or null for a message that has none (older answers). */
+export function readTurnMode(raw: unknown): TurnModeStamp | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const picked = coerce(raw, false) as Record<string, string>;
+  const stamp = { ...DEFAULTS } as Record<string, unknown>;
+  for (const k of KEYS) if (picked[k] !== undefined) stamp[k] = picked[k];
+  const r = raw as Record<string, unknown>;
+  if (r.oneShot === true) stamp.oneShot = true;
+  if (r.childOf === 'deep' || r.childOf === 'exhaustive') stamp.childOf = r.childOf;
+  return stamp as unknown as TurnModeStamp;
+}
+
+type StampableMessage = { role?: string; turnStatus?: unknown; heldForApply?: boolean; turnMode?: unknown };
+
+/** `message` with the stamp, when it is a response of the turn (not an
+ *  error banner) and carries none yet. */
+export function stampTurnMode<T extends StampableMessage>(message: T, stamp: TurnModeStamp): T {
+  if (message.role !== 'assistant' || message.turnMode) return message;
+  if (!message.turnStatus && !message.heldForApply) return message;
+  return { ...message, turnMode: stamp };
+}
+
+/** The pill on an answer where the mode changed.  Fixed once the answer
+ *  is saved: it never depends on what the composer is set to. */
+export interface TurnMark {
+  rigor: Rigor;
+  text: string;
+  details: string;
+}
+
+const stampName = (s: TurnModeStamp): string =>
+  (s.childOf ? `${RIGOR_LABEL[s.childOf]} avenue` : modeName(s));
+
+const sameStamp = (a: TurnModeStamp, b: TurnModeStamp): boolean =>
+  KEYS.every(k => a[k] === b[k]) && a.childOf === b.childOf;
+
+/**
+ * The mark for an answer at `cur` that follows one at `prev`.  null when
+ * nothing changed, or when the first stamped answer ran at the defaults.
+ */
+export function markAgainst(cur: TurnModeStamp | null, prev: TurnModeStamp | null): TurnMark | null {
+  if (!cur) return null;
+  if (prev ? sameStamp(cur, prev) : (isDefaultMode(cur) && !cur.childOf)) return null;
+  const settings = nonDefaultKeys(cur).map(k => `${SELECTOR_LABEL[k]}: ${VALUE_LABEL[k][cur[k]]}`);
+  return {
+    rigor: cur.rigor,
+    text: stampName(cur) + (cur.oneShot ? ' · that question only' : ''),
+    details: ['This answer ran at:', ...(settings.length ? settings : ['every setting at its default'])]
+      .join('\n'),
+  };
+}
+
+/** The stamp of the nearest stamped answer before `before`. */
+export function lastTurnStamp(messages: ReadonlyArray<StampableMessage>, before: number): TurnModeStamp | null {
+  for (let i = Math.min(before, messages.length) - 1; i >= 0; i--) {
+    const stamp = messages[i]?.role === 'assistant' ? readTurnMode(messages[i].turnMode) : null;
+    if (stamp) return stamp;
+  }
+  return null;
+}
+
+/** The mark for messages[index], or null. */
+export function turnMarkFor(messages: ReadonlyArray<StampableMessage>, index: number): TurnMark | null {
+  const m = messages[index];
+  if (m?.role !== 'assistant') return null;
+  return markAgainst(readTurnMode(m.turnMode), lastTurnStamp(messages, index));
+}
+
+// The turn streaming now.  The composer chip cannot show it: what was
+// chosen for one question is spent when the question is sent.
+const running = new Map<string, TurnModeStamp>();
+
+export function noteRunningTurn(conversationId: string | null | undefined, stamp: TurnModeStamp | null): void {
+  if (!conversationId) return;
+  if (stamp) running.set(conversationId, stamp);
+  else if (!running.delete(conversationId)) return;
+  notify();
+}
+
+/**
+ * The stamp and mark of the answer streaming in `conversationId`: what this
+ * tab sent, else the stamp on the server's checkpoint of a server-started
+ * turn (the last message, `turnStatus: 'streaming'`).
+ */
+export function liveTurn(
+  messages: ReadonlyArray<StampableMessage>, conversationId: string | null | undefined,
+): { stamp: TurnModeStamp | null; mark: TurnMark | null } {
+  const last = messages[messages.length - 1];
+  const checkpoint = last?.role === 'assistant' && last.turnStatus === 'streaming';
+  const stamp = (conversationId ? running.get(conversationId) : undefined)
+    ?? (checkpoint ? readTurnMode(last.turnMode) : null);
+  const prev = lastTurnStamp(messages, checkpoint ? messages.length - 1 : messages.length);
+  return { stamp, mark: markAgainst(stamp, prev) };
+}
+
+/** The one line above the composer (TurnModeNote). */
+export interface ComposerNote {
+  rigor: Rigor;
+  /** The answer is streaming now. */
+  live: boolean;
+  name: string;
+  oneShot: boolean;
+  /** What the next question will run at. */
+  next: string;
+}
+
+/**
+ * Shown when the answer on screen and the next question differ: the answer
+ * streaming now, else the conversation's last answer, ran at another mode
+ * than `next` (useResearchMode().mode).  null when they match, or when the
+ * last answer carries no stamp.
+ */
+export function composerNote(
+  messages: ReadonlyArray<StampableMessage>, conversationId: string | null | undefined,
+  next: ResearchSelectors,
+): ComposerNote | null {
+  const live = liveTurn(messages, conversationId).stamp;
+  let stamp = live;
+  for (let i = messages.length - 1; !stamp && i >= 0; i--) {
+    if (messages[i]?.role !== 'assistant') continue;
+    stamp = readTurnMode(messages[i].turnMode);
+    break;
+  }
+  if (!stamp || KEYS.every(k => stamp![k] === next[k])) return null;
+  return {
+    rigor: stamp.rigor, live: !!live, name: stampName(stamp),
+    oneShot: !!stamp.oneShot, next: modeName(next),
+  };
+}
