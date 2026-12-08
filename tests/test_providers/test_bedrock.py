@@ -171,7 +171,9 @@ class TestCacheControl:
     """Tests for prepare_cache_control()."""
 
     def test_no_cache_first_iteration(self, bedrock_provider):
-        """First iteration should not add cache markers to messages."""
+        """Iteration 0 is marked too: it is the first call of each user turn,
+        and skipping it left replayed history uncached (prepare_cache_control,
+        design/tool-result-aging.md).  The caller's array is not modified."""
         messages = [
             {"role": "user", "content": "msg1"},
             {"role": "assistant", "content": "msg2"},
@@ -180,10 +182,11 @@ class TestCacheControl:
             {"role": "user", "content": "msg5"},
             {"role": "assistant", "content": "msg6"},
         ]
+        before = [dict(m) for m in messages]
         result = bedrock_provider.prepare_cache_control(messages, iteration=0)
-        
-        # Should return unchanged
-        assert result == messages
+        assert messages == before
+        assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+        assert [m["content"] for i, m in enumerate(result) if i != 2] == ["msg1", "msg2", "msg4", "msg5", "msg6"]
 
     def test_no_cache_short_conversation(self, bedrock_provider):
         """Short conversations (< 6 messages) should not get cache markers."""
