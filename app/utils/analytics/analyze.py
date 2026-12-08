@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
@@ -30,6 +32,70 @@ def _err(kind: str, message: str, **extra: Any) -> Dict[str, Any]:
 
 def _quote_lit(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
+
+
+# File inputs this process has already ingested:
+# (conversation, real path, member, mtime_ns, size) -> dataset id.
+#
+# Every call used to register its file inputs again: read the file with
+# pandas, write it out as JSON lines, read that back and write Parquet.  For
+# a 52 MB CSV that is about 12 s per call, during which the server's event
+# loop stopped for up to 1.7 s at a time, and one file reached 1,321 stored
+# copies.  An unchanged file is ingested once per conversation per process.
+_INGESTED: "OrderedDict[tuple, str]" = OrderedDict()
+_INGESTED_MAX = 256
+_INGESTED_GUARD = threading.Lock()
+_INGEST_LOCKS: Dict[tuple, threading.Lock] = {}
+
+
+def _ingest_key(path: Path, record_path: str, conversation_id: Optional[str]) -> tuple:
+    st = path.stat()
+    return (conversation_id, str(path.resolve()), record_path or "", st.st_mtime_ns, st.st_size)
+
+
+def _ingested_dataset(key: tuple) -> Optional[str]:
+    """The dataset this process made from ``key``, if it still exists."""
+    from app.utils import dataset_store as ds
+    with _INGESTED_GUARD:
+        dataset_id = _INGESTED.get(key)
+    if dataset_id is None:
+        return None
+    try:
+        ds.load_meta(dataset_id)
+        ds.data_file(dataset_id)
+    except ds.DatasetError:
+        with _INGESTED_GUARD:
+            _INGESTED.pop(key, None)
+        return None
+    return dataset_id
+
+
+def _register_path_once(path: Path, record_path: str, project_root: Optional[str],
+                        conversation_id: Optional[str]) -> str:
+    """Dataset id for a file input: an earlier ingest of the same unchanged
+    file by this conversation, else a new one.  Two calls that arrive
+    together for one file make one dataset; the second waits for the first.
+    Raises ``dataset_store.DatasetError``."""
+    from app.utils import dataset_store as ds
+    key = _ingest_key(path, record_path, conversation_id)
+    with _INGESTED_GUARD:
+        lock = _INGEST_LOCKS.setdefault(key, threading.Lock())
+    try:
+        with lock:
+            dataset_id = _ingested_dataset(key)
+            if dataset_id is None:
+                dataset_id = ds.register_dataset(
+                    path=path, record_path=record_path or None,
+                    project_root=project_root, conversation_id=conversation_id)["id"]
+                with _INGESTED_GUARD:
+                    _INGESTED[key] = dataset_id
+                    while len(_INGESTED) > _INGESTED_MAX:
+                        _INGESTED.popitem(last=False)
+            return dataset_id
+    finally:
+        with _INGESTED_GUARD:
+            if not lock.locked():
+                _INGEST_LOCKS.pop(key, None)
 
 
 def _resolve_inputs(
@@ -70,12 +136,10 @@ def _resolve_inputs(
             # A path input becomes a dataset first, so it has an id and a
             # describe, and its lineage entry names a stored file.
             try:
-                reg = ds.register_dataset(path=path, record_path=record_path or None,
-                                          project_root=project_root,
-                                          conversation_id=conversation_id)
+                dataset_id = _register_path_once(path, record_path, project_root, conversation_id)
             except ds.DatasetError as e:
                 raise ValueError(f"Input {alias!r}: {e}") from None
-            entry = {"alias": alias, "id": reg["id"], "path": str(path)}
+            entry = {"alias": alias, "id": dataset_id, "path": str(path)}
             if record_path:
                 entry["record_path"] = record_path
         ds.ensure_parquet(entry["id"])
