@@ -262,13 +262,14 @@ class FileChangeHandler(FileSystemEventHandler):
         if self._is_editor_temp_file(abs_path):
             return
         
-        # Skip non-processable files
-        if not is_processable_file(abs_path):
-            return
-            
-        # Skip files that match gitignore patterns
+        # Skip files that match gitignore patterns.  Before the check
+        # below, which opens the file.
         if self._should_ignore_path(abs_path):
             logger.debug(f"Ignoring modified file (matches gitignore): {rel_path}")
+            return
+
+        # Skip non-processable files
+        if not is_processable_file(abs_path):
             return
             
         # Enhanced debouncing
@@ -344,13 +345,14 @@ class FileChangeHandler(FileSystemEventHandler):
         if self._is_editor_temp_file(abs_path):
             return
         
-        # Skip non-processable files
-        if not is_processable_file(abs_path):
-            return
-            
-        # Skip files that match gitignore patterns
+        # Skip files that match gitignore patterns.  Before the check
+        # below, which opens the file.
         if self._should_ignore_path(abs_path):
             logger.debug(f"Ignoring created file (matches gitignore): {rel_path}")
+            return
+
+        # Skip non-processable files
+        if not is_processable_file(abs_path):
             return
             
         if not self._should_process_event(rel_path, "created"):
