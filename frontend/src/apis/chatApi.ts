@@ -846,7 +846,13 @@ export const sendPayload = async (
     conversationId: string,
     activeSkillPrompts: string | undefined,
     images: ImageAttachment[] | undefined,
-    streamedContentMap: Map<string, string>,
+    // Whether this conversation already has streamed text, read by the
+    // caller.  Not the stream map itself: an async function keeps its
+    // parameters for as long as it is suspended, which here is the whole
+    // turn, and the map is replaced on every flush of every stream.  Each
+    // turn in flight held the generation it was sent with, and through it
+    // a superseded copy of the text of every other turn then streaming.
+    streamAlreadyActive: boolean,
     setStreamedContentMap: Dispatch<SetStateAction<Map<string, string>>>,
     setIsStreaming: Dispatch<SetStateAction<boolean>>,
     removeStreamingConversation: (id: string) => void,
@@ -1089,7 +1095,7 @@ export const sendPayload = async (
     // Never on a reattach: the abort listener POSTs /api/abort-stream, which
     // cancels the server-side turn -- the very turn a reattach is rejoining.
     // decideReattach already refuses when this browser is streaming it.
-    if (!reattach && streamedContentMap.has(conversationId) && streamedContentMap.get(conversationId) !== '') {
+    if (!reattach && streamAlreadyActive) {
         console.warn('🔄 Stream already active for conversation:', conversationId);
         console.warn('Aborting existing stream before starting new one');
         document.dispatchEvent(new CustomEvent('abortStream', { detail: { conversationId } }));

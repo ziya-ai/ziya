@@ -20,7 +20,7 @@ import { useActiveChat } from '../context/ActiveChatContext';
 import { useStreamedContentRef } from '../context/StreamedContentContext';
 import { useProject } from '../context/ProjectContext';
 import { useResearchMode } from './useResearchMode';
-import { requestMode, takeArmed } from '../utils/researchMode';
+import { noteRunningTurn, requestMode, stampTurnMode, takeOverlay, turnStamp } from '../utils/researchMode';
 import { useFolderContext } from '../context/FolderContext';
 import { useResolvedModelPin } from './useResolvedModelPin';
 import { sendPayload } from '../apis/chatApi';
@@ -109,24 +109,38 @@ export function useSendPayload(): SendPayloadHandle {
         // Resolve the effective pin for THIS conversation (not necessarily
         // the active one — delegates/background sends target others).
         const resolvedModelPin = rmp(conversationId);
-        // Research mode for this turn.  An armed Exhaustive is spent by
-        // this send.  A reattach rejoins a running turn and sends nothing.
-        const armed = !options.reattach && takeArmed(conversationId);
+        // Research mode for this turn: the saved mode with what was chosen
+        // for the next question on top, which this send spends (an armed
+        // Exhaustive included).  A reattach rejoins a running turn and
+        // sends nothing.
+        const held = options.reattach ? null : takeOverlay(conversationId);
         const saved = rrf(conversationId);
-        const researchMode = options.reattach ? null : requestMode(armed ? { ...saved, rigor: 'exhaustive' } : saved);
+        const researchMode = options.reattach ? null : requestMode({ ...saved, ...(held ?? {}) });
+        // The mode is saved on each response message of the turn, so the
+        // transcript can show where it changed, and is shown on the answer
+        // while it streams.  A reattach does not know what the turn was
+        // sent at.
+        const stamp = options.reattach ? null : turnStamp({ ...saved, ...(held ?? {}) }, held);
+        const addMessage: typeof ac.addMessageToConversation = stamp
+            ? (m, c, nonCurrent) => ac.addMessageToConversation(stampTurnMode(m, stamp), c, nonCurrent)
+            : ac.addMessageToConversation;
+        if (stamp) noteRunningTurn(conversationId, stamp);
 
-        return sendPayload(
+        try {
+          return await sendPayload(
             messages,
             options.question,
             checkedItems,
             conversationId,
             skills || undefined,
             options.images,
-            streamedRef.current.streamedContentMap,
+            // The answer, not the map: sendPayload stays suspended for the
+            // whole turn and would hold this generation of it (chatApi.ts).
+            !!streamedRef.current.streamedContentMap.get(conversationId),
             ac.setStreamedContentMap,
             ac.setIsStreaming,
             ac.removeStreamingConversation,
-            ac.addMessageToConversation,
+            addMessage,
             isCurrentConv,
             (state) => ac.updateProcessingState(conversationId, state),
             options.includeReasoning ? ac.setReasoningContentMap : undefined,
@@ -135,7 +149,10 @@ export function useSendPayload(): SendPayloadHandle {
             resolvedModelPin,
             options.reattach ?? false,
             researchMode as Record<string, string> | null,
-        );
+          );
+        } finally {
+            if (stamp) noteRunningTurn(conversationId, null);
+        }
     }, []); // stable — reads from ref.current
 
     return { send };
