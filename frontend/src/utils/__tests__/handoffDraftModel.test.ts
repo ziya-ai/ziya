@@ -91,7 +91,9 @@ describe('the seam: HandoffDrawer requests the draft with the selected tier', ()
         expect(src).toMatch(/writeDraftTier\(t\)/);
     });
     it('passes the selector value to the draft request', () => {
-        expect(src).toMatch(/requestDraft\(conversationId, \{ tier: draftTier \}\)/);
+        // The options object also carries onNoDraft (the reason a draft was
+        // not saved); the tier must still be the selector's value.
+        expect(src).toMatch(/requestDraft\(id, \{\s*tier: draftTier[,\s]/);
         expect(src).toMatch(/data-testid="handoff-draft-tier"/);
         expect(src).toMatch(/value=\{draftTier \?\? 'conversation'\}/);
     });

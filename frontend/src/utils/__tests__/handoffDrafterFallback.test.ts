@@ -45,7 +45,11 @@ describe('seam: HandoffDrawer falls back to a drafter conversation', () => {
     it('the draft failure path classifies the error and creates the drafter', () => {
         const fail = src.slice(src.indexOf('const askModelToDraft'), src.indexOf('const saveDraft'));
         expect(fail).toMatch(/isContextOverflowError\(e\)/);
-        expect(fail).toMatch(/openDrafter\(conversationId\)/);
+        // The failure path goes through startDrafter, which reports a
+        // drafter that could not be started; startDrafter opens it.
+        expect(fail).toMatch(/await startDrafter\(id\)/);
+        const start = src.slice(src.indexOf('const startDrafter'), src.indexOf('const askModelToDraft'));
+        expect(start).toMatch(/await openDrafter\(id\)/);
     });
 
     it('opens the drafter and sends the server prompt with no checked files', () => {
