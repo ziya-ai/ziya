@@ -136,8 +136,8 @@ class JobStartTool(BaseMCPTool):
         if wait_s > 0:
             from app.utils import tool_interrupt
             try:
-                waited = await asyncio.to_thread(
-                    mgr.wait, started["job_id"], until=["exit"], timeout_s=wait_s,
+                waited = await mgr.wait_async(
+                    started["job_id"], until=["exit"], timeout_s=wait_s,
                     project_root=project_root, cancelled=tool_interrupt.requested)
             except JobError as e:
                 return {**out, "wait_error": _error(e)}
@@ -187,8 +187,8 @@ class JobWaitTool(BaseMCPTool):
         from app.utils import tool_interrupt
         project_root = _get_project_root(kwargs)
         try:
-            result = await asyncio.to_thread(
-                get_job_manager().wait, kwargs["job_id"], until=kwargs.get("until"),
+            result = await get_job_manager().wait_async(
+                kwargs["job_id"], until=kwargs.get("until"),
                 pattern=kwargs.get("pattern"), lines=int(kwargs.get("lines") or 5),
                 quiet_ms=int(kwargs.get("quiet_ms") or 800), from_seq=kwargs.get("from_seq"),
                 timeout_s=float(kwargs.get("timeout_s") or WAIT_DEFAULT_S), project_root=project_root,
