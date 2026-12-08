@@ -33,6 +33,7 @@ import json
 import mimetypes
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -145,6 +146,8 @@ def start_artifact_collection(
     """
     return _collector.set({
         "parts": [],
+        # Serializes emit_part for this collector (see emit_part).
+        "lock": threading.Lock(),
         "block_id": block_id,
         "artifacts_dir": artifacts_dir,
         "run_id": run_id,
@@ -189,6 +192,14 @@ def emit_part(part: dict) -> Tuple[bool, str]:
             "emit_artifact is only available inside a Task Card run "
             "(no active artifact collection)."
         )
+    # emit_artifact runs this on a worker thread (the contracted-part store
+    # below takes a file lock), so two parallel emits of one task can arrive
+    # together.  The budget check and the append are one step.
+    with state.setdefault("lock", threading.Lock()):
+        return _emit_part_locked(state, part)
+
+
+def _emit_part_locked(state: dict, part: dict) -> Tuple[bool, str]:
     # Separate budgets: file parts are blob references and stay out of
     # any model context, so an evidence gallery is not charged against
     # the inline text/data allowance (see the cap definitions above).

@@ -21,6 +21,7 @@ the output worth keeping.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, Optional
@@ -166,7 +167,11 @@ class EmitArtifactTool(BaseMCPTool):
                 )
             return await self._emit_diagram(name, diagram, group, label, seq)
 
-        part, err = build_part(
+        # Off the event loop: a file part is read, encrypted and copied
+        # into the run's artifacts, and a contracted part is appended to the
+        # project's output store under a file lock another process may hold.
+        part, err = await asyncio.to_thread(
+            build_part,
             name=name,
             part_type=kwargs.get("part_type", "text"),
             text=kwargs.get("text"),
@@ -177,7 +182,7 @@ class EmitArtifactTool(BaseMCPTool):
         )
         if err:
             return _text(f"Error: {err}")
-        ok, msg = emit_part(part)
+        ok, msg = await asyncio.to_thread(emit_part, part)
         return _text(msg if ok else f"Error: {msg}")
 
     async def _emit_diagram(self, name, diagram, group, label, seq) -> dict:
@@ -266,5 +271,5 @@ class EmitArtifactTool(BaseMCPTool):
             )
         if err:
             return _text(f"Error: {err}")
-        ok, msg = emit_part(part)
+        ok, msg = await asyncio.to_thread(emit_part, part)
         return _text(msg if ok else f"Error: {msg}")

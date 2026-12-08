@@ -11,6 +11,7 @@ Tools:
   - bead_complete: mark current active bead as done, resume parent
   - bead_status: view the current bead tree (model-internal introspection)
 """
+import asyncio
 import os
 from typing import Any, Dict, List, Optional
 
@@ -46,6 +47,15 @@ def _is_ephemeral_context() -> bool:
 # Tool: bead_create
 # ---------------------------------------------------------------------------
 
+# Every bead tool reads the lineage root's chat record and takes the project's
+# chat-record file lock.  None of them awaits anything, so as ``async def
+# execute`` each ran entirely on the event loop: bead_create made about 520
+# file calls there (34 ms idle, 2.7 s beside one CPU-bound thread, and for as
+# long as another writer held the lock).  Each ``execute`` now runs its body,
+# ``_execute_sync``, on a worker thread.
+# tests/test_bead_tools_off_loop.py enforces this.
+
+
 class BeadCreateInput(BaseModel):
     """Input schema for bead_create."""
     content: str = Field(..., description="Short description of the subtask or fork (2-80 chars)")
@@ -73,6 +83,9 @@ class BeadCreateTool(BaseMCPTool):
     InputSchema = BeadCreateInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         content = kwargs.get("content", "").strip()
         conversation_id = kwargs.get("conversation_id")
         if _is_ephemeral_context():
@@ -217,6 +230,9 @@ class BeadCompleteTool(BaseMCPTool):
     InputSchema = BeadCompleteInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         bead_id = kwargs.get("bead_id")
         conversation_id = kwargs.get("conversation_id")
         if _is_ephemeral_context():
@@ -326,6 +342,9 @@ class BeadStatusTool(BaseMCPTool):
     InputSchema = BeadStatusInput
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._execute_sync, **kwargs)
+
+    def _execute_sync(self, **kwargs) -> Dict[str, Any]:
         if _is_ephemeral_context():
             return {"ok": True, "tree": "empty", "message": "Ephemeral — no beads tracked."}
         try:
