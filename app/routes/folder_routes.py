@@ -13,6 +13,8 @@ import os
 import re
 import time
 import asyncio
+import contextvars
+from concurrent.futures import Future, ThreadPoolExecutor
 from app.context import get_project_root
 import threading
 import json
@@ -42,6 +44,44 @@ from app.services.folder_service import (
 )
 
 router = APIRouter(tags=["folders"])
+
+# The documentation walk behind GET /api/default-included-folders.
+#
+# Every page load and project switch asks for it.  It ran on the default
+# executor, one walk per request, with nothing to join a request to a walk
+# already running for the same root and no bound on how long a walk took.
+# In stall reports of 2026-12-05, 20 of the server's 22 default-executor
+# threads (10 in an earlier one) were inside this walk, so nothing else
+# that uses ``asyncio.to_thread`` was started.  A walk cannot be cancelled
+# once it runs, so the fix is in how many there can be: one per root, two
+# at a time, on threads of their own, each for at most DOC_WALK_BUDGET_S.
+DOC_WALK_BUDGET_S = 15.0
+_DOC_WALK_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ziya-doc-walk")
+_doc_walks: Dict[str, Future] = {}
+_doc_walks_lock = threading.Lock()
+
+
+def _shared_doc_walk(root: str) -> Future:
+    """The documentation walk in progress for ``root``, or a new one."""
+    with _doc_walks_lock:
+        walk = _doc_walks.get(root)
+        if walk is not None:
+            return walk
+        walk = _DOC_WALK_EXECUTOR.submit(
+            contextvars.copy_context().run,
+            _collect_documentation_file_keys, root,
+            is_inside_workspace=True, user_codebase_dir=root,
+            readme_root_only=True, deadline_s=DOC_WALK_BUDGET_S)
+        _doc_walks[root] = walk
+
+    def forget(done: Future) -> None:
+        with _doc_walks_lock:
+            if _doc_walks.get(root) is done:
+                del _doc_walks[root]
+
+    # Outside the lock: a walk that has already ended calls this at once.
+    walk.add_done_callback(forget)
+    return walk
 
 class FolderRequest(BaseModel):
     model_config = {"extra": "allow"}
@@ -310,6 +350,8 @@ async def get_default_included_folders(project_path: str = Query(None)):
     while the file browser was syncing.  This endpoint fires on load and on
     every project switch, so the loop was parked at exactly the moment the
     user was waiting on everything else.
+
+    Requests for one root share one walk (see ``_shared_doc_walk``).
     """
     try:
         if project_path:
@@ -320,14 +362,12 @@ async def get_default_included_folders(project_path: str = Query(None)):
         if not root or not os.path.isdir(root):
             return {"defaultIncludedFolders": []}
 
-        keys = await asyncio.to_thread(
-            _collect_documentation_file_keys,
-            root,
-            is_inside_workspace=True,
-            user_codebase_dir=root,
-            readme_root_only=True,
-        )
-        return {"defaultIncludedFolders": keys}
+        waiter = asyncio.wrap_future(_shared_doc_walk(root))
+        # A request that goes away must not cancel the walk for the others,
+        # and a failed walk nobody waits for any more is not an error to log.
+        waiter.add_done_callback(lambda f: f.cancelled() or f.exception())
+        keys = await asyncio.shield(waiter)
+        return {"defaultIncludedFolders": list(keys)}
     except Exception as e:
         logger.error(f"Error collecting default included folders: {e}")
         return {"defaultIncludedFolders": []}

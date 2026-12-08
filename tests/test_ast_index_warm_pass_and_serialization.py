@@ -87,7 +87,7 @@ def test_projects_index_one_at_a_time(tmp_path, monkeypatch):
             active[0] -= 1
         return {"files_processed": 1}
 
-    monkeypatch.setattr(ZiyaASTEnhancer, "process_codebase", fake_process)
+    monkeypatch.setattr(ZiyaASTEnhancer, "index_codebase", fake_process)
     roots = [tmp_path / f"p{i}" for i in range(3)]
     for r in roots:
         r.mkdir()

@@ -527,13 +527,21 @@ def collect_leaf_file_keys(dir_path: str, is_inside_workspace: bool, user_codeba
     return keys
 
 
-def collect_documentation_file_keys(dir_path: str, is_inside_workspace: bool, user_codebase_dir: str, max_depth: int = 10, readme_root_only: bool = False) -> list:
+def collect_documentation_file_keys(dir_path: str, is_inside_workspace: bool, user_codebase_dir: str, max_depth: int = 10, readme_root_only: bool = False, deadline_s: Optional[float] = None) -> list:
     """Walk a directory and return tree keys for AGENTS.md and README.md files.
 
     AGENTS.md is always collected recursively. When ``readme_root_only`` is set,
     README.md is only collected at ``dir_path`` itself (depth 0), so switching to
     a large project root auto-includes the root README without pulling in every
     nested README.md in the tree.
+
+    ``deadline_s`` bounds the walk.  Once that many seconds have passed the
+    walk stops and the files found so far are returned; ``dir_path`` itself
+    is always read.  It was added when a walk over a directory of many
+    repositories had read 2,032 of its 3,102 directories after 45 s, nearly
+    all of that time in ignore-rule matching.  The matching has since been
+    made cheap (``gitignore_parser._compile_matcher``) and that walk takes
+    0.8 s; the bound stays for trees that are large in themselves.
     """
     from app.utils.gitignore_parser import parse_gitignore_patterns
 
@@ -542,7 +550,17 @@ def collect_documentation_file_keys(dir_path: str, is_inside_workspace: bool, us
     should_ignore = parse_gitignore_patterns(
         get_ignored_patterns(user_codebase_dir) if is_inside_workspace else [])
     keys: list = []
+    # Counted from here: building the ignore rules is shared and cached.
+    stop_at = time.monotonic() + deadline_s if deadline_s else None
+    visited = 0
     for root, dirs, files in os.walk(dir_path):
+        if stop_at is not None and visited and time.monotonic() > stop_at:
+            logger.warning(
+                f"Auto-context: stopped looking for documentation files in {dir_path} "
+                f"after {deadline_s:g}s ({visited} directories read); "
+                "deeper directories were not searched")
+            break
+        visited += 1
         depth = root[len(dir_path):].count(os.sep)
         if depth >= max_depth:
             dirs[:] = []
