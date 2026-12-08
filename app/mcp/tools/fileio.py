@@ -19,6 +19,7 @@ Security:
     self-correct.
 """
 
+import asyncio
 import fnmatch
 import re
 import os
@@ -238,6 +239,20 @@ def _get_all_readable_prefixes() -> list:
             + _get_include_dir_prefixes() + readable_skill_dirs())
 
 
+def _validate_readable(path_str: str, project_root: str) -> Path:
+    """_resolve_and_validate against the full read allowlist.  Raises ValueError."""
+    return _resolve_and_validate(path_str, project_root,
+                                 allowed_absolute_prefixes=_get_all_readable_prefixes())
+
+
+async def _validate_readable_async(path_str: str, project_root: str) -> Path:
+    """_validate_readable in a worker thread.  Building the allowlist walks
+    every user skills root; each stat gives up the GIL, and with ~300
+    threads busy every one waited for it back, holding the event loop
+    (stall report of 2026-12-07, pdf_read_pages).  Raises ValueError."""
+    return await asyncio.to_thread(_validate_readable, path_str, project_root)
+
+
 def _check_task_scope_write(relative_path: str, project_root: str) -> bool:
     """Return True iff an active task scope grants write to *relative_path*.
 
@@ -363,8 +378,7 @@ class FileReadTool(BaseMCPTool):
         offset: int = int(kwargs.get("offset") or 1)
 
         try:
-            allowed_prefixes = _get_all_readable_prefixes()
-            resolved = _resolve_and_validate(path_str, project_root, allowed_absolute_prefixes=allowed_prefixes)
+            resolved = await _validate_readable_async(path_str, project_root)
         except ValueError as e:
             return {"error": True, "message": str(e)}
 
@@ -798,8 +812,7 @@ class FileListTool(BaseMCPTool):
                     "message": "glob pattern may not contain '..' path segments"}
 
         try:
-            allowed_prefixes = _get_all_readable_prefixes()
-            resolved = _resolve_and_validate(path_str, project_root, allowed_absolute_prefixes=allowed_prefixes)
+            resolved = await _validate_readable_async(path_str, project_root)
         except ValueError as e:
             return {"error": True, "message": str(e)}
 

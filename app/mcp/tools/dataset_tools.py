@@ -81,11 +81,14 @@ class DatasetRegisterTool(BaseMCPTool):
         csv_text = kwargs.get("csv_text")
         resolved = None
         if path_arg:
-            try:
-                resolved = _resolve_and_validate(
+            # In a worker thread: the allowlist walks every user skills root.
+            def _validate():
+                return _resolve_and_validate(
                     path_arg, project_root,
                     allowed_absolute_prefixes=_get_all_readable_prefixes(),
                 )
+            try:
+                resolved = await asyncio.to_thread(_validate)
             except ValueError:
                 return _err(f"Path '{path_arg}' is outside the allowed directories.")
             if not resolved.is_file():

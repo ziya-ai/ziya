@@ -46,12 +46,15 @@ async def _load_index(path_arg: str, kwargs: Dict[str, Any]):
     if not path_str:
         return None, {"error": True, "message": "path must not be empty"}
 
-    allowed_prefixes = _get_all_readable_prefixes()
-    try:
-        resolved = _resolve_and_validate(
+    # In a worker thread: building the allowlist walks every user skills
+    # root (stall report of 2026-12-07; see fileio._validate_readable_async).
+    def _validate():
+        return _resolve_and_validate(
             path_str, project_root,
-            allowed_absolute_prefixes=allowed_prefixes,
+            allowed_absolute_prefixes=_get_all_readable_prefixes(),
         )
+    try:
+        resolved = await asyncio.to_thread(_validate)
     except ValueError:
         return None, {
             "error": True,
