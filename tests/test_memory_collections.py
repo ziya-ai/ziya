@@ -239,6 +239,15 @@ class TestCollectionSplit:
         # the topic's own children are untouched
         assert len(storage.get_mindmap_node("k-timing").memory_refs) == 5
 
+    def test_split_updates_moved_memories_in_one_write(self, storage, real_layout, monkeypatch):
+        writes, real = [], storage._save_memories
+        monkeypatch.setattr(storage, "_save_memories", lambda m: (writes.append(1), real(m))[1])
+        result = storage.repair_mindmap()
+        assert result["collection_splits"] == 16          # control: the split ran
+        assert storage.get(real_layout["z_ctx"][0].id).scope.domain_node == "zroot"
+        # One write for the split; a save() per moved memory made 16.
+        assert len(writes) <= 3, len(writes)
+
     def test_split_is_idempotent(self, storage, real_layout):
         storage.repair_mindmap()
         second = storage.repair_mindmap()
