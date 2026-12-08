@@ -3,7 +3,7 @@ Standing grants from human approval (design/scope-consent.md D2–D4).
 
 A grant is what an approval leaves behind for later calls:
 
-    (tool, root, level, [conversation_id], op | path+kind, rule, used)
+    (tool, root, level, [conversation_id], op | path+kind, rule, used, origin)
 
 Two families share one store:
 
@@ -20,6 +20,11 @@ starts cold); ``project`` grants apply to every conversation of the
 project.  Both persist in ``<root>/.ziya/consent-grants.json`` so a server
 restart does not forget them; grants made without a project root (tests,
 CLI without a project) stay in memory.
+
+Each grant records the approval it came from (``granted_in``,
+``tool_call_id``, ``answered_by``, ``asked_for``).  A project grant applies
+to every conversation and the consent record is pruned a day after it
+closes, so without these nothing says which approval made a grant.
 
 The *scope ladder* (``scope_ladder``) and the *rule sentence*
 (``rule_sentence``) are produced here so that what the panel shows is the
@@ -50,6 +55,9 @@ KINDS = (KIND_FILE, KIND_DIR, KIND_PROJECT)
 
 GRANTS_FILE = Path(".ziya") / "consent-grants.json"
 
+# Paths kept in a grant's ``asked_for``; the rest of a long call is dropped.
+ASKED_FOR_MAX = 20
+
 # Directories a rung's file count skips; the count is a hint for the
 # human, not a security bound, so it only needs to be fast and plausible.
 _COUNT_SKIP = {".git", ".ziya", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache"}
@@ -69,6 +77,12 @@ class Grant:
     rule: str = ""
     granted_at: float = field(default_factory=time.time)
     used: int = 0
+    # Origin: the approval that made this grant.  Empty on grants stored
+    # before these fields existed.
+    granted_in: Optional[str] = None        # conversation the approval was answered in
+    tool_call_id: Optional[str] = None      # the tool call that asked
+    answered_by: str = ""                   # as the answer reported it ("terminal", or "")
+    asked_for: List[str] = field(default_factory=list)  # paths that call asked to write
 
     def visible_to(self, conversation_id: Optional[str]) -> bool:
         if self.level == LEVEL_PROJECT:
@@ -85,6 +99,7 @@ class Grant:
 
     def public(self, root: str) -> Dict[str, Any]:
         out = asdict(self)
+        out["asked_for"] = list(self.asked_for or [])
         if self.path is not None and root:
             rel = os.path.relpath(self.path, root) if self.path != root else ""
             out["path_display"] = "" if self.kind == KIND_PROJECT else rel
@@ -93,6 +108,21 @@ class Grant:
 
 def _real_root(root: Optional[str]) -> str:
     return wg._real_root(root)
+
+
+def _origin_fields(origin: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``Grant`` fields for the approval a grant came from.
+
+    ``origin`` is ``{conversation_id, tool_call_id, answered_by, paths}``,
+    every key optional; None records nothing.
+    """
+    o = origin or {}
+    return {
+        "granted_in": o.get("conversation_id") or None,
+        "tool_call_id": o.get("tool_call_id") or None,
+        "answered_by": str(o.get("answered_by") or ""),
+        "asked_for": [str(p) for p in list(o.get("paths") or [])[:ASKED_FOR_MAX]],
+    }
 
 
 class GrantStore:
@@ -173,7 +203,8 @@ class GrantStore:
         return False
 
     def remember(self, scope: str, tool: str, op: str, conversation_id: Optional[str],
-                 root: Optional[str] = None, rule: str = "") -> Optional[Grant]:
+                 root: Optional[str] = None, rule: str = "",
+                 origin: Optional[Dict[str, Any]] = None) -> Optional[Grant]:
         if scope not in LEVELS:
             return None
         if scope == LEVEL_CONVERSATION and not conversation_id:
@@ -181,19 +212,21 @@ class GrantStore:
         return self._add(Grant(
             id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=_real_root(root),
             conversation_id=conversation_id if scope == LEVEL_CONVERSATION else None,
-            op=op, rule=rule))
+            op=op, rule=rule, **_origin_fields(origin)))
 
     # ── path grants ──────────────────────────────────────────────────────
 
     def remember_paths(self, scope: str, tool: str, conversation_id: Optional[str],
                        root: Optional[str], paths: Iterable[str],
-                       rung: Optional[str] = None, rule: str = "") -> List[Grant]:
+                       rung: Optional[str] = None, rule: str = "",
+                       origin: Optional[Dict[str, Any]] = None) -> List[Grant]:
         """Remember *paths* at *rung* for *scope*.
 
         ``rung`` is a project-relative directory ("" for the whole project)
         chosen from the scope ladder, or None for the exact files shown.
         ``once`` (or any non-standing scope) remembers nothing; floor paths
-        and floor rungs are never remembered.
+        and floor rungs are never remembered.  ``origin`` is the approval
+        this came from (``_origin_fields``), stored on each grant made.
         """
         if scope not in LEVELS or (scope == LEVEL_CONVERSATION and not conversation_id):
             return []
@@ -209,19 +242,22 @@ class GrantStore:
                     continue
                 made.append(self._add(Grant(
                     id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=rr,
-                    conversation_id=conv, path=key[1], kind=KIND_FILE, rule=rule)))
+                    conversation_id=conv, path=key[1], kind=KIND_FILE, rule=rule,
+                    **_origin_fields(origin))))
             return made
         if rung in ("", "."):
             made.append(self._add(Grant(
                 id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=rr,
-                conversation_id=conv, path=rr, kind=KIND_PROJECT, rule=rule)))
+                conversation_id=conv, path=rr, kind=KIND_PROJECT, rule=rule,
+                **_origin_fields(origin))))
             return made
         key = wg.grant_key(rung, rr)
         if key is None:
             return []
         made.append(self._add(Grant(
             id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=rr,
-            conversation_id=conv, path=key[1], kind=KIND_DIR, rule=rule)))
+            conversation_id=conv, path=key[1], kind=KIND_DIR, rule=rule,
+            **_origin_fields(origin))))
         return made
 
     def covers_paths(self, tool: str, conversation_id: Optional[str],
@@ -258,24 +294,31 @@ class GrantStore:
         rr = _real_root(root)
         if not conversation_id or not rr or rung is None:
             return
-        real = rr if rung in ("", ".") else wg._resolve(rung, rr)
-        self._last_rung[(conversation_id, tool)] = real
+        if rung in ("", "."):
+            # The whole project is never the panel's opening choice.  It
+            # contains every later path, so one whole-project approval made
+            # each following panel in the conversation open one dropdown
+            # change away from a project-wide grant.  Choosing it also
+            # drops an earlier directory, which is no longer the last choice.
+            self._last_rung.pop((conversation_id, tool), None)
+            return
+        self._last_rung[(conversation_id, tool)] = wg._resolve(rung, rr)
 
     def suggested_rung(self, conversation_id: Optional[str], tool: str,
                        root: Optional[str], paths: Iterable[str]) -> Optional[str]:
-        """The project-relative rung last chosen for (conversation, tool) if
-        it contains every path, else None (the panel defaults to the file)."""
+        """The project-relative directory last chosen for (conversation, tool)
+        if it contains every path, else None (the panel defaults to the
+        file).  Never the whole project (see ``note_rung``)."""
         rr = _real_root(root)
         if not conversation_id or not rr:
             return None
         real = self._last_rung.get((conversation_id, tool))
-        if not real or not wg._within(real, rr):
+        if not real or real == rr or not wg._within(real, rr):
             return None
         for p in paths or ():
-            rp = wg._resolve(p, rr)
-            if not (real == rr or wg._within(rp, real)):
+            if not wg._within(wg._resolve(p, rr), real):
                 return None
-        return "" if real == rr else os.path.relpath(real, rr)
+        return os.path.relpath(real, rr)
 
     # ── D4: listing, revocation, forgetting ──────────────────────────────
 

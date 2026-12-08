@@ -207,10 +207,54 @@ def test_suggested_rung_is_the_last_one_chosen_when_it_contains_the_new_path(roo
     assert g.suggested_rung("c", "w", root, [GATE]) is None, "outside the rung: default"
     assert g.suggested_rung("c2", "w", root, [OTHER]) is None
     assert g.suggested_rung("c", "x", root, [OTHER]) is None
-    g.note_rung("c", "w", root, "")
-    assert g.suggested_rung("c", "w", root, [GATE]) == ""
     g.note_rung("c", "w", root, None)
-    assert g.suggested_rung("c", "w", root, [GATE]) == "", "None (exact file) leaves the memory alone"
+    assert g.suggested_rung("c", "w", root, [OTHER]) == "frontend/src", \
+        "None (exact file) leaves the memory alone"
+
+
+def test_the_whole_project_is_never_the_suggested_rung(root):
+    """Reported 2026-12-05: a whole-project, all-chats grant nobody remembered
+    making.  One whole-project approval made every later panel in that
+    conversation open at "whole project", one dropdown change from that grant."""
+    g = gr.GrantStore()
+    g.note_rung("c", "w", root, "")
+    assert g.suggested_rung("c", "w", root, [GATE]) is None
+    g.note_rung("c", "w", root, "frontend/src")
+    assert g.suggested_rung("c", "w", root, [OTHER]) == "frontend/src", "a directory is still remembered"
+    g.note_rung("c", "w", root, ".")
+    assert g.suggested_rung("c", "w", root, [OTHER]) is None, \
+        "choosing the project drops the earlier directory"
+
+
+# ── origin: which approval made a grant ───────────────────────────────────
+
+ORIGIN_KEYS = ("granted_in", "tool_call_id", "answered_by", "asked_for")
+
+
+def test_origin_is_kept_for_op_grants_and_a_file_without_it_still_loads(root):
+    g = gr.GrantStore()
+    made = g.remember("conversation", "git", "commit", "c", root, rule="r",
+                      origin={"conversation_id": "c", "tool_call_id": "t9"})
+    assert (made.granted_in, made.tool_call_id, made.answered_by, made.asked_for) == ("c", "t9", "", [])
+    # A grants file written before origins were stored.
+    f = os.path.join(root, ".ziya", "consent-grants.json")
+    data = json.loads(open(f).read())
+    for row in data["grants"]:
+        for k in ORIGIN_KEYS:
+            row.pop(k)
+    open(f, "w").write(json.dumps(data))
+    (old,) = gr.GrantStore().list("c", root)
+    assert old["rule"] == "r"
+    assert [old[k] for k in ORIGIN_KEYS] == [None, None, "", []]
+
+
+def test_asked_for_is_capped_and_no_origin_records_nothing(root):
+    g = gr.GrantStore()
+    (long,) = g.remember_paths("project", "w", "c", root, [PANEL], rung="",
+                               origin={"conversation_id": "c", "paths": [f"p{i}" for i in range(50)]})
+    assert long.asked_for == [f"p{i}" for i in range(gr.ASKED_FOR_MAX)]
+    (bare,) = g.remember_paths("project", "w", "c", root, [PANEL], rung="frontend")
+    assert [getattr(bare, k) for k in ORIGIN_KEYS] == [None, None, "", []]
 
 
 # ── the gate seam ─────────────────────────────────────────────────────────
@@ -292,6 +336,42 @@ async def test_once_at_a_wide_rung_stores_no_grant_but_the_panel_remembers_the_r
     first, _, _ = await _run([STORE], "t2", root)
     assert first["type"] == "consent_opened"
     assert first["payload"]["suggested_scope"] == "frontend"
+
+
+@pytest.mark.asyncio
+async def test_once_at_the_whole_project_does_not_preselect_it_next_time(gate, root):
+    _, answered, _ = await _run([PANEL], "t1", root, answer={"scope": "once", "path_scope": ""})
+    assert answered["path_scope"] == "" and answered["rule"] == ""
+    first, _, _ = await _run([STORE], "t2", root)
+    assert first["type"] == "consent_opened"
+    assert first["payload"]["scope_ladder"][-1]["kind"] == "project", "still offered"
+    assert "suggested_scope" not in first["payload"], "but not as the opening choice"
+
+
+@pytest.mark.asyncio
+async def test_a_grant_records_the_approval_it_came_from(gate, root, caplog):
+    """The seam: an answered request -> the stored grant -> what the table lists."""
+    with caplog.at_level("INFO", logger=cg.logger.name):
+        await _run([PANEL, STORE], "t1", root, conv="conv-origin",
+                   answer={"scope": "project", "path_scope": "", "answered_by": "terminal"})
+    (g,) = cg.grants().list("some-other-conversation", root)
+    assert (g["level"], g["kind"], g["conversation_id"]) == ("project", "project", None)
+    assert g["granted_in"] == "conv-origin"
+    assert g["tool_call_id"] == "t1"
+    assert g["answered_by"] == "terminal"
+    assert g["asked_for"] == [PANEL, STORE]
+    cg.grants().reset()  # a restarted server reads it back from the project file
+    assert cg.grants().list(None, root)[0]["granted_in"] == "conv-origin"
+    logged = [r.getMessage() for r in caplog.records if "standing grant" in r.getMessage()]
+    assert len(logged) == 1 and g["id"] in logged[0] and "conv:conv-origin:t1" in logged[0]
+
+
+@pytest.mark.asyncio
+async def test_once_leaves_no_grant_and_no_log_line(gate, root, caplog):
+    with caplog.at_level("INFO", logger=cg.logger.name):
+        await _run([PANEL], "t1", root, answer={"scope": "once", "path_scope": "frontend"})
+    assert cg.grants().list("c", root) == []
+    assert not [r for r in caplog.records if "standing grant" in r.getMessage()]
 
 
 @pytest.mark.asyncio

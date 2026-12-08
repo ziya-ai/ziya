@@ -265,6 +265,17 @@ describe('ConsentPanel', () => {
       decision: 'approve', scope: 'once', answer: '', path_scope: 'src/pkg' }));
   });
 
+  it('never opens at the whole project, even when the payload suggests it', async () => {
+    render(<ConsentPanel conversationId="conv-1" />);
+    open(outsideRec('conv:conv-1:t5f', { suggested_scope: '' }));
+    await screen.findByText('Approve');
+    const shown = select('Path scope').closest('.ant-select');
+    expect(shown).toHaveTextContent('src/pkg/src.py');
+    expect(shown).not.toHaveTextContent('whole project');
+    fireEvent.click(screen.getByText('Approve'));
+    await waitFor(() => expect(postBody()).toEqual({ decision: 'approve', scope: 'once', answer: '' }));
+  });
+
   it('an ask-mode tool without outside paths has no path dropdown but states its op rule', async () => {
     render(<ConsentPanel conversationId="conv-1" />);
     const r = rec('conv:conv-1:t5e');

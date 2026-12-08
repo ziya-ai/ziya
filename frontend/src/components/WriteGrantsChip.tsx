@@ -5,9 +5,15 @@
  * A grant is what an approval at a wider rung or duration leaves behind:
  * "file_write may write anything under frontend/src/ for the rest of this
  * conversation".  Those are invisible once the panel closes, so this chip
- * sits in the input-box row whenever any stands, and opens a table with
- * tool, paths, duration, when it was granted, how often it was used, and a
- * Revoke button.  Revoking makes the next covered call ask again.
+ * sits in the input-box row whenever a wide one stands (isWideGrant), and
+ * opens a table with tool, paths, duration, when it was granted, how often
+ * it was used, and a Revoke button.  Revoking makes the next covered call
+ * ask again.  Under each row: the rule as it was stored, and the
+ * conversation whose approval made it.
+ *
+ * A grant no wider than what the panel opens on (this conversation, at the
+ * exact file or the one tool op) raises no chip.  It is listed in the table
+ * when the chip is up for a wider grant, and covers that conversation only.
  *
  * Source: GET /api/consent/grants?conversation_id= (the conversation's own
  * grants plus the project's), refreshed when a consent is answered and on
@@ -18,7 +24,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Popover, Tooltip } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { CONSENT_ANSWERED_EVENT } from '../utils/consentStore';
+import { chatLink } from '../utils/ziyaLinks';
 import { useTheme } from '../context/ThemeContext';
+import { useConversationList } from '../context/ConversationListContext';
 
 /** Wire shape of app/utils/consent_grants.py ``Grant.public``. */
 export interface WriteGrant {
@@ -34,6 +42,12 @@ export interface WriteGrant {
   granted_at: number;   // seconds since the epoch
   used: number;
   path_display?: string;
+  // Origin: the approval that made the grant.  Absent on grants stored
+  // before it was recorded.
+  granted_in?: string | null;     // conversation the approval was answered in
+  tool_call_id?: string | null;
+  answered_by?: string | null;    // 'terminal', or '' for an answer over the API
+  asked_for?: string[] | null;    // paths that approval was asked for
 }
 
 /** What a grant covers, as the chip and table show it. */
@@ -42,6 +56,49 @@ export function grantTarget(g: WriteGrant): string {
   if (g.kind === 'dir') return `${g.path_display ?? g.path ?? ''}/**`;
   if (g.kind === 'file') return g.path_display ?? g.path ?? '';
   return g.op && g.op !== '*' ? `${g.tool} ${g.op}` : g.tool;
+}
+
+/**
+ * Is this grant wider than what the approval panel opens on?
+ *
+ * The panel opens at the exact file(s), or for an ask-mode tool at the one
+ * op.  Kept for this conversation, that is the narrowest rule an approval
+ * can leave standing, and a chip for it was noise.  Such an approval stores
+ * one grant per file, so a nine-file `git` call added nine to the count.
+ * A directory, the whole project, or anything kept for the project is a
+ * rule the human widened, and that is what the chip reports.
+ */
+export function isWideGrant(g: WriteGrant): boolean {
+  return g.level === 'project' || g.kind === 'dir' || g.kind === 'project';
+}
+
+/** Wide grants first, each group in the order the server listed it. */
+export function wideFirst(grants: WriteGrant[]): WriteGrant[] {
+  return [...grants.filter(isWideGrant), ...grants.filter(g => !isWideGrant(g))];
+}
+
+/** Colour of a grant's rule line: how wide it is, as the approval panel colours it. */
+export function ruleTone(g: WriteGrant): string {
+  if (g.kind === 'project') return '#cf1322';
+  if (g.kind === 'dir') return '#d48806';
+  if (g.kind === 'file') return '#2dd4bf';
+  return g.level === 'project' ? '#d48806' : '#2dd4bf';
+}
+
+/**
+ * The conversation whose approval made a grant, when known.  A conversation
+ * grant stored before origins were recorded is still keyed by the
+ * conversation it was made in.
+ */
+export function originConversation(g: WriteGrant): string | null {
+  return g.granted_in || g.conversation_id || null;
+}
+
+/** "README.md +1": what the approval was asked for; '' when the row already says it. */
+export function askedForText(g: WriteGrant): string {
+  const ps = g.asked_for ?? [];
+  if (ps.length === 0 || g.kind === 'file') return '';
+  return ps.length > 1 ? `${ps[0]} +${ps.length - 1}` : ps[0];
 }
 
 /** "3 write grants · frontend/src/** +2" */
@@ -109,12 +166,40 @@ const LEVEL_LABEL: Record<WriteGrant['level'], string> = {
   project: 'this project (all chats)',
 };
 
+/**
+ * Where a grant came from.  Reads the conversation list for the title, so it
+ * is mounted only inside the open table, never by the chip itself.
+ */
+const GrantOrigin: React.FC<{ grant: WriteGrant; conversationId: string }> = ({ grant, conversationId }) => {
+  const { conversations } = useConversationList();
+  const from = originConversation(grant);
+  const asked = askedForText(grant);
+  if (!from && !asked) {
+    return <span data-testid="write-grant-origin">Origin not recorded (granted before origins were stored).</span>;
+  }
+  const listed = from ? conversations.find(c => c.id === from) : undefined;
+  return (
+    <span data-testid="write-grant-origin">
+      {!from && 'Granting conversation not recorded'}
+      {from && from === conversationId && 'Granted in this conversation'}
+      {from && from !== conversationId && listed && (
+        <>Granted in <a href={chatLink(from)}>{listed.title || 'an untitled conversation'}</a></>
+      )}
+      {from && from !== conversationId && !listed
+        && `Granted in a conversation not in the conversation list (${from.slice(0, 8)})`}
+      {asked && <> · asked for <code>{asked}</code></>}
+      {grant.answered_by === 'terminal' && ' · answered at the terminal'}
+    </span>
+  );
+};
+
 const GrantsTable: React.FC<{
   grants: WriteGrant[];
+  conversationId: string;
   busy: string | null;
   onRevoke: (g: WriteGrant) => void;
   isDarkMode: boolean;
-}> = ({ grants, busy, onRevoke, isDarkMode }) => {
+}> = ({ grants, conversationId, busy, onRevoke, isDarkMode }) => {
   const border = isDarkMode ? '#333' : '#e8e8e8';
   const th: React.CSSProperties = { textAlign: 'left', padding: '4px 8px', borderBottom: `1px solid ${border}`, opacity: 0.7, fontWeight: 500 };
   const td: React.CSSProperties = { padding: '5px 8px', verticalAlign: 'top' };
@@ -130,8 +215,8 @@ const GrantsTable: React.FC<{
         </thead>
         <tbody>
           {grants.map(g => (
+           <React.Fragment key={g.id}>
             <tr
-              key={g.id}
               data-testid="write-grant-row"
               title={g.rule}
               style={{ background: g.level === 'project' ? 'rgba(212,136,6,.10)' : undefined }}
@@ -146,6 +231,23 @@ const GrantsTable: React.FC<{
                 </Button>
               </td>
             </tr>
+            {/* What the grant is, in the words that were stored, and which approval made it. */}
+            <tr
+              data-testid="write-grant-detail"
+              style={{ background: g.level === 'project' ? 'rgba(212,136,6,.10)' : undefined }}
+            >
+              <td colSpan={5} style={{ padding: '0 8px 8px' }}>
+                {g.rule && (
+                  <div data-testid="write-grant-rule" style={{ borderLeft: `3px solid ${ruleTone(g)}`, paddingLeft: 8 }}>
+                    {g.rule}
+                  </div>
+                )}
+                <div style={{ opacity: 0.7, marginTop: 3 }}>
+                  <GrantOrigin grant={g} conversationId={conversationId} />
+                </div>
+              </td>
+            </tr>
+           </React.Fragment>
           ))}
         </tbody>
       </table>
@@ -168,7 +270,9 @@ const WriteGrantsChip: React.FC<{ conversationId: string }> = ({ conversationId 
     if (ok) refresh();
   }, [refresh]);
 
-  if (grants.length === 0) return null;
+  // The chip names a wide grant; the table lists every standing one.
+  const listed = wideFirst(grants);
+  if (listed.length === 0 || !isWideGrant(listed[0])) return null;
   const wide = grants.some(g => g.level === 'project' || g.kind === 'project');
   const tone = wide ? '#d48806' : '#2dd4bf';
   return (
@@ -176,7 +280,10 @@ const WriteGrantsChip: React.FC<{ conversationId: string }> = ({ conversationId 
       <Popover
         trigger="click"
         placement="topLeft"
-        content={<GrantsTable grants={grants} busy={busy} onRevoke={onRevoke} isDarkMode={isDarkMode} />}
+        content={(
+          <GrantsTable grants={listed} conversationId={conversationId} busy={busy}
+                       onRevoke={onRevoke} isDarkMode={isDarkMode} />
+        )}
       >
         <Tooltip title="Standing approvals for writes outside the write policy. Click to review or revoke.">
           <span
@@ -191,7 +298,7 @@ const WriteGrantsChip: React.FC<{ conversationId: string }> = ({ conversationId 
             }}
           >
             <SafetyCertificateOutlined style={{ color: tone }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{chipText(grants)}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{chipText(listed)}</span>
           </span>
         </Tooltip>
       </Popover>

@@ -63,6 +63,17 @@ def test_grants_are_listed_per_conversation_and_revocable(client):
     assert [x["rule"] for x in c.get("/api/consent/grants", params={"conversation_id": "c1"}).json()] == ["conv1"]
 
 
+def test_the_grants_list_carries_each_grants_origin(client):
+    """What the table reads to say where a grant came from."""
+    c, root = client
+    cg.grants().remember_paths(
+        "project", "file_write", "c1", root, ["a.py"], rung="", rule="proj",
+        origin={"conversation_id": "c1", "tool_call_id": "t1", "paths": ["a.py"]})
+    (row,) = c.get("/api/consent/grants", params={"conversation_id": "c-other"}).json()
+    assert (row["granted_in"], row["tool_call_id"], row["answered_by"], row["asked_for"]) == (
+        "c1", "t1", "", ["a.py"])
+
+
 def test_grants_route_is_not_shadowed_by_the_request_id_catch_all(client):
     """``GET /{request_id:path}`` would otherwise swallow ``/grants`` as a
     consent lookup and 404."""

@@ -135,11 +135,15 @@ export const SCOPE_LABELS: Record<ConsentScope, string> = {
   project: 'this project',
 };
 
-/** Index of the rung ``suggested_scope`` names, else 0 (the file). */
+/**
+ * Index of the directory rung ``suggested_scope`` names, else 0 (the file).
+ * The whole project is never the opening choice, whatever was suggested:
+ * from there one change of duration makes a project-wide grant.
+ */
 export function suggestedRungIndex(ladder: ScopeRung[], suggested?: string | null): number {
   if (suggested === undefined || suggested === null) return 0;
   const want = suggested === '.' ? '' : suggested.replace(/\/+$/, '');
-  const i = ladder.findIndex(r => r.kind !== 'file' && (r.path ?? '') === want);
+  const i = ladder.findIndex(r => r.kind === 'dir' && (r.path ?? '') === want);
   return i < 0 ? 0 : i;
 }
 

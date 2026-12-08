@@ -235,6 +235,16 @@ def grants() -> GrantCache:
     return _grants
 
 
+def _log_stored(request_id: str, made: List[Any]) -> None:
+    """One log line per standing grant an approval leaves.  The consent
+    record is pruned a day after it closes; this line and the grant's own
+    origin fields are what later says where a grant came from."""
+    for g in made:
+        if g is not None:
+            logger.info(f"consent: standing grant {g.id} stored from {request_id}: "
+                        f"{g.tool} {g.kind or g.op or ''} level={g.level}")
+
+
 # ── ledger access ─────────────────────────────────────────────────────────
 
 def _consents_dir() -> Path:
@@ -625,12 +635,17 @@ async def consent_gate(
         scope = SCOPE_ONCE
     approved = decision == "approve"
     rule = ""
+    # Stored on every grant this answer leaves, so the grants table can
+    # say which approval a rule came from.
+    origin = {"conversation_id": conversation_id, "tool_call_id": tool_id,
+              "answered_by": answer.get("answered_by") or ""}
     if approved and needs_ask:
         # A standing duration covers the (tool, op) from now on.  Only an
         # ``ask`` tool records this: a policy-only ask (file_write) has no
         # (tool, op) consent to remember.
         rule = _cg.rule_sentence(tool_name, scope, None, None, op)
-        _grants.remember(scope, tool_name, op, conversation_id, root, rule)
+        _log_stored(request_id, [_grants.remember(
+            scope, tool_name, op, conversation_id, root, rule, origin=origin)])
     write_grant = None
     if approved and outside:
         # The grant handed to the executor is for THIS call and exactly
@@ -642,9 +657,9 @@ async def consent_gate(
         _grants.note_rung(conversation_id, tool_name, root, rung_path)
         files = ladder[0]["paths"] if ladder and rung is None else None
         rule = _cg.rule_sentence(tool_name, scope, rung, files)
-        _grants.remember_paths(scope, tool_name, conversation_id,
-                               write_grant["root"], write_grant["paths"],
-                               rung=rung_path, rule=rule)
+        _log_stored(request_id, _grants.remember_paths(
+            scope, tool_name, conversation_id, write_grant["root"], write_grant["paths"],
+            rung=rung_path, rule=rule, origin={**origin, "paths": write_grant["paths"]}))
     # Edits apply to THIS call only; a standing grant never carries them.
     arg_edits = sanitize_edits(answer.get("edits"), editable) if approved else {}
 

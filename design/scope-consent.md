@@ -129,10 +129,39 @@ held as a session grant and never staged anywhere.
 dropdown opens preselected at the widest rung you last chose that contains
 the new path. A standing grant at that rung means the panel never opens.
 
+The whole project is never preselected (2026-12-05). It contains every
+later path, so after one whole-project approval, even for one call, every
+following panel in the conversation opened at "whole project", and one
+change of duration made a project-wide grant. `note_rung` forgets the
+remembered rung when the project is chosen, `suggested_rung` never returns
+it, and the panel ignores it if sent (`suggestedRungIndex`).
+
 **D4. Grants are visible and revocable.** A chip in the input-box row
 ("3 write grants · `frontend/src/**` +2") opens a table: tool, paths, scope,
 granted when / used N×, Revoke. A project grant can be promoted to the
 write policy from there.
+
+The chip is raised only by a grant wider than what the panel opens on: a
+`dir` or `project` rung, or `project` duration (`isWideGrant`). A
+conversation grant at the file, or for one tool op, raises no chip; it is
+listed in the table, after the wide grants, when one of those raises it.
+Changed 2026-12-05: a chip for every narrow approval was noise, and an
+exact-files approval stores one grant per file, so one nine-file `git`
+approval added nine to the count. Cost: with no wide grant standing, a
+narrow conversation grant has no UI to revoke it from.
+
+Each row says what the grant is and where it came from (2026-12-05: a
+whole-project, all-chats `file_write` grant, used 469 times, whose row
+said neither). Under the row: the stored rule sentence, and the
+conversation whose approval made it, as a `ziya://chat` link. The store
+keeps the origin on every grant (`granted_in`, `tool_call_id`,
+`answered_by`, `asked_for`), because a project grant has no
+`conversation_id` and the consent record is pruned a day after it closes;
+the gate also logs one line per grant stored. A grant stored earlier has
+no origin and the row says so. `answered_by` is what the answer reported
+(`terminal` from `ziya chat`, empty over the API): the server cannot tell
+the browser panel from another local HTTP client, so the row does not
+claim a browser.
 
 Decided: `this project` is unsigned. It is equivalent to editing the write
 policy, but inside the project root with the floor intact and surfaced in
@@ -141,7 +170,9 @@ rung of the ladder the gate offered on `consent_opened`; anything else falls
 back to the exact files. Promote-to-write-policy from the chip is not built.
 
 Tests: `tests/test_consent_grants.py` (store, ladder, rules, gate seam),
-`tests/test_consent_grants_api.py`, `ConsentPanel.test.tsx`.
+`tests/test_consent_grants_api.py`, `ConsentPanel.test.tsx`,
+`WriteGrantsChip.test.tsx` (which grants raise the chip, rule and origin
+in the table).
 
 ## Not done
 
