@@ -530,6 +530,16 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
         model_info = apply_model_info_override(model_info, model_override)
     request_path = "/streaming_tools"  # Default for streaming
     
+    # Images the user attached to already-answered messages become handle
+    # notes, as rendered images do (app/utils/image_thumbnails.py).  Left
+    # alone for a model without vision.
+    try:
+        from app.utils import image_thumbnails as _image_thumbnails
+        if _image_thumbnails.model_sees_images(model_info):
+            chat_history = _image_thumbnails.age_client_images(chat_history, conversation_id)
+    except Exception as e:
+        logger.warning(f"Attached images not aged (non-fatal): {e}")
+
     # Process chat history to format images properly
     processed_chat_history = []
     for msg in chat_history:
@@ -575,6 +585,18 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
                     processed_chat_history.append({'type': role, 'content': content})
         else:
             processed_chat_history.append(msg)
+
+    # The images rendered in the reply the user is answering: their reduced
+    # copies go on the current question, below, for this turn only.  In
+    # history a rendered image is a note with its handle
+    # (app/utils/image_thumbnails.py).
+    _trailing_image_ids: List[str] = []
+    try:
+        from app.utils import image_thumbnails as _image_thumbnails
+        if _image_thumbnails.model_sees_images(model_info):
+            _trailing_image_ids = _image_thumbnails.last_reply_image_ids(processed_chat_history)
+    except Exception as e:
+        logger.warning(f"Last reply's images not found (non-fatal): {e}")
 
     # Rewrite rendered tool-result blocks in assistant history.  The
     # ````tool:…|…|syntax fences and TOOL_BLOCK_START JSON the frontend
@@ -692,6 +714,17 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
                     msg["content"] = context_image_blocks + [{"type": "text", "text": text if isinstance(text, str) else str(text)}]
                     break
             logger.info(f"🖼️ Injected {len(context_image_blocks)} file-context images into user message")
+
+    # Reduced copies of the images in the reply just before this question,
+    # for this turn.  Next turn this message is its text alone.
+    try:
+        from app.utils import image_thumbnails
+        _thumbs = image_thumbnails.thumbnail_blocks(_trailing_image_ids, conversation_id)
+        if image_thumbnails.attach_to_last_user(messages, _thumbs):
+            logger.debug(f"🖼️ Attached {(len(_thumbs) - 1) // 2} image thumbnail(s) "
+                         "to the current user message")
+    except Exception as e:
+        logger.warning(f"Image thumbnails not attached (non-fatal): {e}")
 
     # Log if any messages contain images
     image_message_count = sum(1 for msg in messages if isinstance(msg.get('content'), list))
