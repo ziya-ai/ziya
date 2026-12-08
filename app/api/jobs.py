@@ -12,9 +12,11 @@ signal, the same as a ``max_runtime`` stop.
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 
 from ..jobs.manager import JobError, get_job_manager
 from ..storage.projects import ProjectStorage
@@ -61,12 +63,12 @@ def _tail(journal_path, tail_lines: int) -> str:
     return "\n".join(lines[-tail_lines:])
 
 
-@router.get("")
+@router.get("", response_model=List[Dict[str, Any]])
 def list_jobs(
     project_id: str,
     conversation_id: Optional[str] = Query(None),
     state: Optional[str] = Query(None, description="running | exited | lost"),
-) -> List[Dict[str, Any]]:
+) -> Response:
     """Every job of the project (newest first), optionally one conversation's
     or one state's.  Includes task-run-owned jobs; the sidebar index does not."""
     root = _project_root(project_id)
@@ -76,7 +78,12 @@ def list_jobs(
     if state:
         jobs = [j for j in jobs if j.get("state") == state]
     jobs.sort(key=lambda j: float(j.get("started_at") or 0), reverse=True)
-    return jobs
+    # One record per job directory (over a thousand in a busy project):
+    # serialized here, on the handler's worker thread, not on the event loop.
+    return Response(
+        content=json.dumps(jobs, ensure_ascii=False, allow_nan=False,
+                           separators=(",", ":")).encode("utf-8"),
+        media_type="application/json")
 
 
 @router.get("/{job_id}")

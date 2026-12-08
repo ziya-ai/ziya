@@ -141,6 +141,31 @@ def test_jobs_listing_filters_by_conversation_and_state(env):
     assert client.get(f"/api/v1/projects/nope/jobs").status_code == 404
 
 
+def test_the_jobs_listing_is_serialized_in_the_handler(env, monkeypatch):
+    # FastAPI serializes a non-Response return value on the event loop.
+    import fastapi.routing as routing
+    root, client, mgr = env
+    a = _start(mgr, root, "echo a")
+    _wait_exit(mgr, a, root)
+    base = f"/api/v1/projects/{PID}/jobs"
+    before = client.get(base).json()
+
+    real, seen = routing.serialize_response, []
+
+    async def spy(*args, **kw):
+        seen.append(1)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(routing, "serialize_response", spy)
+    assert client.get(f"{base}/{a}").status_code == 200      # control: the detail route
+    assert len(seen) == 1
+    resp = client.get(base)
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/json"
+    assert len(seen) == 1                                    # the listing added none
+    assert resp.json() == before and [j["job_id"] for j in before] == [a]
+
+
 def test_job_detail_has_tail_and_kill_stops_it(env):
     root, client, mgr = env
     jid = _start(mgr, root, "echo line-one; echo line-two; sleep 30")

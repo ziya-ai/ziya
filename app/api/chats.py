@@ -28,10 +28,12 @@ await something; if it does, wrap the blocking work in
 ``tests/test_chat_api_not_event_loop_blocking.py`` enforces this.
 """
 from fastapi import APIRouter, Body, HTTPException, Query
-from pydantic import BaseModel
+from fastapi.responses import Response
+from pydantic import BaseModel, TypeAdapter
 from typing import Any, List, Optional
 from contextlib import ExitStack
 from datetime import timedelta
+import json
 import time
 import uuid
 
@@ -51,6 +53,30 @@ from ..utils.chat_title import merge_title
 
 logger = get_mode_aware_logger(__name__)
 router = APIRouter(tags=["chats"])
+
+# A handler's return value that is not a Response is encoded by FastAPI
+# (jsonable_encoder) on the event loop, after the handler's worker thread
+# has returned.  For the chat listing that is a pure-Python walk of every
+# field of ~2,000 records: 349 ms on an idle interpreter, and several
+# seconds while a folder scan or a chat search holds the GIL (stall report
+# of 2026-12-06).  These adapters serialize in the handler, on its worker
+# thread, in pydantic-core (9 ms for the same listing).
+_SUMMARY_LIST = TypeAdapter(List[ChatSummary])
+_CHAT_LIST = TypeAdapter(List[Chat])
+
+
+def _json_response(adapter: TypeAdapter, value: Any) -> Response:
+    return Response(content=adapter.dump_json(value), media_type="application/json")
+
+
+def _plain_json_response(value: Any) -> Response:
+    """As _json_response, for a value already made of dicts, lists, strings
+    and numbers."""
+    return Response(
+        content=json.dumps(value, ensure_ascii=False, allow_nan=False,
+                           separators=(",", ":")).encode("utf-8"),
+        media_type="application/json")
+
 
 def get_chat_storage(project_id: str) -> ChatStorage:
     ziya_home = get_ziya_home()
@@ -306,7 +332,7 @@ def list_chats(
                 existing_ids.add(global_chat.id)
         if limit:
             chats = chats[offset:offset + limit]
-        return chats
+        return _json_response(_CHAT_LIST, chats)
     
     t_phase = time.perf_counter()
     summaries = storage.list_summaries(group_id=group_id)
@@ -337,7 +363,7 @@ def list_chats(
         f"globals={t_globals*1000:.0f}ms[+{n_global}] paginate={t_paginate*1000:.0f}ms)"
     )
     
-    return summaries
+    return _json_response(_SUMMARY_LIST, summaries)
 
 @router.get("/api/v1/projects/{project_id}/chats/search")
 def search_chats_endpoint(
@@ -362,7 +388,7 @@ def search_chats_endpoint(
     # Validate the project exists (consistent 404 with other endpoints).
     get_chat_storage(project_id)
     from ..storage.chat_search import search_chats
-    return search_chats(
+    return _plain_json_response(search_chats(
         ziya_home=get_ziya_home(),
         project_id=project_id,
         query=q,
@@ -370,7 +396,7 @@ def search_chats_endpoint(
         case_sensitive=case_sensitive,
         max_snippet_length=max_snippet_length,
         sort=sort,
-    )
+    ))
 
 @router.post("/api/v1/projects/{project_id}/chats", response_model=Chat)
 def create_chat(project_id: str, data: ChatCreate):
@@ -960,7 +986,12 @@ def bulk_get_chats(project_id: str, body: dict):
                     idx_missing.append(cid)
         missing = idx_missing
 
-    return {"chats": chats, "missing": missing}
+    # Full message bodies for up to 200 chats: serialized here, on the
+    # handler's worker thread (see _SUMMARY_LIST above).
+    return Response(
+        content=b"".join((b'{"chats":', _CHAT_LIST.dump_json(chats),
+                          b',"missing":', json.dumps(missing).encode("utf-8"), b"}")),
+        media_type="application/json")
 
 
 @router.put("/api/v1/projects/{project_id}/chats/{chat_id}", response_model=Chat)

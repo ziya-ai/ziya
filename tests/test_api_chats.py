@@ -286,6 +286,80 @@ class TestListChats:
         assert len(items) == 1
         assert len(items[0]["messages"]) == 1
 
+    def test_the_summary_listing_carries_the_research_preference_and_its_clear(self, client):
+        # 2026-12-07: a mode turned off in one browser came back from another,
+        # because the listing other browsers sync from did not carry it.
+        tc, pid = client
+        chat = _make_chat("c1", "Chat", version=1000, messages=[_make_message()])
+        chat["researchPreference"] = {"rigor": "quick"}
+        tc.post(f"/api/v1/projects/{pid}/chats/bulk-sync", json={"chats": [chat]})
+        url = f"/api/v1/projects/{pid}/chats?include_messages=false"
+        assert tc.get(url).json()[0]["researchPreference"] == {"rigor": "quick"}
+        chat["researchPreference"], chat["_version"] = None, 2000
+        tc.post(f"/api/v1/projects/{pid}/chats/bulk-sync", json={"chats": [chat]})
+        row = tc.get(url).json()[0]
+        # Present and null: an absent field would leave a stale local value.
+        assert "researchPreference" in row and row["researchPreference"] is None
+
+    @pytest.mark.parametrize("include_messages", ["false", "true"])
+    def test_the_listing_is_not_encoded_on_the_event_loop(self, client, monkeypatch, include_messages):
+        # Stall report 2026-12-06: the loop sat in fastapi's jsonable_encoder
+        # walking ~1,900 summaries the handler had returned as objects.  A
+        # Response is passed through; anything else is encoded on the loop.
+        import fastapi.routing as routing
+        from fastapi.encoders import jsonable_encoder
+        tc, pid = client
+        chat = _make_chat("c1", "Chat 1", messages=[_make_message()])
+        chat["researchPreference"] = {"rigor": "deep"}       # an undeclared (extra) field
+        tc.post(f"/api/v1/projects/{pid}/chats/bulk-sync", json={"chats": [chat]})
+        url = f"/api/v1/projects/{pid}/chats?include_messages={include_messages}"
+        before = tc.get(url).json()
+
+        encoded = []
+        monkeypatch.setattr(routing, "jsonable_encoder",
+                            lambda value, *a, **k: (encoded.append(value), jsonable_encoder(value, *a, **k))[1])
+        # Control: a route that returns a plain dict does go through the encoder.
+        assert tc.get("/api/v1/retention-policy").status_code == 200
+        assert len(encoded) == 1
+
+        resp = tc.get(url)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/json"
+        assert len(encoded) == 1                             # the listing added none
+        items = resp.json()
+        assert items == before and items[0]["id"] == "c1"
+        if include_messages == "true":
+            # Extra fields ride on the full record; a summary is built field by field.
+            assert items[0]["researchPreference"] == {"rigor": "deep"}
+
+    def test_bulk_get_is_not_encoded_on_the_event_loop(self, client, monkeypatch):
+        # Full message bodies for up to 200 chats per call: the heaviest of
+        # the responses that were encoded on the loop.
+        import fastapi.routing as routing
+        from fastapi.encoders import jsonable_encoder
+        tc, pid = client
+        chat = _make_chat("c1", "Chat 1", messages=[_make_message("héllo")])
+        chat["researchPreference"] = {"rigor": "deep"}
+        tc.post(f"/api/v1/projects/{pid}/chats/bulk-sync", json={"chats": [chat]})
+        url = f"/api/v1/projects/{pid}/chats/bulk-get"
+        before = tc.post(url, json={"ids": ["c1", "nope"]}).json()
+
+        encoded = []
+        monkeypatch.setattr(routing, "jsonable_encoder",
+                            lambda value, *a, **k: (encoded.append(value), jsonable_encoder(value, *a, **k))[1])
+        assert tc.get("/api/v1/retention-policy").status_code == 200   # control
+        assert len(encoded) == 1
+
+        resp = tc.post(url, json={"ids": ["c1", "nope"]})
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/json"
+        assert len(encoded) == 1
+        body = resp.json()
+        assert body == before and body["missing"] == ["nope"]
+        assert [c["id"] for c in body["chats"]] == ["c1"]
+        assert body["chats"][0]["messages"][0]["content"] == "héllo"
+        assert body["chats"][0]["researchPreference"] == {"rigor": "deep"}
+
 
 # ── Single Chat CRUD ───────────────────────────────────────────────
 

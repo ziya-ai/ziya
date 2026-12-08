@@ -72,6 +72,29 @@ def test_search_route_not_captured_by_chat_id(client, ziya_home):
     assert body[0]["conversationId"] == "c1"
 
 
+def test_search_results_are_not_encoded_on_the_event_loop(client, ziya_home, monkeypatch):
+    # A handler's return value that is not a Response is encoded by FastAPI
+    # on the event loop (stall report 2026-12-06, the chat listing).
+    import fastapi.routing as routing
+    from fastapi.encoders import jsonable_encoder
+    tc, pid = client
+    _write_chat(ziya_home, pid, "c1", "find the outlook référence")
+    url = f"/api/v1/projects/{pid}/chats/search?q=outlook"
+    before = tc.get(url).json()
+
+    encoded = []
+    monkeypatch.setattr(routing, "jsonable_encoder",
+                        lambda value, *a, **k: (encoded.append(value), jsonable_encoder(value, *a, **k))[1])
+    assert tc.get("/api/v1/retention-policy").status_code == 200   # control
+    assert len(encoded) == 1
+
+    res = tc.get(url)
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "application/json"
+    assert len(encoded) == 1
+    assert res.json() == before and res.json()[0]["conversationId"] == "c1"
+
+
 def test_search_missing_query_is_422(client):
     tc, pid = client
     res = tc.get(f"/api/v1/projects/{pid}/chats/search")
