@@ -42,7 +42,7 @@ to exist first.
 ## Also deferred from the same design pass
 
 - Amazon-internal skills registry provider: no such registry exists yet
-  (AIM manages skills but does not list them; AgentSpaces is a different
+  (the package manager manages skills but does not list them; AgentSpaces is a different
   surface). Build the `SkillSourceProvider` interface against `npx skills`
   / git / local-folder sources first; add the internal provider when one
   exists.

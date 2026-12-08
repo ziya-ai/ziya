@@ -143,10 +143,10 @@ def run_windows(args: List[str], script: Optional[Path]) -> int:
 def run(args: List[str]) -> int:
     """Install what ``args`` names and return the exit code.
 
-    The single entry point every edition calls: the internal edition's
-    ``plugins.install_extras`` wrapper forwards its argv here verbatim and
-    never calls ``main``.  So the Python-level targets (--data / --stats) are
-    handled HERE, and only the remaining arguments reach the shell script,
+    The single entry point every edition calls: an edition's own wrapper
+    forwards its argv here verbatim and never calls ``main``.  So the
+    Python-level targets (--data / --stats) are handled HERE, and only the
+    remaining arguments reach the shell script,
     which rejects options it does not know.  When --data / --stats were the
     only targets, the script is not run at all (with no target it would
     default to --all).

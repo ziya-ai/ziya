@@ -107,7 +107,7 @@ uses. The split follows from that:
   `AgentDefinition.sops` names the ones an agent uses; the overlay loads them
   in full every turn, preferring a copy under the agent's `install_root`.
 - **A plugin** says where its packages keep SOPs and which ones an agent
-  names. The AIM plugin registers each package's `agent-sops/` directory and
+  names. An enterprise plugin registers each package's `agent-sops/` directory and
   maps `dependencies.agentSops.agentSopNames` to `sops`. Another client
   receives the same files through launch arguments of an MCP server
   (`--agent-sop-paths`), which Ziya does not pass.

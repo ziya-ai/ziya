@@ -301,7 +301,7 @@ def install_root(project_root: Optional[str], layer: str) -> Path:
 def _split_bundle(files: Dict[str, bytes]) -> Dict[str, Dict[str, bytes]]:
     """One skill (top-level SKILL.md) or a package of skills (``<dir>/SKILL.md``
     each).  Returns ``{skill_dir_name: files}`` with paths relative to the skill.
-    A package is what an AIM capability or a git repo of skills delivers;
+    A package is what a capability bundle or a git repo of skills delivers;
     discovery is one level under the root, so each skill must land there
     itself, never nested under the package name."""
     if "SKILL.md" in files:

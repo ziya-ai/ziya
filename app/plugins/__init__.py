@@ -76,7 +76,7 @@ def register_skill_source_provider(provider):
 def register_user_skill_root_provider(provider):
     """Register a provider of extra user-global skill roots.
 
-    Lets an enterprise harness (e.g. Amazon AIM) contribute directories that
+    Lets an enterprise harness contribute directories that
     Ziya's skill discovery and read-tool allowlist scan, without hardcoding a
     tool-specific path in open core.  A provider exposes ``roots()`` returning
     Path/str (treated as non-ziya) or ``(path, is_ziya)`` entries."""
