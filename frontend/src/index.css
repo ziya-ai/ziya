@@ -29,6 +29,22 @@ body {
   width: 100%;
 }
 
+/* Window bottom covered by the OS (utils/viewportInset.ts): on Windows a
+   maximized window can extend under a taskbar that does not auto-hide.  The
+   body box stops above the covered strip, and layout containment makes body
+   the containing block for position:fixed descendants, so every
+   bottom-anchored site follows it.  Percentages are exempt from the body UI
+   zoom and px are not, hence the division. */
+body.ziya-bottom-occluded {
+  height: calc(100% - var(--viewport-bottom-inset) / var(--ui-zoom));
+  contain: layout;
+}
+
+/* The strip below the body shows <html>; keep it dark in dark mode. */
+html:has(> body.ziya-bottom-occluded.dark) {
+  background-color: #141414;
+}
+
 /* Allow scrolling for info/debug pages */
 body.allow-scroll {
   overflow: auto;
@@ -228,7 +244,10 @@ body.dark .chat-container:has(> .ephemeral-chat-banner) {
      CSS `zoom` pre-multiplies vh/vw, so structural layout must use these
      corrected lengths instead of raw 100vh / 100vw. */
   --ui-zoom: 1;
-  --viewport-height: calc(100vh / var(--ui-zoom));
+  /* Height of the viewport's bottom strip hidden by the OS, in viewport px
+     (utils/viewportInset.ts); 0 unless a covered window is detected. */
+  --viewport-bottom-inset: 0px;
+  --viewport-height: calc((100vh - var(--viewport-bottom-inset)) / var(--ui-zoom));
   --viewport-width: calc(100vw / var(--ui-zoom));
 
   --folder-panel-width: 30vw;

@@ -27,6 +27,7 @@ import { AppProviders } from './components/AppProviders';
 
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { initUiZoom } from './utils/uiScale';
+import { initBottomInset } from './utils/viewportInset';
 import { startFlightRecorder } from './utils/flightRecorder';
 // Lazy-load the render harness — only needed for headless diagram export
 const DiagramRenderPage = lazyWithRetry(() => import('./components/DiagramRenderPage'));
@@ -189,6 +190,11 @@ try {
 // browser-like CSS zoom step so the layout fits without Cmd-minus.  Decided
 // once, before first render; headless export routes are exempt.  See uiScale.ts.
 initUiZoom();
+
+// On Windows a maximized window can extend under a taskbar that does not
+// auto-hide, which covers the bottom of the app.  Detected from window
+// geometry and re-read on resize.  See viewportInset.ts.
+initBottomInset();
 
 // Renderer deaths (heap exhaustion, discard, kill) run no JavaScript, so the
 // handlers above never see them.  The recorder reports the previous session's

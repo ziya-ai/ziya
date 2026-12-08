@@ -143,7 +143,8 @@ describe('viewport-unit seams (zoom scales vh/vw; percentages are exempt)', () =
     it('defines zoom-corrected viewport lengths on :root', () => {
         const root = block(':root');
         expect(root).toMatch(/--ui-zoom:\s*1;/);
-        expect(root).toMatch(/--viewport-height:\s*calc\(100vh \/ var\(--ui-zoom/);
+        // The bottom inset (utils/viewportInset.ts) is 0px unless a covered window is detected.
+        expect(root).toMatch(/--viewport-height:\s*calc\(\(100vh - var\(--viewport-bottom-inset\)\) \/ var\(--ui-zoom/);
         expect(root).toMatch(/--viewport-width:\s*calc\(100vw \/ var\(--ui-zoom/);
     });
     it('body no longer pins itself to 100vh (would render 80% tall under zoom)', () => {
