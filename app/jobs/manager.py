@@ -264,7 +264,17 @@ class JobManager:
         if not root.is_dir():
             self._scanned_roots.add(os.path.realpath(project_root))
             return 0
-        for d in sorted(root.iterdir()):
+        # Unsorted: each directory is looked up by name, so order does not
+        # matter, and this runs per watched conversation per supervisor pass.
+        for d in root.iterdir():
+            # A job directory is named for its id, and a job already held is
+            # not attached again, so its record need not be read.  The spawn
+            # supervisor scans for every conversation it watches on every
+            # pass; in a project with 1,099 job directories that was 1,099
+            # file reads each time.
+            with self._lock:
+                if d.name in self._jobs:
+                    continue
             meta = _read_json(d / "job.json") if d.is_dir() else None
             if not meta or not meta.get("job_id"):
                 continue
