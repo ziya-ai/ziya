@@ -32,11 +32,75 @@ export interface ResearchSelectors {
   evidence: Evidence;
   posture: Posture;
   output: OutputForm;
+  // Limits on child conversations at Deep and Exhaustive (LIMITS below), as
+  // strings.  Absent: the depth's default.
+  levels?: string;
+  perRound?: string;
+  rounds?: string;
 }
 
 export const DEFAULTS: ResearchSelectors = {
   rigor: 'standard', evidence: 'off', posture: 'act', output: 'conversational',
 };
+
+/**
+ * Limits on child conversations, set under Customize at Deep and in the
+ * Exhaustive confirmation.  They travel and are kept with the selectors.
+ * `levels` is enforced by the server; the other two are guidance to the
+ * model.  0 for perRound or rounds means no limit.  Must match
+ * app/utils/research_mode.py.
+ */
+export const LIMITS = { levels: [1, 5], perRound: [0, 16], rounds: [0, 8] } as const;
+export type LimitKey = keyof typeof LIMITS;
+export type ResearchLimits = Partial<Record<LimitKey, string>>;
+export const LIMIT_KEYS = Object.keys(LIMITS) as LimitKey[];
+export const DEEP_MAX_LEVELS = 3;
+export const DEFAULT_LIMITS: Record<'deep' | 'exhaustive', Record<LimitKey, number>> = {
+  deep: { levels: 1, perRound: 6, rounds: 2 },
+  exhaustive: { levels: 5, perRound: 0, rounds: 0 },
+};
+
+const limitRigor = (mode: ResearchSelectors): 'deep' | 'exhaustive' =>
+  (mode.rigor === 'exhaustive' ? 'exhaustive' : 'deep');
+
+/** The limits a mode works to: what is set, else its depth's defaults. */
+export function limitsFor(mode: ResearchSelectors): Record<LimitKey, number> {
+  const rigor = limitRigor(mode);
+  const out = { ...DEFAULT_LIMITS[rigor] };
+  for (const k of LIMIT_KEYS) if (mode[k] !== undefined) out[k] = Number(mode[k]);
+  if (rigor === 'deep') out.levels = Math.min(out.levels, DEEP_MAX_LEVELS);
+  return out;
+}
+
+/** The values a stepper offers.  "No limit" (0) is offered at Exhaustive only. */
+export function limitRange(mode: ResearchSelectors, key: LimitKey): [number, number] {
+  if (limitRigor(mode) === 'exhaustive') return [LIMITS[key][0], LIMITS[key][1]];
+  return key === 'levels' ? [1, DEEP_MAX_LEVELS] : [1, LIMITS[key][1]];
+}
+
+/** `mode` with one limit set.  A limit at its default is not stored. */
+export function withLimit(mode: ResearchSelectors, key: LimitKey, value: number): ResearchSelectors {
+  const next = { ...mode };
+  if (value === DEFAULT_LIMITS[limitRigor(mode)][key]) delete next[key];
+  else next[key] = String(value);
+  return next;
+}
+
+export function withoutLimits(mode: ResearchSelectors): ResearchSelectors {
+  const next = { ...mode };
+  for (const k of LIMIT_KEYS) delete next[k];
+  return next;
+}
+
+/** "up to 4 per round, up to 2 rounds, up to 2 levels"; '' when none is set. */
+export function limitsText(mode: ResearchSelectors): string {
+  if (mode.rigor !== 'deep' && mode.rigor !== 'exhaustive') return '';
+  if (!LIMIT_KEYS.some(k => mode[k] !== undefined)) return '';
+  const l = limitsFor(mode);
+  const upTo = (n: number, unit: string) => (n ? `up to ${n} ${unit}${n === 1 ? '' : 's'}` : `no limit on ${unit}s`);
+  return [`${l.perRound ? `up to ${l.perRound}` : 'no limit'} per round`,
+    upTo(l.rounds, 'round'), upTo(l.levels, 'level')].join(', ');
+}
 
 /** Values a record may not hold. */
 const UNSAVED: Partial<Record<SelectorKey, readonly string[]>> = { rigor: ['exhaustive'] };
@@ -80,6 +144,12 @@ export function coerce(raw: unknown, saved = true): Partial<ResearchSelectors> {
     if (saved && UNSAVED[key]?.includes(value)) continue;
     out[key] = value;
   }
+  for (const key of LIMIT_KEYS) {
+    const value = (raw as Record<string, unknown>)[key];
+    const n = typeof value === 'number' ? value
+      : (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : NaN;
+    if (Number.isInteger(n) && n >= LIMITS[key][0] && n <= LIMITS[key][1]) out[key] = String(n);
+  }
   return out as Partial<ResearchSelectors>;
 }
 
@@ -112,6 +182,10 @@ export function requestMode(mode: ResearchSelectors): ResearchSelectors | null {
 export function changedSelectors(next: ResearchSelectors, from: ResearchSelectors): Partial<ResearchSelectors> {
   const out: Record<string, string> = {};
   for (const key of KEYS) if (next[key] !== from[key]) out[key] = next[key];
+  for (const key of LIMIT_KEYS) {
+    const value = next[key];
+    if (value !== undefined && value !== from[key]) out[key] = value;
+  }
   return out as Partial<ResearchSelectors>;
 }
 
@@ -131,6 +205,10 @@ export function layerPatch(
     if (UNSAVED[key]?.includes(value)) continue;
     out[key] = value;
   }
+  for (const key of LIMIT_KEYS) {
+    const value = merged[key];
+    if (value !== undefined && value !== outer[key]) out[key] = value;
+  }
   return Object.keys(out).length ? (out as Partial<ResearchSelectors>) : null;
 }
 
@@ -140,7 +218,7 @@ export function layerPatch(
  * stores nothing afterwards.
  */
 export function withoutKeys(
-  pref: unknown, keys: SelectorKey[],
+  pref: unknown, keys: Array<SelectorKey | LimitKey>,
 ): Partial<ResearchSelectors> | null | undefined {
   const kept: Record<string, string> = { ...coerce(pref) };
   if (!keys.some(k => k in kept)) return undefined;
@@ -189,11 +267,18 @@ export function selectorSources(
 ): Record<SelectorKey, ModeSource> {
   const names: ModeSource[] = ['conversation', 'folder', 'project'];
   const sets = layers.map(l => coerce(l));
+  const held = coerce(overlay, false);
   const out = {} as Record<SelectorKey, ModeSource>;
   for (const key of KEYS) {
-    if (overlay && key in coerce(overlay, false)) { out[key] = 'question'; continue; }
+    if (key in held) { out[key] = 'question'; continue; }
     const at = sets.findIndex(s => key in s);
     out[key] = at >= 0 ? names[at] : 'default';
+  }
+  // A limit is listed only where one is set.
+  for (const key of LIMIT_KEYS) {
+    const at = sets.findIndex(s => key in s);
+    if (key in held) (out as Record<string, ModeSource>)[key] = 'question';
+    else if (at >= 0) (out as Record<string, ModeSource>)[key] = names[at];
   }
   return out;
 }
@@ -244,7 +329,9 @@ export function actionBoxShown(mode: ResearchSelectors, sources: Record<Selector
 export function planChoice(
   next: ResearchSelectors, keepAll: boolean, keepAction: boolean, outer: ResearchSelectors,
 ): { pin: Partial<ResearchSelectors> | null; overlay: Partial<ResearchSelectors> } {
-  const kept: Partial<ResearchSelectors> = keepAll ? { ...next }
+  // Exhaustive's limits are for its one question, like Exhaustive itself.
+  const kept: Partial<ResearchSelectors> = keepAll
+    ? (next.rigor === 'exhaustive' ? withoutLimits(next) : { ...next })
     : (keepAction && next.posture !== 'act') ? { posture: next.posture } : {};
   const pin = layerPatch(null, kept, outer);
   return { pin, overlay: changedSelectors(next, resolveResearchMode([pin, outer])) };
@@ -274,7 +361,7 @@ export function armOverlay(
   if (!conversationId) return;
   const clean = coerce(overlay, false);
   const had = overlays.get(conversationId) ?? {};
-  if (KEYS.every(k => had[k] === clean[k])) return;
+  if ([...KEYS, ...LIMIT_KEYS].every(k => had[k] === clean[k])) return;
   if (Object.keys(clean).length) overlays.set(conversationId, clean);
   else overlays.delete(conversationId);
   notify();
@@ -287,11 +374,22 @@ export function takeOverlay(conversationId: string | null | undefined): Partial<
   return o;
 }
 
-export function armExhaustive(conversationId: string | null | undefined, on: boolean): void {
+/**
+ * Arm or disarm Exhaustive.  Its limits are always written out, defaults
+ * included, so a limit kept for Deep on the conversation is not applied to
+ * the Exhaustive run.
+ */
+export function armExhaustive(
+  conversationId: string | null | undefined, on: boolean, limits?: ResearchLimits,
+): void {
   const o = armedOverlay(conversationId) ?? {};
-  if (on) armOverlay(conversationId, { ...o, rigor: 'exhaustive' });
-  else if (o.rigor === 'exhaustive') {
+  if (on) {
+    const explicit: ResearchLimits = {};
+    for (const k of LIMIT_KEYS) explicit[k] = String(DEFAULT_LIMITS.exhaustive[k]);
+    armOverlay(conversationId, { ...o, rigor: 'exhaustive', ...explicit, ...(limits ?? {}) });
+  } else if (o.rigor === 'exhaustive') {
     delete o.rigor;
+    for (const k of LIMIT_KEYS) delete o[k];
     armOverlay(conversationId, o);
   }
 }

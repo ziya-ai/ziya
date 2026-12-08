@@ -11,12 +11,12 @@
  */
 import React from 'react';
 import {
-  SELECTOR_LABEL, SOURCE_LABEL, VALUE_LABEL, isDefaultMode, modeLifetime, modeName,
+  SELECTOR_LABEL, SOURCE_LABEL, VALUE_LABEL, isDefaultMode, limitsText, modeLifetime, modeName,
   nonDefaultKeys, type ModeSource, type ResearchSelectors, type Rigor, type SelectorKey,
 } from '../utils/researchMode';
 
-const DEEP = '#722ed1';
-const EXHAUSTIVE = '#cf1322';
+export const DEEP = '#722ed1';
+export const EXHAUSTIVE = '#cf1322';
 
 /** The composer border for a rigor, or undefined to keep the usual one. */
 export function researchBorder(rigor: Rigor): string | undefined {
@@ -60,8 +60,10 @@ export function chipText(mode: ResearchSelectors, sources: Record<SelectorKey, M
 }
 
 export function chipDetails(mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>): string {
+  const limits = limitsText(mode);
   return nonDefaultKeys(mode)
     .map(k => `${SELECTOR_LABEL[k]}: ${VALUE_LABEL[k][mode[k]]} (${SOURCE_LABEL[sources[k]]})`)
+    .concat(limits ? [`Child conversations: ${limits}`] : [])
     .concat('× turns it off')
     .join('\n');
 }

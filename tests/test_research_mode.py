@@ -287,9 +287,135 @@ def test_child_context_exists_only_at_deep_and_exhaustive():
 def test_deep_and_exhaustive_state_their_child_limits_and_no_placeholder_leaks():
     deep = " ".join(rm.system_prefix(rm.resolve({"rigor": "deep"})).split())
     exh = " ".join(rm.system_prefix(rm.resolve({"rigor": "exhaustive"})).split())
-    assert "at most 6 reporting children per round and 2 rounds" in deep
-    assert "your children may start children of their own" in exh
+    assert "up to 6 reporting children per round and up to 2 rounds" in deep
+    assert "Your children cannot start children of their own" in deep
+    assert "no limit on reporting children per round and no limit on rounds" in exh
+    assert "Your children may start children of their own: up to 5 levels" in exh
     assert "chat_spawn with report=true" in exh and "whether going a level deeper has real value" in exh
     for selector, values in rm.SELECTORS.items():
         for value in values:
             assert "{CHILD" not in rm.system_prefix(rm.resolve({selector: value}))
+
+
+# ── limits on child conversations (2026-12-07) ────────────────────────────
+
+def test_limits_travel_with_the_selectors_and_out_of_range_values_are_dropped():
+    assert rm.coerce({"rigor": "deep", "levels": 2, "perRound": "4", "rounds": "0"}) == {
+        "rigor": "deep", "levels": "2", "perRound": "4", "rounds": "0"}
+    assert rm.coerce({"levels": 0, "perRound": 17, "rounds": True, "levels ": 2}) == {}
+    mode = rm.resolve({"levels": "3"}, {"rigor": "deep", "levels": "2", "rounds": "1"})
+    assert (mode.levels, mode.rounds, mode.per_round) == (3, 1, None)
+    assert mode.limits() == {"levels": 3, "perRound": 6, "rounds": 1}
+    assert rm.from_request(mode.to_dict()) == mode
+    # Deep never goes past its own ceiling; exhaustive defaults to the cap.
+    assert rm.resolve({"rigor": "deep", "levels": "5"}).limits()["levels"] == rm.DEEP_MAX_LEVELS
+    assert rm.resolve({"rigor": "exhaustive"}).limits() == {"levels": 5, "perRound": 0, "rounds": 0}
+    # Limits alone are not a mode: the turn is still "today".
+    assert rm.from_request({"levels": "2"}) is None
+
+
+def test_the_chosen_limits_are_in_the_prompt_as_up_to():
+    plain = " ".join(rm.system_prefix(rm.resolve({"rigor": "deep"})).split())
+    assert "Your children may start children of their own" not in plain      # control
+    text = " ".join(rm.system_prefix(rm.resolve(
+        {"rigor": "deep", "levels": "2", "perRound": "3", "rounds": "1"})).split())
+    assert "up to 3 reporting children per round and up to 1 round," in text
+    assert "Your children may start children of their own: up to 2 levels" in text
+    exh = " ".join(rm.system_prefix(rm.resolve(
+        {"rigor": "exhaustive", "levels": "1", "perRound": "8"})).split())
+    assert "up to 8 reporting children per round and no limit on rounds" in exh
+    assert "Your children cannot start children of their own" in exh
+
+
+def test_a_child_with_levels_left_is_told_it_may_spawn_and_the_last_level_is_not():
+    may = rm.mode_for_record({rm.CHILD_FIELD: {"parentRigor": "deep", "levelsLeft": 2, "perRound": "4"}},
+                             None, None)
+    assert (may.rigor, may.child_of, may.levels_left, may.per_round) == ("standard", "deep", 2, 4)
+    text = " ".join(rm.system_prefix(may).split())
+    assert "chat_spawn with report=true, up to 4 reporting children per round" in text
+    assert "Up to 2 levels of children may run below you." in text
+    assert "You cannot start child conversations." not in text and "{CHILD" not in text
+    assert rm.from_request(may.to_dict()) == may
+    last = rm.mode_for_record({rm.CHILD_FIELD: {"parentRigor": "deep", "levelsLeft": 0}}, None, None)
+    assert "4. You cannot start child conversations." in rm.system_prefix(last)
+    spent = rm.mode_for_record({rm.CHILD_FIELD: {"parentRigor": "exhaustive", "levelsLeft": 0}}, None, None)
+    assert "You cannot start child conversations from here" in rm.system_prefix(spent)
+
+
+def test_spawn_plan_counts_levels_down_and_keeps_the_guard():
+    deep2 = {"rigor": "deep", "levels": "2"}
+    assert rm.spawn_plan({}, deep2, True) == (2, {"parentRigor": "deep", "levelsLeft": 1})
+    assert rm.spawn_plan({"parentRigor": "deep", "levelsLeft": 1}, None, True) == (
+        1, {"parentRigor": "deep", "levelsLeft": 0})
+    assert rm.spawn_plan({"parentRigor": "deep", "levelsLeft": 0}, deep2, True) == (0, None)
+    # Inside an investigation a child started without report carries the count.
+    assert rm.spawn_plan({"parentRigor": "deep", "levelsLeft": 1}, None, False) == (1, {"levelsLeft": 0})
+    assert rm.spawn_plan({"levelsLeft": 0}, {"rigor": "exhaustive"}, True) == (0, None)
+    # Records written before levels were a setting.
+    assert rm.spawn_plan({"parentRigor": "deep"}, None, True) == (0, None)
+    assert rm.spawn_plan({"parentRigor": "exhaustive"}, None, True) == (None, {"parentRigor": "exhaustive"})
+    # Outside deep and exhaustive nothing is limited or written.
+    assert rm.spawn_plan({}, {"rigor": "standard"}, True) == (None, None)
+    assert rm.spawn_plan({}, None, False) == (None, None)
+    assert rm.spawn_plan({}, {"rigor": "deep"}, False) == (1, None)
+
+
+# ── the mode a turn ran at is saved on its answer (2026-12-07) ────────────
+# Reported: after a one-question Exhaustive in a Quick conversation, nothing
+# in the transcript said which answer ran at which depth.
+
+def test_turn_stamp_is_the_selectors_defaults_included():
+    assert rm.turn_stamp(None) == rm.DEFAULTS                 # written even at the defaults
+    assert rm.turn_stamp(rm.resolve({"rigor": "exhaustive", "levels": "2"})) == {
+        **rm.DEFAULTS, "rigor": "exhaustive"}                 # limits are not part of it
+    child = rm.mode_for_record({rm.CHILD_FIELD: {"parentRigor": "deep"}}, None, None)
+    assert rm.turn_stamp(child) == {**rm.DEFAULTS, "childOf": "deep"}
+
+
+def _chat_on_disk(tmp_path, monkeypatch):
+    import json
+    home = tmp_path / ".ziya"
+    chats = home / "projects" / "p1" / "chats"
+    chats.mkdir(parents=True)
+    (chats / "c1.json").write_text(json.dumps({
+        "id": "c1", "title": "t", "createdAt": 1, "lastActiveAt": 1,
+        "messages": [{"id": "h1", "role": "human", "content": "why", "timestamp": 1}]}))
+    monkeypatch.setenv("ZIYA_HOME", str(home))
+    return chats / "c1.json"
+
+
+def test_a_server_started_turn_saves_its_mode_on_every_message_of_it(tmp_path, monkeypatch):
+    import json
+    from app.utils import server_turn as st
+    path = _chat_on_disk(tmp_path, monkeypatch)
+    stamp = rm.turn_stamp(rm.resolve({"rigor": "deep"}))
+    w = st.ServerTurnWriter("p1", "c1", turn_mode=stamp)
+    w._persist(1, "first part", "streaming", None)
+    w._persist(2, "first part, finished", "complete", None)
+    saved = json.loads(path.read_text())["messages"]
+    assert [m["content"] for m in saved] == ["why", "first part, finished"]
+    assert saved[1]["turnMode"] == {**rm.DEFAULTS, "rigor": "deep"}
+    assert "turnMode" not in saved[0]
+    # Control: a writer given no mode writes none.
+    bare = st.ServerTurnWriter("p1", "c1")
+    bare._persist(1, "another", "complete", None)
+    assert "turnMode" not in json.loads(path.read_text())["messages"][2]
+
+
+def test_start_server_turn_hands_the_resolved_mode_to_the_writer():
+    import inspect
+    from app.utils import server_turn as st
+    src = inspect.getsource(st.start_server_turn)
+    assert "turn_mode=turn_stamp(mode)" in src
+    assert src.index("mode = mode_for_record(") < src.index("ServerTurnWriter(")
+
+
+def test_a_stale_browser_copy_cannot_erase_the_stamp():
+    from app.utils.chat_message_ops import merge_messages
+    stamp = {**rm.DEFAULTS, "rigor": "exhaustive", "oneShot": True}
+    existing = [{"id": "a1", "role": "assistant", "content": "x", "timestamp": 1,
+                 "turnMode": stamp, "muted": False}]
+    stale = [{"id": "a1", "role": "assistant", "content": "x", "timestamp": 1, "muted": True}]
+    merged, _ = merge_messages(existing, stale)
+    assert merged[0]["turnMode"] == stamp
+    assert merged[0]["muted"] is True                         # control: metadata still follows the client

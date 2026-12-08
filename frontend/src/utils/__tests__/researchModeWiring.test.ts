@@ -156,7 +156,12 @@ describe('where a mode is set and shown', () => {
     expect(modal).toContain('<ResearchSettingsSection');
     const at = modal.indexOf('const handleApply = async () => {');
     const apply = modal.slice(at, modal.indexOf('onClose(); // Only close on successful save', at));
-    expect(apply).toMatch(/await research\.onApply\(researchSel, pinScope, armExhaustiveNext\)/);
+    expect(apply).toMatch(/await research\.onApply\(researchSel, researchScope, armExhaustiveNext\)/);
+    // 2026-12-07: with the scope left on "Server default" a depth was saved
+    // on the project and followed every new conversation.
+    expect(modal).toContain("const researchScope: ModelScope = pinScope === 'server' ? 'conversation' : pinScope;");
+    expect(modal).toMatch(/savedTo=\{researchScope === 'conversation'/);
+    expect(read('components/SendChatContainer.tsx')).not.toContain('!shouldSendAsFeedback && <ResearchModeButton');
     expect(modal).toContain("'Apply and arm Exhaustive'");
     const button = read('components/ModelConfigButton.tsx');
     expect(button).toMatch(/await research\.saveAt\(scope, next\)/);
@@ -193,5 +198,55 @@ describe('where a mode is set and shown', () => {
     const section = read('components/ResearchSettingsSection.tsx');
     expect(section).toMatch(/\{armed && \(/);
     expect(section).toContain('Exhaustive, next question only');
+  });
+});
+
+describe('the mode a turn ran at reaches its answer, the transcript and the composer', () => {
+  it('useSendPayload stamps the messages it saves and notes the running turn', () => {
+    const hook = read('hooks/useSendPayload.ts');
+    expect(hook).toMatch(/const stamp = options\.reattach \? null : turnStamp\(\{ \.\.\.saved, \.\.\.\(held \?\? \{\}\) \}, held\);/);
+    expect(hook).toContain('ac.addMessageToConversation(stampTurnMode(m, stamp), c, nonCurrent)');
+    // sendPayload is given the stamping function, not the context's own.
+    const at = hook.indexOf('await sendPayload(');
+    const call = hook.slice(at, hook.indexOf('} finally {', at));
+    expect(call).toMatch(/^\s+addMessage,$/m);
+    expect(call).not.toMatch(/^\s+ac\.addMessageToConversation,$/m);
+    // Noted before the send, cleared however it ends.
+    expect(hook.indexOf('noteRunningTurn(conversationId, stamp)')).toBeLessThan(at);
+    expect(hook.slice(hook.indexOf('} finally {', at))).toContain('noteRunningTurn(conversationId, null)');
+  });
+
+  it('the push to the server keeps every message field', () => {
+    const sync = read('api/conversationSyncApi.ts');
+    const at = sync.indexOf('export function conversationToServerChat');
+    // To the end of the function: the next export after it.
+    const body = sync.slice(at, sync.indexOf('\nexport ', at + 1));
+    expect(body).toMatch(/messages: \(conv\.messages \|\| \[\]\)\.map\(\(m: any\) => \(\{\s+\.\.\.m,/);
+  });
+
+  it('a saved answer and the streaming one show the pill', () => {
+    const conv = read('components/Conversation.tsx');
+    expect(conv.split('<TurnModeMark mark={turnMarkFor(currentMessages, actualIndex)} />').length - 1).toBe(1);
+    expect(read('components/StreamedContent.tsx'))
+      .toContain('<TurnModeMark mark={liveTurn(currentMessages, currentConversationId).mark} />');
+  });
+
+  it('the note is mounted once, above the composer box', () => {
+    const box = read('components/SendChatContainer.tsx');
+    const note = '<TurnModeNote note={composerNote(currentMessages, currentConversationId, researchMode)} />';
+    expect(box.split(note).length - 1).toBe(1);
+    expect(box.indexOf(note)).toBeLessThan(box.indexOf('<ResearchComposerReminder'));
+  });
+
+  it('the transcript is not restyled by the composer\'s mode', () => {
+    // 2026-12-07: an edge that came and went with the composer's depth was
+    // rejected as distracting.  The comparison lives in the note alone.
+    for (const f of ['components/Conversation.tsx', 'components/StreamedContent.tsx']) {
+      expect(read(f)).not.toMatch(/turnEdge|composerNote|researchNow/);
+    }
+    const mark = read('components/TurnModeMark.tsx');
+    expect(mark).not.toMatch(/borderLeft|paddingLeft/);
+    expect(mark).toContain("import { DEEP, EXHAUSTIVE } from './ResearchComposerReminder';");
+    expect(read('components/ResearchComposerReminder.tsx')).toMatch(/export const DEEP = /);
   });
 });

@@ -9,10 +9,11 @@ import React, { useEffect, useState } from 'react';
 import { Checkbox, Modal, Popover, Segmented } from 'antd';
 import { useResearchMode } from '../hooks/useResearchMode';
 import { chipText } from './ResearchComposerReminder';
+import { ExhaustiveLimits, ResearchLimitRows } from './ResearchLimitRows';
 import {
   PRESETS, PRESET_LABEL, SELECTOR_LABEL, VALUE_LABEL, actionBoxShown, isDefaultMode,
-  keepBoxes, modeName, presetNameFor,
-  type ResearchSelectors, type SelectorKey,
+  keepBoxes, modeName, presetNameFor, withoutLimits,
+  type ResearchLimits, type ResearchSelectors, type SelectorKey,
 } from '../utils/researchMode';
 
 const PRESET_HINT: Record<string, string> = {
@@ -67,6 +68,7 @@ export const ResearchModeButton: React.FC = () => {
   const pickExhaustive = () => {
     setOpen(false);
     if (armed) return;
+    const picked: { limits: ResearchLimits } = { limits: {} };
     Modal.confirm({
       title: 'Run your next question at Exhaustive depth?',
       content: (
@@ -75,11 +77,12 @@ export const ResearchModeButton: React.FC = () => {
           deep, until no open thread is left. Every thread is followed and the
           alternatives are excluded with evidence before it answers. There is
           no time or compute limit. It applies to that one question.
+          <ExhaustiveLimits onChange={limits => { picked.limits = limits; }} />
         </div>
       ),
       okText: 'Arm Exhaustive',
       okButtonProps: { danger: true },
-      onOk: () => arm(true),
+      onOk: () => arm(true, picked.limits),
     });
   };
 
@@ -109,13 +112,22 @@ export const ResearchModeButton: React.FC = () => {
             ◂ {modeName(mode)}
           </div>
           {(Object.keys(CUSTOM_VALUES) as SelectorKey[]).map(key => (
-            <div key={key} style={{ display: 'grid', gridTemplateColumns: '64px 1fr', alignItems: 'center', marginBottom: 6 }}>
+            <React.Fragment key={key}>
+            <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', alignItems: 'center', marginBottom: 6 }}>
               <span>{SELECTOR_LABEL[key]}</span>
               <Segmented size="small" data-testid={`research-custom-${key}`}
                 value={mode[key] === 'exhaustive' ? 'deep' : mode[key]}
                 options={CUSTOM_VALUES[key].map(v => ({ value: v, label: VALUE_LABEL[key][v] }))}
-                onChange={v => apply({ ...mode, [key]: v as string } as ResearchSelectors)} />
+                onChange={v => apply({
+                  ...(key === 'rigor' && mode.rigor === 'exhaustive' ? withoutLimits(mode) : mode),
+                  [key]: v as string,
+                } as ResearchSelectors)} />
             </div>
+            {/* How far a Deep question may fan out (design/research-modes.md, "Child limits") */}
+            {key === 'rigor' && mode.rigor === 'deep' && (
+              <ResearchLimitRows mode={mode} onChange={next => apply(next)} />
+            )}
+            </React.Fragment>
           ))}
         </div>
       )}

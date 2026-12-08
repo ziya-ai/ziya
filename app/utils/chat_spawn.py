@@ -584,17 +584,19 @@ async def spawn_children(
         # Research context (design/research-modes.md).  A deep parent's
         # child recommends further avenues; it does not start children.
         from app.utils import spawn_join
-        from app.utils.research_mode import CHILD_FIELD, child_context
+        # The depth guard: an investigation allows a set number of levels of
+        # children (the turn's ``levels``), counted down on each level.
+        from app.utils.research_mode import CHILD_FIELD, spawn_plan
         own = parent.get(CHILD_FIELD) if isinstance(parent.get(CHILD_FIELD), dict) else {}
-        if own.get("parentRigor") == "deep":
+        left, context = spawn_plan(own, spawn_join.turn_mode(parent_id), report)
+        if left is not None and left <= 0:
+            what = (f"one avenue of a {own['parentRigor']} investigation"
+                    if own.get("parentRigor") else "part of an investigation")
             raise ChatSpawnError(
-                "This conversation is one avenue of a deep investigation. It cannot start "
-                "children; list further avenues in your report and the conversation that "
-                "started you decides.")
-        turn_mode = spawn_join.turn_mode(parent_id) or (
-            {"rigor": "exhaustive"} if own.get("parentRigor") == "exhaustive" else None)
-        context = child_context(turn_mode) if report else None
-        exhaustive = bool(context) and context["parentRigor"] == "exhaustive"
+                f"This conversation is {what}, and the levels of child conversations it "
+                "allows are used. It cannot start children; list further avenues in your "
+                "report and the conversation that started you decides.")
+        exhaustive = bool(context) and context.get("parentRigor") == "exhaustive"
         max_depth = EXHAUSTIVE_MAX_DEPTH if exhaustive else MAX_DEPTH
         max_running = running_cap(exhaustive)
 

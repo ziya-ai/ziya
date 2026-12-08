@@ -243,11 +243,41 @@ async def _spawn_at(parent, rigor, **kw):
 async def test_a_deep_turns_reporting_child_is_marked_and_cannot_spawn(env):
     _src, parent = env
     child = await _spawn_at(parent, "deep", report=True)
-    assert _disk(B, child)["researchContext"] == {"parentRigor": "deep"}
+    assert _disk(B, child)["researchContext"] == {"parentRigor": "deep", "levelsLeft": 0}
     n = len(sp_files())
     with pytest.raises(sp.ChatSpawnError) as e:
         await spawn(child, ITEMS[:1], report=True, watch_join=False)
     assert "one avenue of a deep investigation" in str(e.value) and len(sp_files()) == n
+
+
+async def test_deep_levels_are_counted_down_and_the_guard_holds_at_the_last(env):
+    # 2026-12-07: levels are a setting.  At 2, a deep child may spawn once more.
+    from app.utils.research_mode import resolve as resolve_mode
+    _src, parent = env
+    sj.note_turn_mode(parent, resolve_mode({"rigor": "deep", "levels": 2, "perRound": 4}))
+    _ask(parent)
+    out = await spawn(parent, ITEMS[:1], report=True, watch_join=False)
+    child = out["children"][0]["conversationId"]
+    await wait_done(child)
+    assert _disk(B, child)["researchContext"] == {
+        "parentRigor": "deep", "perRound": "4", "levelsLeft": 1}
+    sj.note_turn_mode(child, None)
+    # Without report the grandchild is no avenue, and still carries the count.
+    out = await spawn(child, ITEMS[:1], watch_join=False)
+    plain = out["children"][0]["conversationId"]
+    await wait_done(plain)
+    assert _disk(B, plain)["researchContext"] == {"levelsLeft": 0}
+    out = await spawn(child, ITEMS[:1], report=True, watch_join=False)        # control: allowed
+    grand = out["children"][0]["conversationId"]
+    await wait_done(grand)
+    assert _disk(B, grand)["researchContext"] == {
+        "parentRigor": "deep", "perRound": "4", "levelsLeft": 0}
+    n = len(sp_files())
+    for last in (grand, plain):
+        with pytest.raises(sp.ChatSpawnError) as e:
+            await spawn(last, ITEMS[:1], report=True, watch_join=False)
+        assert "levels of child conversations it allows are used" in str(e.value)
+    assert len(sp_files()) == n
 
 
 async def test_the_childs_server_turn_runs_at_the_child_mode(env):
@@ -269,14 +299,14 @@ async def test_no_context_without_report_or_below_deep(env):
 async def test_exhaustive_children_inherit_it_may_spawn_and_get_the_raised_depth(env, monkeypatch):
     _src, parent = env
     child = await _spawn_at(parent, "exhaustive", report=True)
-    assert _disk(B, child)["researchContext"] == {"parentRigor": "exhaustive"}
+    assert _disk(B, child)["researchContext"] == {"parentRigor": "exhaustive", "levelsLeft": 4}
     # The child's own turn mode is not noted (its turn was server-started in
     # this test); its record says it is exhaustive, and that is enough.
     sj.note_turn_mode(child, None)
     out = await spawn(child, ITEMS[:1], report=True, watch_join=False)
     grand = out["children"][0]["conversationId"]
     await wait_done(grand)
-    assert _disk(B, grand)["researchContext"] == {"parentRigor": "exhaustive"}
+    assert _disk(B, grand)["researchContext"] == {"parentRigor": "exhaustive", "levelsLeft": 3}
     # Depth: refused at the ordinary cap without the context, allowed with it.
     monkeypatch.setattr(sp, "MAX_DEPTH", 2)
     with pytest.raises(sp.ChatSpawnError):

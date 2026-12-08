@@ -13,16 +13,17 @@
  *   turnOff    the chip's ×: the mode off wherever it comes from
  *   setRigor   the footer pulldown: a depth for the next question
  *   saveAt     write the changed selectors at a scope (the dialog)
- *   arm        arm or disarm Exhaustive for the next question
+ *   arm        arm or disarm Exhaustive for the next question, with its
+ *              limits on child conversations
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useChatContext } from '../context/ChatContext';
 import { useProject } from '../context/ProjectContext';
 import {
-  DEFAULTS, RESEARCH_MODE_CHANGED_EVENT, armExhaustive, armOverlay, armedOverlay,
+  DEFAULTS, LIMIT_KEYS, RESEARCH_MODE_CHANGED_EVENT, armExhaustive, armOverlay, armedOverlay,
   changedSelectors, coerce, layerPatch, nonDefaultKeys, planChoice, resolveResearchMode,
   selectorSources, withoutKeys,
-  type ModeSource, type ResearchSelectors, type Rigor, type SelectorKey,
+  type ModeSource, type ResearchLimits, type ResearchSelectors, type Rigor, type SelectorKey,
 } from '../utils/researchMode';
 
 export type ResearchScope = 'server' | 'project' | 'folder' | 'conversation';
@@ -38,7 +39,7 @@ export interface ResearchModeHandle {
   turnOff: () => Promise<void>;
   setRigor: (rigor: Rigor) => Promise<void>;
   saveAt: (scope: ResearchScope, next: ResearchSelectors) => Promise<void>;
-  arm: (on: boolean) => void;
+  arm: (on: boolean, limits?: ResearchLimits) => void;
 }
 
 export function useResearchMode(): ResearchModeHandle {
@@ -125,8 +126,8 @@ export function useResearchMode(): ResearchModeHandle {
   }, [layersFor, resolveFor, currentConversationId, currentProject,
       setConversationResearchPreference, updateFolder, updateProject]);
 
-  const arm = useCallback((on: boolean) => {
-    armExhaustive(currentConversationId, on);
+  const arm = useCallback((on: boolean, limits?: ResearchLimits) => {
+    armExhaustive(currentConversationId, on, limits);
   }, [currentConversationId]);
 
   // A choice from the mode button.  Only what is kept is saved on the
@@ -154,9 +155,11 @@ export function useResearchMode(): ResearchModeHandle {
     const cid = currentConversationId;
     const l = layersFor(cid);
     const current = { ...resolveFor(cid), ...(armedOverlay(cid) ?? {}) };
-    const keys = nonDefaultKeys(current);
+    const off = nonDefaultKeys(current);
     armOverlay(cid, null);
-    if (keys.length === 0) return;
+    if (off.length === 0) return;
+    // The limits on child conversations go with the mode.
+    const keys = [...off, ...LIMIT_KEYS];
     const conv = withoutKeys(l.conversation, keys);
     if (conv !== undefined && cid) setConversationResearchPreference(cid, conv);
     const folder = withoutKeys(l.folderPref, keys);
@@ -177,6 +180,8 @@ export function useResearchMode(): ResearchModeHandle {
     const cid = currentConversationId;
     if (rigor === 'exhaustive' || !cid) return;
     const held = armedOverlay(cid) ?? {};
+    // An armed Exhaustive is replaced, its limits with it.
+    if (held.rigor === 'exhaustive') for (const k of LIMIT_KEYS) delete held[k];
     if (rigor === resolveFor(cid).rigor) delete held.rigor;
     else held.rigor = rigor;
     armOverlay(cid, held);

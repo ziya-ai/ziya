@@ -26,8 +26,8 @@ turn.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Dict, Iterable, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from app.utils.logging_utils import logger
 
@@ -48,6 +48,19 @@ PREFERENCE_FIELD = "researchPreference"
 # never by the UI.
 CHILD_FIELD = "researchContext"
 CHILD_OF = ("deep", "exhaustive")
+# Limits on child conversations at deep and exhaustive rigor, set under
+# Customize beside Send.  They travel and are saved with the selectors, as
+# strings.  ``levels`` is enforced (chat_spawn refuses a level past it); the
+# other two are prompt guidance.  0 for perRound or rounds means no limit.
+LIMITS: Dict[str, tuple] = {"levels": (1, 5), "perRound": (0, 16), "rounds": (0, 8)}
+DEFAULT_LIMITS: Dict[str, Dict[str, int]] = {
+    "deep": {"levels": 1, "perRound": 6, "rounds": 2},
+    "exhaustive": {"levels": 5, "perRound": 0, "rounds": 0},
+}
+DEEP_MAX_LEVELS = 3
+_LIMIT_FIELD = {"levels": "levels", "perRound": "per_round", "rounds": "rounds"}
+# In CHILD_FIELD: levels of children the conversation may still start.
+LEVELS_LEFT = "levelsLeft"
 
 # Shipped presets.  No preset selects exhaustive.
 PRESETS: Dict[str, Dict[str, str]] = {
@@ -70,6 +83,12 @@ class ResearchMode:
     # "deep" / "exhaustive" when this conversation is one avenue of such an
     # investigation (CHILD_FIELD); "" otherwise.
     child_of: str = ""
+    # Limits on child conversations (LIMITS).  None: the rigor's default.
+    levels: Optional[int] = None
+    per_round: Optional[int] = None
+    rounds: Optional[int] = None
+    # On a child (child_of set): levels of children it may still start.
+    levels_left: Optional[int] = None
 
     @property
     def is_default(self) -> bool:
@@ -79,14 +98,46 @@ class ResearchMode:
         return {"rigor": self.rigor, "evidence": self.evidence,
                 "posture": self.posture, "output": self.output}
 
+    def limits(self) -> Dict[str, int]:
+        """Children per round, rounds and levels of children this turn works
+        to.  On a child, ``levels`` is what it may still start."""
+        rigor = self.child_of or self.rigor
+        out = dict(DEFAULT_LIMITS.get(rigor, DEFAULT_LIMITS["deep"]))
+        for key, attr in _LIMIT_FIELD.items():
+            if getattr(self, attr) is not None:
+                out[key] = getattr(self, attr)
+        if rigor == "deep":
+            out["levels"] = min(out["levels"], DEEP_MAX_LEVELS)
+        if self.child_of:
+            # A record from before levels were a setting carries no count: a
+            # deep child could not spawn, an exhaustive one had the system cap.
+            out["levels"] = (self.levels_left if self.levels_left is not None
+                             else 0 if self.child_of == "deep" else DEFAULT_LIMITS["exhaustive"]["levels"])
+        return out
+
     def to_dict(self) -> Dict[str, str]:
         out = self.selectors()
+        for key, attr in _LIMIT_FIELD.items():
+            if getattr(self, attr) is not None:
+                out[key] = str(getattr(self, attr))
         if self.child_of:
             out["childOf"] = self.child_of
+        if self.levels_left is not None:
+            out[LEVELS_LEFT] = str(self.levels_left)
         return out
 
 
 DEFAULT_MODE = ResearchMode()
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
 
 
 def coerce(raw: Any, *, saved: bool = False) -> Dict[str, str]:
@@ -106,6 +157,10 @@ def coerce(raw: Any, *, saved: bool = False) -> Dict[str, str]:
         if saved and value in UNSAVED.get(key, ()):
             continue
         out[key] = value
+    for key, (low, high) in LIMITS.items():
+        number = _as_int(raw.get(key))
+        if number is not None and low <= number <= high:
+            out[key] = str(number)
     return out
 
 
@@ -117,9 +172,13 @@ def resolve(request: Any = None, *layers: Any) -> ResearchMode:
     for source in sources:
         for key, value in source.items():
             picked.setdefault(key, value)
+    selectors = {key: picked.get(key, DEFAULTS[key]) for key in SELECTORS}
+    limits = {_LIMIT_FIELD[key]: int(picked[key]) for key in LIMITS if key in picked}
     child_of = request.get("childOf") if isinstance(request, dict) else None
-    return ResearchMode(**{**DEFAULTS, **picked},
-                        child_of=child_of if child_of in CHILD_OF else "")
+    if child_of not in CHILD_OF:
+        return ResearchMode(**selectors, **limits)
+    return ResearchMode(**selectors, **limits, child_of=child_of,
+                        levels_left=_as_int(request.get(LEVELS_LEFT)))
 
 
 def from_request(raw: Any) -> Optional[ResearchMode]:
@@ -158,11 +217,14 @@ def mode_for_record(raw: Dict[str, Any], project: Any, project_id: Optional[str]
     mode = resolve(carried, *record_layers(raw, project, project_id))
     ctx = raw.get(CHILD_FIELD)
     parent = ctx.get("parentRigor") if isinstance(ctx, dict) else None
-    if parent == "deep":
-        return ResearchMode(**{**mode.selectors(), "rigor": "standard"}, child_of="deep")
-    if parent == "exhaustive":
-        return ResearchMode(**{**mode.selectors(), "rigor": "exhaustive"}, child_of="exhaustive")
-    return mode
+    if parent not in CHILD_OF:
+        return mode
+    given = coerce(ctx)
+    return replace(
+        mode, rigor="standard" if parent == "deep" else "exhaustive", child_of=parent,
+        levels_left=_as_int(ctx.get(LEVELS_LEFT)),
+        per_round=int(given["perRound"]) if "perRound" in given else mode.per_round,
+        rounds=int(given["rounds"]) if "rounds" in given else mode.rounds)
 
 
 def child_context(parent_mode: Any) -> Optional[Dict[str, str]]:
@@ -302,17 +364,46 @@ The harness reads your draft answer against this before the turn may end and
 returns it to you with the open items listed.
 """
 
-_DEEP_CHILD_LIMITS = """\
-At deep rigor: at most 6 reporting children per round and 2 rounds. Your
-children cannot start children of their own; each reports what it found in
-its avenue and recommends further avenues. You decide whether a second
-round is worth it, and say why for each recommendation you do not pursue.
-"""
 
-_EXHAUSTIVE_CHILD_LIMITS = """\
-For this question there is no limit on children or rounds beyond the
-system's own caps, and your children may start children of their own.
-"""
+def _per_round(count: int) -> str:
+    return (f"up to {count} reporting children per round" if count
+            else "no limit on reporting children per round")
+
+
+def _child_limits(mode: "ResearchMode") -> str:
+    """The limits paragraph of the deep and exhaustive blocks."""
+    lim = mode.limits()
+    levels, rounds = lim["levels"], lim["rounds"]
+    if levels <= 0:
+        return ("You cannot start child conversations from here: the levels of children this\n"
+                "investigation allows are used. Close what you can yourself and recommend the\n"
+                "rest in your report.\n")
+    turns = f"up to {rounds} round{'' if rounds == 1 else 's'}" if rounds else "no limit on rounds"
+    head = f"At {mode.rigor} rigor: {_per_round(lim['perRound'])} and {turns}, within the\nsystem's own caps. "
+    if levels == 1:
+        head += ("Your children cannot start children of their own; each reports\n"
+                 "what it found in its avenue and recommends further avenues. ")
+    else:
+        head += (f"Your children may start children of their own: up to {levels} levels\n"
+                 "of children below this conversation, and chat_spawn refuses a level past that.\n"
+                 "Each child reports to the conversation that started it and recommends the\n"
+                 "avenues it did not take. ")
+    return head + ("You decide whether a further round is worth\n"
+                   "it, and say why for each recommendation you do not pursue.\n")
+
+
+def _child_spawn(mode: "ResearchMode") -> str:
+    """Rule 4 of the deep child's block."""
+    lim = mode.limits()
+    left = lim["levels"]
+    if left <= 0:
+        return "You cannot start child conversations."
+    below = ("They cannot start children of their own." if left == 1
+             else f"Up to {left} levels of children may run below you.")
+    return ("You may hand separable parts of your avenue to child conversations of your\n"
+            f"   own: chat_spawn with report=true, {_per_round(lim['perRound'])}. End your turn\n"
+            "   after starting them; you are resumed with their reports and report then.\n"
+            f"   {below}")
 
 _EXHAUSTIVE_EXTRA = """\
 RIGOR FOR THIS QUESTION: EXHAUSTIVE. Everything under DEEP applies, with no
@@ -341,7 +432,7 @@ avenue in the instruction below and is waiting for your report.
    data that belong to other teams, vendors or upstream projects.
 3. Outside that avenue, do not pursue. List what you noticed under
    RECOMMENDED FURTHER AVENUES, each with one line on what it could change.
-4. You cannot start child conversations.
+4. {CHILD_SPAWN}
 5. Report in this order: findings; the evidence for each (file and line,
    command, query); blocked items with reasons; recommended further avenues.
 The harness reads your draft against rule 1 before the turn may end.
@@ -423,13 +514,13 @@ def system_prefix(mode: Optional[ResearchMode]) -> str:
         return ""
     parts = []
     if mode.child_of == "deep":
-        parts.append(_DEEP_CHILD)
+        parts.append(_DEEP_CHILD.replace("{CHILD_SPAWN}", _child_spawn(mode)))
     elif mode.rigor == "quick":
         parts.append(_QUICK)
     elif mode.rigor == "deep":
-        parts.append(_DEEP.replace("{CHILD_LIMITS}", _DEEP_CHILD_LIMITS))
+        parts.append(_DEEP.replace("{CHILD_LIMITS}", _child_limits(mode)))
     elif mode.rigor == "exhaustive":
-        parts.extend([_DEEP.replace("{CHILD_LIMITS}", _EXHAUSTIVE_CHILD_LIMITS), _EXHAUSTIVE_EXTRA])
+        parts.extend([_DEEP.replace("{CHILD_LIMITS}", _child_limits(mode)), _EXHAUSTIVE_EXTRA])
         if mode.child_of == "exhaustive":
             parts.append(_EXHAUSTIVE_CHILD)
     for table, value in ((_EVIDENCE, mode.evidence), (_POSTURE, mode.posture),

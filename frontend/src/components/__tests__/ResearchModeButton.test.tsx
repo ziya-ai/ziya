@@ -51,8 +51,8 @@ describe('ResearchModeButton', () => {
         openMenu();
         expect(screen.getByTestId('research-preset-exhaustive')).toBeInTheDocument();
         fireEvent.click(screen.getByTestId('research-preset-Quick take'));
-        // keepAll false; a restricted Action is still kept by itself.
-        expect(mockHandle.choose).toHaveBeenCalledWith(PRESETS['Quick take'], false, true);
+        // Nothing is kept, its Look only included.
+        expect(mockHandle.choose).toHaveBeenCalledWith(PRESETS['Quick take'], false, false);
     });
 
     it('opens with the box checked when this conversation keeps a mode', () => {
@@ -60,7 +60,7 @@ describe('ResearchModeButton', () => {
         render(<ResearchModeButton />);
         openMenu();
         fireEvent.click(screen.getByTestId('research-preset-Deep dive'));
-        expect(mockHandle.choose).toHaveBeenCalledWith(PRESETS['Deep dive'], true, true);
+        expect(mockHandle.choose).toHaveBeenCalledWith(PRESETS['Deep dive'], true, false);
     });
 
     it('Customize shows each selector with three values', () => {
@@ -71,7 +71,42 @@ describe('ResearchModeButton', () => {
             expect(screen.getByTestId(`research-custom-${key}`)).toBeInTheDocument();
         }
         fireEvent.click(screen.getByText('Look only'));
-        expect(mockHandle.choose).toHaveBeenCalledWith({ ...DEFAULTS, posture: 'investigate' }, false, true);
+        expect(mockHandle.choose).toHaveBeenCalledWith({ ...DEFAULTS, posture: 'investigate' }, false, false);
+    });
+
+    it('at Deep, Customize shows the child limits as "up to", and a step is a choice', () => {
+        mockHandle.mode = { ...DEFAULTS, rigor: 'deep' };
+        render(<ResearchModeButton />);
+        openMenu();
+        fireEvent.click(screen.getByTestId('research-customize'));
+        expect(screen.getByTestId('research-limit-row-perRound')).toHaveTextContent(/Per round\s*up to/);
+        expect(screen.getByTestId('research-limit-perRound')).toHaveTextContent(/^6$/);
+        expect(screen.getByTestId('research-limit-levels')).toHaveTextContent(/^1$/);
+        expect(screen.getByTestId('research-limits')).toHaveTextContent('cannot start their own');
+        expect(screen.getByTestId('research-limit-levels-dec')).toBeDisabled();
+        expect(screen.queryByTestId('research-limits-reset')).toBeNull();        // nothing to reset
+        fireEvent.click(screen.getByTestId('research-limit-levels-inc'));
+        expect(mockHandle.choose).toHaveBeenLastCalledWith({ ...DEFAULTS, rigor: 'deep', levels: '2' }, false, false);
+    });
+
+    it('a limit stepped back to its default is dropped, and Reset clears them all', () => {
+        mockHandle.mode = { ...DEFAULTS, rigor: 'deep', levels: '2', perRound: '4' };
+        render(<ResearchModeButton />);
+        openMenu();
+        fireEvent.click(screen.getByTestId('research-customize'));
+        expect(screen.getByTestId('research-limits')).toHaveTextContent('up to 2 levels down');
+        fireEvent.click(screen.getByTestId('research-limit-levels-dec'));
+        expect(mockHandle.choose).toHaveBeenLastCalledWith({ ...DEFAULTS, rigor: 'deep', perRound: '4' }, false, false);
+        fireEvent.click(screen.getByTestId('research-limits-reset'));
+        expect(mockHandle.choose).toHaveBeenLastCalledWith({ ...DEFAULTS, rigor: 'deep' }, false, false);
+    });
+
+    it('no child limits below Deep', () => {
+        render(<ResearchModeButton />);
+        openMenu();
+        fireEvent.click(screen.getByTestId('research-customize'));
+        expect(screen.getByTestId('research-custom-rigor')).toBeInTheDocument();   // control: the view is open
+        expect(screen.queryByTestId('research-limits')).toBeNull();
     });
 
     it('the Action box appears for a restricted Action and can be unchecked', () => {
