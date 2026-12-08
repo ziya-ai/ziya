@@ -671,6 +671,15 @@ class RecallImageTool(BaseMCPTool):
             pass
 
         content = image_recall.retrieve(handle, scope=scope)
+        label = image_recall.describe(handle) or ""
+        if content is None:
+            # Not in memory (restart, 6 h limit, a later turn): the image
+            # saved for the transcript (app/utils/image_store.py).
+            import asyncio
+            from app.utils import image_store
+            saved = await asyncio.to_thread(image_store.recall_blocks, handle, scope)
+            if saved is not None:
+                content, label = saved
         if content is None:
             # Expiry is a normal outcome, so say what it does and does not
             # imply.  Without this the model can read a miss as evidence
@@ -685,7 +694,6 @@ class RecallImageTool(BaseMCPTool):
             )
 
         logger.info("🖼️ recall_image: served %s", handle)
-        label = image_recall.describe(handle) or ""
         note = (
             f"Recalled image {handle} — the original pixels, not a re-render."
             + (f" Originally described as: {label}" if label else "")

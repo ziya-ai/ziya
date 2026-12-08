@@ -46,6 +46,8 @@ export interface ToolPart {
   syntax?: string;
   /** Base64 data URI for an inline rendered image (diagram_render). */
   imageData?: string;
+  /** An image saved on the server and shown by URL (app/utils/image_store.py). */
+  imageRef?: { id: string; url: string };
   /** Server-issued receipt, kept independently of output formatting. */
   retainedResult?: { handle: string; total_chars: number; sha256: string; notice: string };
 }
@@ -75,8 +77,18 @@ export function toolPartFromEvent(
     verificationError: event.verification_error,
     syntax: event.syntax,
     imageData: event.image_data,
+    imageRef: event.image_ref,
     retainedResult: event.retained_result,
   };
+}
+
+/** The only URL shape accepted for a referenced image: it goes into an
+ *  attribute of the message text. */
+const IMAGE_REF_URL = /^\/api\/chat-images\/[A-Za-z0-9_-]+\/img-[0-9a-f]{16}\?size=view$/;
+
+export function imageRefUrl(ref: unknown): string | undefined {
+  const url = (ref as { url?: unknown } | null | undefined)?.url;
+  return typeof url === 'string' && IMAGE_REF_URL.test(url) ? url : undefined;
 }
 
 /** First line of a show_document body (app/utils/show_document.py). */
@@ -256,7 +268,7 @@ export function renderToolPart(part: ToolPart, contentSoFar: string): RenderedTo
   }
 
   const inputForFormatter = part.args || storedInput;
-  const imageDataUri: string | undefined = part.imageData;
+  const imageDataUri: string | undefined = imageRefUrl(part.imageRef) ?? part.imageData;
 
   const formatted = formatMCPOutput(toolName, displayContent, inputForFormatter, {
     showInput: false,

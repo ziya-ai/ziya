@@ -787,6 +787,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         should_display = is_verified or (not verification_error)
         if should_display:
             _image_data_uri = None
+            _image_ref = None
             if isinstance(result_text, list):
                 _display_parts = [b.get('text', '') for b in result_text if b.get('type') == 'text']
                 _display_str = ' '.join(_display_parts) or f"[Image from {ctx.tool_name}]"
@@ -795,11 +796,18 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                         _src = _block.get('source', {})
                         if _src.get('type') == 'base64' and _src.get('data'):
                             _media = _src.get('media_type', 'image/png')
-                            # The transcript's copy is bounded: the URI becomes
-                            # part of the message text (app/utils/display_image.py).
-                            from app.utils.display_image import display_data_uri
-                            _image_data_uri = await asyncio.to_thread(
-                                display_data_uri, _media, _src['data'])
+                            # Saved once and shown by URL, so the message text
+                            # carries no image bytes (app/utils/image_store.py).
+                            from app.utils import image_store
+                            _image_ref = await asyncio.to_thread(
+                                image_store.put, ctx.conversation_id, _media,
+                                _src['data'], _display_str)
+                            if _image_ref is None:
+                                # No conversation, or the save failed: a bounded
+                                # inline copy (app/utils/display_image.py).
+                                from app.utils.display_image import display_data_uri
+                                _image_data_uri = await asyncio.to_thread(
+                                    display_data_uri, _media, _src['data'])
                             break
             else:
                 _display_str = result_text
@@ -822,6 +830,7 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                 'is_internal': ctx.actual_tool_name in ctx.internal_tool_names,
                 **({'retained_result': _retained_result} if _retained_result and _document_display is None else {}),
                 **({'image_data': _image_data_uri} if isinstance(result_text, list) and _image_data_uri else {}),
+                **({'image_ref': _image_ref} if _image_ref else {}),
             }
         else:
             logger.warning(f"🔐 SECURITY: Suppressed unverified result from display: {ctx.actual_tool_name}")

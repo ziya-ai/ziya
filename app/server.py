@@ -2043,6 +2043,10 @@ app.include_router(diagram_router)
 from app.routes.dataset_routes import router as dataset_router
 app.include_router(dataset_router)
 
+# Rendered images of a conversation, shown by URL (app/utils/image_store.py)
+from app.routes.chat_image_routes import router as chat_image_router
+app.include_router(chat_image_router)
+
 # Header update chip: newer installed version, restart into it
 from app.routes.update_routes import router as update_router
 app.include_router(update_router)

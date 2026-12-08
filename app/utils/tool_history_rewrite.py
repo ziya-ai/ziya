@@ -157,12 +157,39 @@ INLINE_IMAGE_NOTE = (
     "Re-run the render tool if you need to look again.]"
 )
 
+# An image shown by reference (app/utils/image_store.py): the tag names the
+# image's id, which recall_image takes as a handle.
+_IMAGE_REF_MARK = "/api/chat-images/"
+_IMAGE_REF_RE = re.compile(
+    r'<img\b[^>]*?\bsrc=["\']/api/chat-images/[^"\'/]+/(img-[0-9a-f]{16})'
+    r'[^"\']*["\'][^>]*?>',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def image_ref_note(image_id: str) -> str:
+    return (
+        f"[Ziya: rendered image {image_id}, not shown on replay. You saw it "
+        "in the turn it was produced and any conclusion you drew from it "
+        "then stands. To look again, call recall_image with "
+        f"handle=\"{image_id}\": the same pixels, not a re-render.]"
+    )
+
 
 def elide_inline_images(text: str) -> str:
-    """Replace every inline ``data:image`` <img> tag with a short note."""
-    if not text or "data:image" not in text:
+    """Replace every rendered-image <img> tag with a short note."""
+    if not text:
         return text
-    return _INLINE_IMAGE_RE.sub(INLINE_IMAGE_NOTE, text)
+    if _IMAGE_REF_MARK in text:
+        text = _IMAGE_REF_RE.sub(lambda m: image_ref_note(m.group(1)), text)
+    return _INLINE_IMAGE_RE.sub(INLINE_IMAGE_NOTE, text) if "data:image" in text else text
+
+
+def image_ref_ids(text: Any) -> List[str]:
+    """Ids of the images a message shows by reference, in order."""
+    if not isinstance(text, str) or _IMAGE_REF_MARK not in text:
+        return []
+    return [m.group(1) for m in _IMAGE_REF_RE.finditer(text)]
 
 
 # A Context Size Notice persisted into an assistant message by older builds
@@ -1092,7 +1119,8 @@ def rewrite_tool_history(history: List[Any],
         # (and the existing kill-switch test) can rely on ``is``.
         if not any(
             isinstance(m, dict) and m.get("type") in _ASSISTANT_TYPES
-            and "data:image" in str(m.get("content", ""))
+            and any(mark in str(m.get("content", ""))
+                    for mark in ("data:image", _IMAGE_REF_MARK))
             for m in history
         ):
             return history
