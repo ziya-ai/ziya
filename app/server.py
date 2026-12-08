@@ -775,6 +775,15 @@ async def lifespan(app: FastAPI):
     _main_event_loop = asyncio.get_running_loop()
     _set_folder_service_event_loop(_main_event_loop)
 
+    # Shorter GIL switch interval: with the default 5 ms, every file call on
+    # the event loop waits up to 5 ms whenever any thread is CPU-bound
+    # (app/utils/gil_tuning.py).
+    try:
+        from app.utils.gil_tuning import tighten_switch_interval
+        tighten_switch_interval()
+    except Exception as e:  # noqa: BLE001 — tuning must never block startup
+        app_logger.debug(f"GIL switch interval left at its default: {e}")
+
     # In-process stack dump on SIGUSR1: `kill -USR1 <pid>` writes every
     # thread's Python stack to stderr.  This is the py-spy substitute for
     # attributing a stall: py-spy's ptrace attach segfaulted the server on
