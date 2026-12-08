@@ -676,18 +676,24 @@ class ServerTurnWriter:
                 await asyncio.shield(inflight)
             except Exception:  # noqa: BLE001 -- _persist logs its own failures
                 pass
-        await asyncio.shield(asyncio.to_thread(
-            self._persist, *self._snapshot("complete"), True))
-        self.message_id = segment
-        self._written = False
-        self.asm.content = ""
-        self._last_checkpoint = 0.0
+        try:
+            await asyncio.shield(_on_save_pool(
+                self._persist, *self._snapshot("complete"), True))
+        finally:
+            # Also when the turn is stopped while the save runs: the save is
+            # shielded and finishes, so the response is a finished message.
+            # Left on the first message, the closing save rewrote it as
+            # "stopped" whenever Stop arrived before this coroutine resumed.
+            self.message_id = segment
+            self._written = False
+            self.asm.content = ""
+            self._last_checkpoint = 0.0
 
     async def _finish(self, how: str) -> None:
         self._closing = True
         snap = self._snapshot(self._end_status(how))
         try:
-            await asyncio.shield(asyncio.to_thread(self._persist, *snap))
+            await asyncio.shield(_on_save_pool(self._persist, *snap))
         except asyncio.CancelledError:
             # Cancelled a second time while saving.  The shielded write is
             # still running; do not start another.

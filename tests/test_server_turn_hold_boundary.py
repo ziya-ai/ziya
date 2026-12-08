@@ -18,6 +18,7 @@ Real records, the real relay and the real writer; only the model stream is
 replaced.
 """
 import asyncio
+import time
 
 import app.agents.chat_turn_relay as relay
 from app.utils import server_turn as st
@@ -97,6 +98,33 @@ async def test_stopping_during_the_hold_leaves_the_response_finished(env):
     assert await relay.cancel_turn(dst) is True
     await wait_done(dst)
     (only,) = _answer(dst)                                            # no empty second message
+    assert only["content"] == "answer with a diff"
+    assert only["turnStatus"] == "complete" and only["heldForApply"] is True
+
+
+async def test_stop_arriving_as_the_hold_save_returns_keeps_the_response_finished(env, monkeypatch):
+    """Stop lands after the hold's save is on disk and before the writer
+    resumes.  The closing save then rewrote the finished message as
+    ``stopped``; the test above hit that window in 3 of 12 runs."""
+    src, dst = env
+    loop = asyncio.get_running_loop()
+    real = st.ServerTurnWriter._persist
+    stops = []
+
+    def persist(self, seq, content, status, error, held=False):
+        real(self, seq, content, status, error, held)
+        if held:
+            # Still on the worker thread: the writer has not resumed yet.
+            stops.append(asyncio.run_coroutine_threadsafe(relay.cancel_turn(dst), loop).result(3))
+            time.sleep(0.05)                    # the cancellation reaches the writer first
+
+    monkeypatch.setattr(st.ServerTurnWriter, "_persist", persist)
+    gate = asyncio.Event()
+    await submit(src, dst, [text("answer with a diff"), waiting(), text("never")], {},
+                 gate=gate, gate_after=2)
+    await wait_done(dst)
+    assert stops == [True]                      # the stop was delivered inside the window
+    (only,) = _answer(dst)
     assert only["content"] == "answer with a diff"
     assert only["turnStatus"] == "complete" and only["heldForApply"] is True
 
