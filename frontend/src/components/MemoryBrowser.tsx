@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../utils/mouseDrag';
 /**
  * MemoryBrowser — Interactive memory inspection and management UI.
  *
@@ -215,15 +216,16 @@ const KnowledgeGraph: React.FC<{
   const { nodes, links } = graphRef.current;
   const nodeMap = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes, tick]);
 
+  const detachDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { detachDragRef.current?.(); }, []);
   const handleMouseDown = (nodeId: string, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    detachDragRef.current?.();
     e.preventDefault();
     const node = nodeMap.get(nodeId);
     if (!node) return;
     node.pinned = true;
     dragRef.current = { nodeId, offsetX: e.clientX - node.x, offsetY: e.clientY - node.y };
-  };
-
-  useEffect(() => {
     const handleMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
       const node = nodeMap.get(dragRef.current.nodeId);
@@ -242,10 +244,9 @@ const KnowledgeGraph: React.FC<{
         dragRef.current = null;
       }
     };
-    window.addEventListener('mousemove', handleMove);
-    window.addEventListener('mouseup', handleUp);
-    return () => { window.removeEventListener('mousemove', handleMove); window.removeEventListener('mouseup', handleUp); };
-  }, [nodeMap]);
+    const detach = listenMouseDrag(handleMove, handleUp, handleUp);
+    detachDragRef.current = () => { detach(); handleUp(); };
+  };
 
   if (nodes.length === 0) {
     return (

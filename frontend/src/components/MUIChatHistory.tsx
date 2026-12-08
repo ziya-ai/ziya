@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../utils/mouseDrag';
 import React, { useState, useCallback, useEffect, useLayoutEffect, memo, useRef, useMemo } from 'react';
 import { anchoredScrollOffset, ChatListAnchor } from '../utils/chatListAnchor';
 import { FixedSizeList, ListProps as ReactWindowListProps } from 'react-window';
@@ -1676,13 +1677,26 @@ const MUIChatHistory = () => {
     target?: string;
   } | null>(null);
   // True from the moment a drop begins until the next drag starts.  The
-  // move awaits before isDragging flips false, and during that await the
-  // still-attached mousemove/scroll handlers hold a stale closure in which
+  // listeners may hold the previous render until React commits, so the
+  // still-attached mousemove/scroll handlers can hold a closure in which
   // isDragging is true and ghostElement is non-null, so a pointer move or
   // the move's own re-render scrolling the list redrew the "Drop inside
   // folder" highlight after the drop.  A ref is read live, not from the
   // closure, so the handlers can see the drop has already happened.
   const dragSettlingRef = useRef(false);
+  const dragSelectRef = useRef<string | null>(null);
+  const pendingPressRef = useRef<(() => void) | null>(null);
+  const clearDragVisuals = useCallback(() => {
+    document.getElementById('mui-drag-ghost')?.remove();
+    document.querySelectorAll('.drop-insertion-line').forEach(el => el.remove());
+    document.querySelectorAll<HTMLElement>('[data-node-id], [data-root-drop-zone]').forEach(el => {
+      el.style.backgroundColor = ''; el.style.border = ''; el.style.borderBottom = '';
+      el.style.opacity = ''; el.style.boxShadow = '';
+    });
+    if (dragSelectRef.current !== null) document.body.style.userSelect = dragSelectRef.current;
+    dragSelectRef.current = null;
+    dropContextRef.current = null;
+  }, []);
 
   // Custom drag state to replace HTML5 drag and drop
   const [customDragState, setCustomDragState] = useState<{
@@ -2198,6 +2212,15 @@ const MUIChatHistory = () => {
     }
   }, [folders, updateFolder]);
 
+  const cancelCustomDrag = useCallback(() => {
+    dragSettlingRef.current = true;
+    clearDragVisuals();
+    setCustomDragState({
+      isDragging: false, draggedNodeId: null, draggedNodeType: null,
+      ghostElement: null, draggedText: '',
+    });
+  }, [clearDragVisuals]);
+
   const startCustomDrag = useCallback((nodeId: string, nodeType: 'folder' | 'conversation', text: string) => {
     const ghostElement = createDragGhost(text);
 
@@ -2218,87 +2241,28 @@ const MUIChatHistory = () => {
     });
 
     // Suppress native text selection while dragging
+    dragSelectRef.current = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
   }, [createDragGhost]);
 
   const endCustomDrag = useCallback(async (dropTargetId?: string | undefined, insertionContext?: { type: string; targetNodeId?: string }) => {
-    if (!customDragState.isDragging || !customDragState.draggedNodeId) return;
+    if (dragSettlingRef.current || !customDragState.isDragging || !customDragState.draggedNodeId) return;
     dragSettlingRef.current = true;
-    // Clear all visual feedback
-    document.querySelectorAll<HTMLElement>('[data-node-id]').forEach((item) => {
-      if (item instanceof HTMLElement) {
-        item.style.backgroundColor = '';
-        item.style.border = '';
-        item.style.opacity = '1';
-        item.style.boxShadow = '';
-      }
-    });
-
-    // Remove insertion lines
-    document.querySelectorAll('.drop-insertion-line').forEach(line => {
-      line.remove();
-    });
-
-    if (dropTargetId && dropTargetId !== customDragState.draggedNodeId) {
-      try {
-        if (customDragState.draggedNodeType === 'conversation') {
-          const targetFolderId = dropTargetId.startsWith('conv-') ? null : dropTargetId;
-          console.log('🔍 FOLDER ID LOGIC:', {
-            dropTargetId,
-            startsWithConv: dropTargetId?.startsWith('conv-'),
-            targetFolderId
-          });
-          console.log('📝 Moving conversation:', customDragState.draggedNodeId, 'to folder:', targetFolderId);
-          await handleMoveConversation(customDragState.draggedNodeId, targetFolderId);
-        } else if (customDragState.draggedNodeType === 'folder') {
-          const targetParentId = dropTargetId.startsWith('conv-') ? null : dropTargetId;
-          await handleMoveFolder(customDragState.draggedNodeId, targetParentId, insertionContext);
-        }
-      } catch (error) {
-        console.error('Drop error:', error);
-        message.error('Failed to move item');
-      }
-    }
-
-    // Handle the case where dropTargetId is undefined (root level drop)
-    if (dropTargetId === undefined) {
+    // Capture remains in this closure; retire the gesture before awaiting I/O.
+    cancelCustomDrag();
+    try {
+      if (dropTargetId === customDragState.draggedNodeId) return;
+      const parentId = dropTargetId?.startsWith('conv-') ? null : (dropTargetId ?? null);
       if (customDragState.draggedNodeType === 'conversation') {
-        await handleMoveConversation(customDragState.draggedNodeId, null);
-      } else if (customDragState.draggedNodeType === 'folder') {
-        await handleMoveFolder(customDragState.draggedNodeId, null, insertionContext);
+        await handleMoveConversation(customDragState.draggedNodeId, parentId);
+      } else {
+        await handleMoveFolder(customDragState.draggedNodeId, parentId, insertionContext);
       }
+    } catch (error) {
+      console.error('Drop error:', error);
+      message.error('Failed to move item');
     }
-
-    // Cleanup (always runs, regardless of success or failure)
-    if (customDragState.ghostElement && customDragState.ghostElement.parentNode) {
-      customDragState.ghostElement.remove();
-    }
-
-    // Final cleanup of any remaining visual artifacts
-    document.querySelectorAll<HTMLElement>('[data-node-id]').forEach((item) => {
-      if (item instanceof HTMLElement) {
-        item.style.backgroundColor = '';
-        item.style.border = '';
-      }
-    });
-
-    // Final cleanup of insertion lines
-    document.querySelectorAll('.drop-insertion-line').forEach(line => {
-      line.remove();
-    });
-
-    // Restore native text selection
-    document.body.style.userSelect = '';
-    dropContextRef.current = null;
-
-    setCustomDragState({
-      isDragging: false,
-      draggedNodeId: null,
-      draggedNodeType: null,
-      ghostElement: null,
-      draggedText: ''
-    });
-  }, [customDragState, handleMoveConversation, handleMoveFolder]);
+  }, [customDragState, handleMoveConversation, handleMoveFolder, cancelCustomDrag]);
 
   // Global mouse tracking for custom drag
   useEffect(() => {
@@ -2307,26 +2271,6 @@ const MUIChatHistory = () => {
     // mousemove, so without this the insertion line freezes on the row it
     // was anchored to and visibly detaches once that row scrolls away.
     const lastMousePos = { x: -1, y: -1 };
-    const handleMouseLeave = (e: MouseEvent) => {
-      // Check if mouse left the chat history panel
-      const chatHistoryContainer = chatHistoryRef.current;
-      if (!chatHistoryContainer) return;
-
-      const rect = chatHistoryContainer.getBoundingClientRect();
-      const mouseX = e.clientX;
-      const mouseY = e.clientY;
-
-      // If mouse is outside the chat history panel bounds
-      if (mouseX < rect.left || mouseX > rect.right ||
-        mouseY < rect.top || mouseY > rect.bottom) {
-
-        if (customDragState.isDragging) {
-          console.log('🚫 Mouse left chat history panel - canceling drag operation');
-          endCustomDrag(); // Cancel drag without applying any changes
-        }
-      }
-    };
-
     const handleMouseMove = (e: MouseEvent) => {
       if (!customDragState.isDragging || !customDragState.ghostElement) return;
       // The drop has started; nothing may be drawn after it.
@@ -2490,6 +2434,7 @@ const MUIChatHistory = () => {
     };
 
     const handleMouseUp = (e: MouseEvent) => {
+      if (dragSettlingRef.current) return;
       if (customDragState.isDragging) {
         // Read from ref, not the DOM. The insertion line may have been
         // removed between the last mousemove and this mouseup (pointer
@@ -2533,6 +2478,13 @@ const MUIChatHistory = () => {
         // Check for root drop zone first
         const rootDropZone = elementBelow?.closest('[data-root-drop-zone]');
         const dropTarget = rootDropZone ? null : elementBelow?.closest('[data-node-id]');
+        // No hit is a cancellation, not an implicit move to root. Root
+        // moves remain available via the explicit zone or a root-level row.
+        if ((!rootDropZone && !dropTarget) ||
+            !chatHistoryRef.current?.contains(elementBelow ?? null)) {
+          cancelCustomDrag();
+          return;
+        }
 
         let targetNodeId: string | undefined;
         let insertionType = insertionContext?.type || 'below'; // Use captured context
@@ -2572,7 +2524,7 @@ const MUIChatHistory = () => {
           }
         }
 
-        // Handle the case where no target was found - this should be a root level drop
+        // A valid row may resolve to its root-level parent.
         if (targetNodeId === undefined) {
           console.log('🎯 No specific target found - treating as root level drop');
         }
@@ -2588,8 +2540,7 @@ const MUIChatHistory = () => {
     };
 
     if (customDragState.isDragging) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
+      const detach = listenMouseDrag(handleMouseMove, handleMouseUp, cancelCustomDrag);
 
             // Re-run hit detection when the list scrolls under a stationary
             // pointer. handleMouseMove only reads clientX/clientY and target
@@ -2600,6 +2551,7 @@ const MUIChatHistory = () => {
                 const target = document.elementFromPoint(lastMousePos.x, lastMousePos.y);
                 if (!target) return;
                 handleMouseMove({
+                    buttons: 1, // synthetic hit-test during an already-owned drag
                     clientX: lastMousePos.x,
                     clientY: lastMousePos.y,
                     target,
@@ -2608,8 +2560,7 @@ const MUIChatHistory = () => {
             treeEl?.addEventListener('scroll', handleScroll, { passive: true });
 
       return () => {
-        document.removeEventListener('mousemove', handleMouseMove);
-        document.removeEventListener('mouseup', handleMouseUp);
+        detach();
                 treeEl?.removeEventListener('scroll', handleScroll);
         // Backstop: a drop-position line drawn by a stale handler between
         // endCustomDrag's final sweep and this teardown has no other owner,
@@ -2618,52 +2569,13 @@ const MUIChatHistory = () => {
           .forEach(el => el.remove());
       };
     }
-  }, [customDragState, endCustomDrag, folders, conversations, pinnedFolders]);
+  }, [customDragState, endCustomDrag, cancelCustomDrag, folders, conversations, pinnedFolders]);
 
-  // Escape key cancels active drag
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && customDragState.isDragging) {
-        e.preventDefault();
-        console.log('⎋ ESC: Cancelling drag operation');
-
-        // Remove ghost element
-        if (customDragState.ghostElement) {
-          customDragState.ghostElement.remove();
-        }
-        // Clear all visual artifacts
-        document.querySelectorAll('.drop-insertion-line').forEach(line => line.remove());
-        document.querySelectorAll<HTMLElement>('[data-node-id]').forEach(item => {
-          item.style.backgroundColor = '';
-          item.style.border = '';
-          item.style.boxShadow = '';
-        });
-        document.body.style.userSelect = '';
-        dropContextRef.current = null;
-        setCustomDragState({
-          isDragging: false, draggedNodeId: null, draggedNodeType: null,
-          ghostElement: null, draggedText: ''
-        });
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [customDragState.isDragging, customDragState.ghostElement]);
-
-  // Cleanup on component unmount - critical for preventing ghost element leaks
-  useEffect(() => {
-    return () => {
-      // Force cleanup of any remaining drag artifacts on unmount
-      const ghostElement = document.getElementById('mui-drag-ghost');
-      if (ghostElement) {
-        console.log('🧹 UNMOUNT_CLEANUP: Removing orphaned ghost element');
-        ghostElement.remove();
-      }
-
-      // Clean up any remaining insertion lines
-      document.querySelectorAll('.drop-insertion-line').forEach(line => line.remove());
-    };
-  }, []); // Empty dependency array - only run on unmount
+  // A component can disappear while a press or drag is still active.
+  useEffect(() => () => {
+    pendingPressRef.current?.();
+    clearDragVisuals();
+  }, [clearDragVisuals]);
 
   // Toggle a folder's pin.  Written to the folder record, which
   // updateFolder saves locally and pushes to the server.
@@ -5266,6 +5178,7 @@ const MUIChatHistory = () => {
                   const container = chatHistoryRef.current;
                   if (!container || !container.contains(target)) return;
                   const startX = e.clientX, startY = e.clientY;
+                  pendingPressRef.current?.();
                   let down = true;
                   const detect = (me: MouseEvent) => {
                     if (!down) { document.removeEventListener('mousemove', detect); return; }
@@ -5281,9 +5194,9 @@ const MUIChatHistory = () => {
                       cleanup();
                     }
                   };
-                  const cleanup = () => { down = false; document.removeEventListener('mousemove', detect); document.removeEventListener('mouseup', cleanup); };
-                  document.addEventListener('mousemove', detect);
-                  document.addEventListener('mouseup', cleanup);
+                  const cleanup = () => { down = false; detach(); pendingPressRef.current = null; };
+                  const detach = listenMouseDrag(detect, cleanup, cleanup);
+                  pendingPressRef.current = cleanup;
                 };
 
                 return (

@@ -73,19 +73,18 @@ describe('drag-settling guard', () => {
  * old dragged id and no drop target, which is a move to root.
  */
 describe('drag listener lifecycle', () => {
-    const effect = between('// Global mouse tracking for custom drag', '// Escape key cancels active drag');
+    const effect = between('// Global mouse tracking for custom drag', '// A component can disappear');
 
     it('the effect returns a cleanup that detaches the document listeners', () => {
         const ret = effect.indexOf('return () => {');
         expect(ret).toBeGreaterThan(-1);
         const cleanup = effect.slice(ret);
-        expect(cleanup).toContain("document.removeEventListener('mouseup', handleMouseUp)");
-        expect(cleanup).toContain("document.removeEventListener('mousemove', handleMouseMove)");
+        expect(cleanup).toContain("detach()");
         expect(cleanup).toContain("treeEl?.removeEventListener('scroll', handleScroll)");
     });
 
     it('the listeners are attached in the same effect (positive control)', () => {
-        expect(effect).toContain("document.addEventListener('mouseup', handleMouseUp)");
+        expect(effect).toContain("listenMouseDrag(handleMouseMove, handleMouseUp, cancelCustomDrag)");
         expect(effect).toMatch(/treeEl\?\.addEventListener\('scroll', handleScroll/);
     });
 
@@ -97,7 +96,7 @@ describe('drag listener lifecycle', () => {
 
 describe('effect teardown backstop', () => {
     it('removes stray insertion lines when the drag listeners are detached', () => {
-        const effect = between('// Global mouse tracking for custom drag', '// Escape key cancels active drag');
+        const effect = between('// Global mouse tracking for custom drag', '// A component can disappear');
         const teardown = effect.slice(effect.indexOf('return () => {'));
         expect(effect.indexOf('return () => {')).toBeGreaterThan(-1);
         expect(teardown).toMatch(/querySelectorAll(<HTMLElement>)?\('\.drop-insertion-line'\)\s*\.forEach\(\w+ => \w+\.remove\(\)\)/);

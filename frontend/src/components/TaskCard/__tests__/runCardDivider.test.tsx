@@ -49,7 +49,7 @@ const width = () => root().style.getPropertyValue('--tc-run-card-w');
 // pane starts a drag from its fallback width (280).
 function drag(from: number, to: number) {
   fireEvent.mouseDown(divider(), { clientX: from });
-  fireEvent.mouseMove(document, { clientX: to });
+  fireEvent.mouseMove(document, { buttons: 1, clientX: to });
 }
 
 describe('clampCardWidth', () => {
@@ -155,5 +155,20 @@ describe('card column divider', () => {
       path.resolve(__dirname, '..', 'run-transcript.css'), 'utf8');
     expect(css).toMatch(/\.tc-run__divider\s*\{[^}]*cursor:\s*col-resize/);
     expect(css).toMatch(/\.tc-run--sized > \.tc-run__card\s*\{[^}]*var\(--tc-run-card-w\)/);
+  });
+});
+
+describe('cancelled card divider', () => {
+  beforeEach(() => window.localStorage.clear());
+  it.each(['blur', 'buttons'])('does not snap shut or save after %s', cause => {
+    render(pane());
+    drag(300, 10);
+    if (cause === 'blur') fireEvent.blur(window);
+    else fireEvent.mouseMove(document, { buttons: 0, clientX: 0 });
+    fireEvent.mouseUp(document);
+    expect(screen.getByTestId('card-slot')).toBeTruthy();
+    expect(window.localStorage.getItem(KEY)).toBeNull();
+    expect(window.localStorage.getItem(`${KEY}.width`)).toBeNull();
+    expect(document.body.style.userSelect).toBe('');
   });
 });

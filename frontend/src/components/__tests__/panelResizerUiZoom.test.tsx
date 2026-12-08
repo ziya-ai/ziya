@@ -31,7 +31,7 @@ describe('PanelResizer under UI zoom', () => {
         const { container } = render(<PanelResizer onResize={onResize} isPanelCollapsed={false} />);
         const handle = container.querySelector('.panel-resizer') as HTMLElement;
         fireEvent.mouseDown(handle);
-        fireEvent.mouseMove(document, { clientX });
+        fireEvent.mouseMove(document, { buttons: 1, clientX });
         fireEvent.mouseUp(document);
         return onResize;
     };

@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../utils/mouseDrag';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { layoutViewportWidth, toLayoutPx } from '../utils/uiScale';
@@ -15,10 +16,9 @@ const PanelResizer: React.FC<PanelResizerProps> = ({ onResize, isPanelCollapsed 
   const animationFrameId = useRef<number | null>(null);
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     setIsDragging(true);
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
   };
 
   // Throttled resize function using requestAnimationFrame
@@ -39,6 +39,11 @@ const PanelResizer: React.FC<PanelResizerProps> = ({ onResize, isPanelCollapsed 
   }, [onResize]);
 
   useEffect(() => {
+    if (!isDragging || isPanelCollapsed) { setIsDragging(false); return; }
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
     const handleMouseMove = (e: MouseEvent) => {
       if (!isDragging) return;
 
@@ -61,25 +66,24 @@ const PanelResizer: React.FC<PanelResizerProps> = ({ onResize, isPanelCollapsed 
 
     const handleMouseUp = () => {
       setIsDragging(false);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
+      if (animationFrameId.current !== null) cancelAnimationFrame(animationFrameId.current);
+      animationFrameId.current = null;
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
     };
 
-    if (isDragging) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-    }
-
+    const detach = listenMouseDrag(handleMouseMove, handleMouseUp, handleMouseUp);
     return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
+      detach();
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
       // Clean up any pending animation frame
       if (animationFrameId.current) {
         cancelAnimationFrame(animationFrameId.current);
         animationFrameId.current = null;
       }
     };
-  }, [isDragging, throttledResize]);
+  }, [isDragging, isPanelCollapsed, throttledResize]);
 
   if (isPanelCollapsed) return null;
 

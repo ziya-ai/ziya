@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../../utils/mouseDrag';
 import { D3RenderPlugin } from '../../types/d3';
 
 // Import maxGraph CSS for proper rendering
@@ -5437,6 +5438,7 @@ function addZoomControls(graphContainer: HTMLElement, graph: any): void {
 // Uses native scrollLeft/scrollTop. Runs in capture phase so it wins vs mxGraph handlers.
 function enableDragPan(graphContainer: HTMLElement, canPan: () => boolean): void {
     let isDown = false;
+    let detachDrag: (() => void) | undefined;
     let startX = 0;
     let startY = 0;
     let scrollLeft = 0;
@@ -5454,13 +5456,22 @@ function enableDragPan(graphContainer: HTMLElement, canPan: () => boolean): void
         const target = e.target as HTMLElement;
         if (target && target.closest('#drawio-zoom-controls')) return;
         if (target && target.closest('button, input, select, textarea, a')) return;
+        detachDrag?.();
         isDown = true;
         startX = e.pageX;
         startY = e.pageY;
         scrollLeft = graphContainer.scrollLeft;
         scrollTop = graphContainer.scrollTop;
         graphContainer.style.cursor = 'grabbing';
+        const prevSelect = graphContainer.style.userSelect;
         graphContainer.style.userSelect = 'none';
+        const end = () => { endDrag(); graphContainer.style.userSelect = prevSelect; };
+        const detach = listenMouseDrag(move, () => detachDrag?.(), () => detachDrag?.(), graphContainer.ownerDocument);
+        const removed = new MutationObserver(() => {
+            if (!graphContainer.isConnected) detachDrag?.();
+        });
+        removed.observe(graphContainer.ownerDocument, { childList: true, subtree: true });
+        detachDrag = () => { detachDrag = undefined; detach(); removed.disconnect(); end(); };
         e.preventDefault();
         e.stopPropagation();
     }, true);
@@ -5471,15 +5482,14 @@ function enableDragPan(graphContainer: HTMLElement, canPan: () => boolean): void
         graphContainer.style.userSelect = '';
         updateCursor();
     };
-    window.addEventListener('mouseup', endDrag, true);
-    window.addEventListener('mouseleave', endDrag, true);
-    window.addEventListener('mousemove', (e: MouseEvent) => {
+    const move = (e: MouseEvent) => {
         if (!isDown) return;
+        if (!graphContainer.isConnected) { detachDrag?.(); return; }
         graphContainer.scrollLeft = scrollLeft - (e.pageX - startX);
         graphContainer.scrollTop = scrollTop - (e.pageY - startY);
         e.preventDefault();
         e.stopPropagation();
-    }, true);
+    };
 }
 
 // Export the DrawIO plugin

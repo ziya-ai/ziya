@@ -56,7 +56,7 @@ function layoutHeaders() {
 function dragHeader(name: string, fromX: number, toX: number, release = true) {
     layoutHeaders();
     fireEvent.mouseDown(th(name), { button: 0, clientX: fromX });
-    fireEvent.mouseMove(document, { clientX: toX });
+    fireEvent.mouseMove(document, { buttons: 1, clientX: toX });
     if (release) fireEvent.mouseUp(document);
 }
 
@@ -230,7 +230,7 @@ describe('resizing columns', () => {
     function dragGrip(el: Element, dx: number, release = true) {
         layoutHeaders();
         fireEvent.mouseDown(el, { button: 0, clientX: 200 });
-        fireEvent.mouseMove(document, { clientX: 200 + dx });
+        fireEvent.mouseMove(document, { buttons: 1, clientX: 200 + dx });
         if (release) fireEvent.mouseUp(document);
     }
 
@@ -262,12 +262,12 @@ describe('resizing columns', () => {
         dragGrip(grip('Model'), 25, false);
         expect(th('Model').style.width).toBe('125px');
         expect(document.querySelector('table')!.className).toContain('ztbl--resizing');
-        fireEvent.mouseMove(document, { clientX: -900 });
+        fireEvent.mouseMove(document, { buttons: 1, clientX: -900 });
         expect(th('Model').style.width).toBe('40px');
         fireEvent.mouseUp(document);
         expect(document.querySelector('table')!.className).not.toContain('ztbl--resizing');
         // Released: later pointer travel changes nothing.
-        fireEvent.mouseMove(document, { clientX: 900 });
+        fireEvent.mouseMove(document, { buttons: 1, clientX: 900 });
         expect(th('Model').style.width).toBe('40px');
     });
 
@@ -337,7 +337,7 @@ describe('what is dragged out', () => {
         render(table());
         layoutHeaders();
         fireEvent.mouseDown(th('Model').querySelector('.ztbl-resize')!, { button: 0, clientX: 200 });
-        fireEvent.mouseMove(document, { clientX: 240 });
+        fireEvent.mouseMove(document, { buttons: 1, clientX: 240 });
         fireEvent.mouseUp(document);
         expect(th('Model').style.width).toBe('140px');   // control: the resize took
         expect(payload()['text/plain']).toBe(MD);
@@ -444,5 +444,28 @@ describe('header hints', () => {
         expect(document.querySelectorAll('.ztbl-hint')).toHaveLength(0);
         expect(th('Tokens').getAttribute('aria-sort')).toBe('descending');
         expect(th('Tokens').classList.contains('ztbl-th--sorted')).toBe(true);
+    });
+});
+
+describe('lost-release cancellation', () => {
+    it.each(['blur', 'buttons', 'press', 'escape'])('never sorts or reorders on %s and a later mouseup', cause => {
+        render(table());
+        dragHeader('Block', 50, 350, false);
+        if (cause === 'blur') fireEvent.blur(window);
+        if (cause === 'buttons') fireEvent.mouseMove(document, { buttons: 0, clientX: 350 });
+        if (cause === 'press') fireEvent.mouseDown(document);
+        if (cause === 'escape') fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.mouseUp(document);
+        expect(headers()).toEqual(HEADER);
+        expect(screen.queryByTestId('table-view-reset')).toBeNull();
+        // Cancellation retires only the old press; an intentional click works.
+        click(th('Tokens'));
+        expect(firstCells()).toEqual(['migrate', 'plan', 'verify']);
+    });
+    it('cancels an unmoved header press without sorting', () => {
+        render(table());
+        fireEvent.mouseDown(th('Tokens'), { button: 0 });
+        fireEvent.blur(window); fireEvent.mouseUp(document);
+        expect(firstCells()).toEqual(['plan', 'migrate', 'verify']);
     });
 });

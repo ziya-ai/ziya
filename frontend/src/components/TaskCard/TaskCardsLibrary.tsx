@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../../utils/mouseDrag';
 /**
  * TaskCardsLibrary — browse, edit, launch saved task cards.
  *
@@ -262,6 +263,7 @@ export const TaskCardsLibrary: React.FC<Props> = ({
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const handleResizeStart = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     dragRef.current = { startX: e.clientX, startWidth: sidebarWidth };
     setResizing(true);
@@ -278,15 +280,14 @@ export const TaskCardsLibrary: React.FC<Props> = ({
       dragRef.current = null;
       setResizing(false);
     };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const onCancel = onUp;
+    const detach = listenMouseDrag(onMove, onUp, onCancel);
     const prevUserSelect = document.body.style.userSelect;
     const prevCursor = document.body.style.cursor;
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
     return () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      detach();
       document.body.style.userSelect = prevUserSelect;
       document.body.style.cursor = prevCursor;
     };
@@ -313,6 +314,7 @@ export const TaskCardsLibrary: React.FC<Props> = ({
   >(null);
 
   const handleDialogResizeStart = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     dialogDragRef.current = {
       startX: e.clientX, startY: e.clientY,
@@ -342,15 +344,14 @@ export const TaskCardsLibrary: React.FC<Props> = ({
       dialogDragRef.current = null;
       setDialogResizing(false);
     };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const onCancel = onUp;
+    const detach = listenMouseDrag(onMove, onUp, onCancel);
     const prevUserSelect = document.body.style.userSelect;
     const prevCursor = document.body.style.cursor;
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'nwse-resize';
     return () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      detach();
       document.body.style.userSelect = prevUserSelect;
       document.body.style.cursor = prevCursor;
     };
@@ -942,15 +943,17 @@ export const TaskCardsLibrary: React.FC<Props> = ({
         }));
       }
     };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const onCancel = () => {
+      paneDragRef.current = null;
+      setDragRunWidth(null);
+    };
+    const detach = listenMouseDrag(onMove, onUp, onCancel);
     const prevUserSelect = document.body.style.userSelect;
     const prevCursor = document.body.style.cursor;
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';
     return () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      detach();
       document.body.style.userSelect = prevUserSelect;
       document.body.style.cursor = prevCursor;
     };

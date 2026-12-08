@@ -1,4 +1,5 @@
-import React, { useState, useCallback, useRef } from 'react';
+import { listenMouseDrag } from '../../utils/mouseDrag';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { ConversationGraphView } from './GraphView';
 import { toLayoutPx } from '../../utils/uiScale';
 import './GraphPanel.css';
@@ -11,11 +12,13 @@ interface Props {
 
 export function GraphPanel({ projectId, chatId, onClose }: Props) {
   const [width, setWidth] = useState(500);
-  const dragging = useRef(false);
+  const detachRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { detachRef.current?.(); }, []);
 
   const onResizeStart = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
-    dragging.current = true;
+    detachRef.current?.();
     const startX = e.clientX;
     const startW = width;
 
@@ -24,13 +27,8 @@ export function GraphPanel({ projectId, chatId, onClose }: Props) {
       const newW = Math.max(300, Math.min(800, startW + toLayoutPx(startX - ev.clientX)));
       setWidth(newW);
     };
-    const up = () => {
-      dragging.current = false;
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
-    };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
+    const end = () => { detachRef.current = null; };
+    detachRef.current = listenMouseDrag(move, end, end);
   }, [width]);
 
   return (

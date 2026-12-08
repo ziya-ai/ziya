@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../../utils/mouseDrag';
 /**
  * RunThreadPane — the inline tile's run view.
  *
@@ -166,11 +167,15 @@ export const RunThreadPane: React.FC<Props> = ({
     const prevSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    const onCancel = () => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDragging(false);
+      if (d) setCardWidth(d.startW);
+    };
+    const detach = listenMouseDrag(onMove, onUp, onCancel);
     return () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      detach();
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevSelect;
     };

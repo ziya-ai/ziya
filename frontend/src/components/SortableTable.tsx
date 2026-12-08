@@ -1,3 +1,4 @@
+import { listenMouseDrag } from '../utils/mouseDrag';
 /**
  * SortableTable — a rendered markdown table whose columns can be sorted
  * (click a header: descending, ascending, unsorted) and moved (drag a
@@ -120,22 +121,21 @@ export const SortableTable: React.FC<SortableTableProps> = ({
             dragRef.current = next;
             setDrag(next);
         };
-        const detach = () => {
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
-            detachRef.current = null;
-        };
         const onUp = () => {
-            detach();
+            detachRef.current = null;
             const d = dragRef.current;
             dragRef.current = null;
             setDrag(null);
             if (!moved) toggleSort(col);
             else if (d) move(d.from, d.slot);
         };
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
-        detachRef.current = detach;
+        const cancel = () => {
+            dragRef.current = null;
+            setDrag(null);
+            detachRef.current = null;
+        };
+        const detach = listenMouseDrag(onMove, onUp, cancel);
+        detachRef.current = () => { detach(); cancel(); };
     };
 
     // A press on a column's right edge, in the header or any row, resizes it.
@@ -156,15 +156,13 @@ export const SortableTable: React.FC<SortableTableProps> = ({
             setResizing(true);
             update(v => setColumnWidth(v, col, startWidth + dx));
         };
-        const detach = () => {
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
+        const onUp = () => { detachRef.current = null; setResizing(false); };
+        const cancel = () => {
+            setResizing(false);
             detachRef.current = null;
         };
-        const onUp = () => { detach(); setResizing(false); };
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
-        detachRef.current = detach;
+        const detach = listenMouseDrag(onMove, onUp, cancel);
+        detachRef.current = () => { detach(); cancel(); };
     };
     const resizeHandle = (col: number) => (
         <span
