@@ -149,7 +149,7 @@ def test_browse_and_install_routes(env, monkeypatch):
 
 
 def test_package_bundle_installs_one_dir_per_skill_where_discovery_looks(env, monkeypatch):
-    """An AIM capability (or a git repo of skills) is a PACKAGE: several
+    """A capability bundle (or a git repo of skills) is a PACKAGE: several
     ``<skill>/SKILL.md``.  Each must land directly under the root."""
     class Pkg(ss.SkillSourceProvider):
         kind = "pkg"
@@ -244,12 +244,12 @@ def test_find_search_fans_out_per_source_and_never_lists_a_registry(env, monkeyp
     assert bench_find.home(PID)["pairs_with"] == []              # beta needs slack; the registry is not listed
     assert "list" not in calls
     cols = {c["source"]: c for c in asyncio.run(bench_find.search(PID, "x", 1))["per_source"]}
-    assert set(cols) == {"local", "reg", "mcp-registry"}
+    assert set(cols) == {"local", "reg", bench_find.MCP_COLUMN}
     assert ("search", "x", 1) in calls and "list" not in calls
     reg = cols["reg"]["hits"][0]
     assert cols["reg"]["total"] == 1451 and reg["matched"] == ["x-tool"] and reg["support_level"] == "Supported"
     assert reg["missing_requires"] == [] and reg["installed"] is False
-    mcp = cols["mcp-registry"]
+    mcp = cols[bench_find.MCP_COLUMN]
     assert mcp["kind"] == "mcp" and mcp["total"] == 2 and len(mcp["hits"]) == 1
     assert mcp["hits"][0] == {**mcp["hits"][0], "id": "svc-1", "name": "jira-mcp", "installed": False,
                               "matched": ["search_issues"], "support_level": "Supported"}

@@ -1,4 +1,4 @@
-"""MCP-registry route handlers must not run blocking work on the event loop.
+"""MCP registry route handlers must not run blocking work on the event loop.
 
 Same defect class, same guard, as ``test_chat_api_not_event_loop_blocking``:
 a zero-await ``async def`` handler runs its whole body on the asyncio loop.

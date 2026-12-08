@@ -16,7 +16,7 @@ Comment-to-section mapping, document edit history with diffs, full-text search, 
 
 ## Installation
 ```
-aim mcp install quip-mcp
+registry-cli install quip-mcp
 ```
 
 Or via Builder Toolbox:

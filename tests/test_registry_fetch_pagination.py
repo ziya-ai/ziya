@@ -2,7 +2,7 @@
 
 `_fetch_from_provider` requested `min(remaining, 500)` per page and stopped when
 a provider returned no `next_token`.  A provider that does not paginate -- the
-CLI-backed internal registry, which shells out to `mcp-registry list` and gets
+CLI-backed internal registry, which shells out to its own tool and gets
 the whole catalogue in one shot -- honours `max_results` by slicing its own
 result and reports no token, so the loop exited after one page.  Measured
 against the unpatched code: a provider holding 5218 entries yielded 500.

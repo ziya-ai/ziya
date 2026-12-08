@@ -10,7 +10,7 @@ from app.mcp.registry.registry import get_provider_registry
 from app.mcp.registry_manager import get_registry_manager
 from app.utils.logging_utils import logger
 
-router = APIRouter(prefix="/api/mcp/registry", tags=["mcp-registry"])
+router = APIRouter(prefix="/api/mcp/registry", tags=["mcp"])
 
 
 class ServiceInstallRequest(BaseModel):
