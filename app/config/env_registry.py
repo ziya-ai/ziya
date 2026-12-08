@@ -608,3 +608,6 @@ def get_user_facing_vars() -> List[EnvVar]:
 def get_vars_by_category(category: EnvCategory) -> List[EnvVar]:
     """Return all vars in a given category."""
     return [v for v in _VARS if v.category == category]
+    EnvVar("ZIYA_JOBS_MAX_RUNNING", int, 32, EnvCategory.MCP,
+           "Managed jobs (job_start) that may run at once on this server, "
+           "over every project, conversation and Task Card run."),
