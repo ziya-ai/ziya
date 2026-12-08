@@ -13,10 +13,11 @@ MAX_SKILL_DEPTH levels below the root (see iter_skill_dirs).
 """
 import hashlib
 import logging
+import os
 import re
 import time
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ..models.skill import Skill
 from ..models.recipe import KIND_KEY, SIGNATURE_FILE
@@ -109,7 +110,7 @@ def user_skill_roots() -> List[Tuple[Path, bool]]:
             roots.append((home / rel, rel.startswith(".ziya")))
     except Exception as e:
         logger.debug("Could not resolve $HOME for user skills: %s", e)
-    # Plugin-contributed roots (e.g. an enterprise harness such as Amazon AIM
+    # Plugin-contributed roots (e.g. an enterprise harness
     # that installs skills under its own home).  Appended last so built-in
     # roots win a name clash; each entry is a Path/str (non-ziya) or an
     # (path, is_ziya) pair.  A failing provider must never break discovery or
@@ -180,6 +181,58 @@ def parse_skill_md(path: Path) -> Optional[Tuple[Dict[str, str], str]]:
     return frontmatter, body
 
 
+# What each SKILL.md parsed to, kept while the file is unchanged:
+# path -> ((mtime_ns, size, inode), frontmatter, body, {encoding: tokens}).
+#
+# Every discovery read and tokenized every SKILL.md: 196 files and 0.55 s on
+# an idle machine, twice per ``bench.collect_items`` and so twice per turn
+# start.  In a stall report of 2026-12-05 the event loop and all four
+# turn-start workers were in those reads at once.  An unchanged file now
+# costs one ``stat``.
+_parse_cache: Dict[str, Tuple[Tuple[int, int, int], Dict[str, str], str, Dict[Any, int]]] = {}
+_PARSE_CACHE_MAX = 4096
+# A file changed this recently is not remembered: a second write inside one
+# timestamp tick can leave the size, time and inode as they were.
+_RACY_NS = 2_000_000_000
+
+
+def _load_skill_md(
+    skill_md: Path, st: os.stat_result,
+) -> Optional[Tuple[Dict[str, str], str, Optional[Dict[Any, int]]]]:
+    """``parse_skill_md`` for a file whose ``stat`` is ``st``, from memory
+    when the file is unchanged.  The third value holds the body's token
+    counts for ``_body_tokens``; None when the file is not remembered."""
+    key = str(skill_md)
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _parse_cache.get(key)
+    if hit is not None and hit[0] == stamp:
+        return dict(hit[1]), hit[2], hit[3]
+    parsed = parse_skill_md(skill_md)
+    if parsed is None or time.time_ns() - st.st_mtime_ns < _RACY_NS:
+        _parse_cache.pop(key, None)
+        return None if parsed is None else (parsed[0], parsed[1], None)
+    if len(_parse_cache) >= _PARSE_CACHE_MAX:
+        _parse_cache.clear()
+    counts: Dict[Any, int] = {}
+    _parse_cache[key] = (stamp, dict(parsed[0]), parsed[1], counts)
+    return parsed[0], parsed[1], counts
+
+
+def _body_tokens(token_service: TokenService, body: str,
+                 counts: Optional[Dict[Any, int]]) -> int:
+    """Tokens in a SKILL.md body.  Remembered per encoding for the shipped
+    TokenService only: another counter is asked every time."""
+    if not body:
+        return 0
+    encoding = getattr(getattr(token_service, "encoding", None), "name", None)
+    if (counts is None or type(token_service) is not TokenService
+            or not (encoding is None or isinstance(encoding, str))):
+        return token_service.count_tokens(body)
+    if encoding not in counts:
+        counts[encoding] = token_service.count_tokens(body)
+    return counts[encoding]
+
+
 def _lead_paragraph(markdown_body: str, *, max_chars: int = 1024) -> str:
     """Extract the first non-empty paragraph from a markdown body,
     skipping headers, blockquotes, and code fences.  Used as a
@@ -243,14 +296,16 @@ def _skill_from_dir(
     fails agentskills.io name validation.
     """
     skill_md = child / "SKILL.md"
-    if not skill_md.exists():
+    try:
+        md_stat = skill_md.stat()
+    except OSError:
         return None
 
-    parsed = parse_skill_md(skill_md)
+    parsed = _load_skill_md(skill_md, md_stat)
     if parsed is None:
         return None
 
-    fm, body = parsed
+    fm, body, token_counts = parsed
     name = fm.get("name", "")
 
     # Validate name per agentskills spec
@@ -327,12 +382,12 @@ def _skill_from_dir(
         # The body is already read (for the frontmatter), so its weight is
         # known even when the prompt is left unloaded; a bench list must show
         # every skill's tokens, not only the loaded ones'.
-        tokenCount=token_service.count_tokens(body) if body else 0,
+        tokenCount=_body_tokens(token_service, body, token_counts),
         isBuiltIn=False,
         source=source,
         visibility=visibility,
         kind=kind,
-        createdAt=int(skill_md.stat().st_mtime * 1000),
+        createdAt=int(md_stat.st_mtime * 1000),
         lastUsedAt=now,
         # agentskills metadata
         keywords=fm.get("keywords", "").split() if fm.get("keywords") else None,
