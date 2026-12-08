@@ -40,6 +40,7 @@ import { projectSync } from '../utils/projectSync';
 import { isInstanceHalted, onInstanceHalt } from '../utils/instanceIdentity';
 import { selectDirtyConversations, flushPendingDirtyOnPagehide } from '../utils/pagehideFlush';
 import { registerFlightGauge, bumpSetTransitions } from '../utils/flightRecorder';
+import { chatGaugeValues } from '../utils/chatFlightGauge';
 import { reuseEqualMessages } from '../utils/messageReuse';
 import {
     ACTIVE_CHAT_TURNS_EVENT, CHAT_TURN_ORPHANED_EVENT, ownedStreamIds,
@@ -5803,21 +5804,13 @@ export function ChatProvider({ children }: ChatProviderProps) {
 
     // Flight-recorder gauge (utils/flightRecorder.ts): what the chat store
     // holds, sampled once a minute, so a page death can be attributed.
-    useEffect(() => registerFlightGauge('chat', () => {
-        let loaded = 0, msgs = 0, chars = 0;
-        for (const c of conversationsRef.current) {
-            const m = (c as any).messages;
-            if (!Array.isArray(m) || m.length === 0) continue;
-            loaded++;
-            msgs += m.length;
-            for (const x of m) if (typeof x?.content === 'string') chars += x.content.length;
-        }
-        return {
-            convs: conversationsRef.current.length, loaded, msgs,
-            textKB: Math.round(chars / 1024),
-            streaming: (streamingConversationsRef.current as any)?.size ?? 0,
-        };
-    }), []);
+    // The text of turns in flight is counted separately (streamKB): it is
+    // in streamedContentMap, not in any message, until the turn ends.
+    useEffect(() => registerFlightGauge('chat', () => chatGaugeValues(
+        conversationsRef.current,
+        (streamingConversationsRef.current as any)?.size ?? 0,
+        streamedContentMapRef.current,
+    )), []);
 
     // Flight-recorder counters: streams starting and ending in this tab.
     // Heap that is never returned has been seen to arrive at these moments

@@ -25,6 +25,7 @@ import { announceStreamBroken } from '../utils/streamBreakRecovery';
 import { announceTurnFailed, isTransientTurnError } from '../utils/turnAutoResume';
 import { attachViaMux, trackDedicatedStream } from '../utils/chatTurnMux';
 import { fetchApplyTimed } from '../utils/applyTiming';
+import { bumpFlightCounter } from '../utils/flightRecorder';
 import { announceReferencesChanged } from './referencesApi';
 import { isModelMemoryError, renderModelMemoryErrorBanner } from '../utils/modelMemoryErrorBanner';
 import { recoveryMessageContent, stashRecovery, takeRecovery } from '../utils/contextRecovery';
@@ -876,8 +877,16 @@ export const sendPayload = async (
     // A fresh user turn clears the previous turn's ✦ pickups; a reattach
     // continues the same turn and keeps them (design/capabilities-hub.md).
     if (!reattach) clearPickups(conversationId);
+    // Counted for the flight recorder.  An attach replays the turn's
+    // buffered frames and does not change the streaming set, so the stream
+    // start/end counters do not see it.
+    bumpFlightCounter(reattach ? 'turnAttach' : 'turnSend');
     let eventSource: any = null;
     let currentContent = '';
+    // The last 60 characters of currentContent, for the hallucination
+    // failsafe's overlap window.  Tracked here because reading them from
+    // currentContent copies the whole turn (utils/contentTail.ts).
+    const streamTail = createTailTracker(60);
     let readerRef: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let containsDiff = false;
     let errorOccurred = false;

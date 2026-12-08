@@ -20,6 +20,7 @@
  * uninterrupted stream and the old connection is released.
  */
 import { drainSseFrames } from '../apis/sseFramer';
+import { bumpFlightCounter } from './flightRecorder';
 
 export const MUX_ID_HEADER = 'X-Ziya-Mux-Id';
 /** The mux connection is closed this long after its last turn detaches. */
@@ -81,6 +82,9 @@ function failSink(sink: Sink, error: unknown): void {
 function killMux(mux: Mux, error: unknown): void {
   if (mux.dead) return;
   mux.dead = true;
+  // Every turn still attached here sees a dropped stream.  Compare with
+  // muxOpen and turnAttach in a report to see how often turns re-attach.
+  bumpFlightCounter('muxClosed');
   live.delete(mux);
   if (mux.idleTimer) clearTimeout(mux.idleTimer);
   mux.idleTimer = null;
@@ -156,6 +160,7 @@ async function openMux(): Promise<Mux> {
   };
   opened = mux;
   live.add(mux);
+  bumpFlightCounter('muxOpen');
   void readLoop(mux, response.body.getReader());
   return mux;
 }
