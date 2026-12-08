@@ -193,6 +193,13 @@ class ProposalsStore:
         cross-process lock (see _exclusive): without it, concurrent Ziya
         servers lose each other's appends.
         """
+        # Checked before the lock: taking it creates probationary.jsonl.lock,
+        # and a read-only (reference-set) store must leave the directory as
+        # it found it.  _write_lines checks again for its other callers.
+        from app.utils.paths import memory_writes_allowed
+        if not memory_writes_allowed():
+            self._cache = None
+            return
         with self._exclusive(self):
             existing = self._read_lines()
             existing.append(event)
