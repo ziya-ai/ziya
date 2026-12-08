@@ -32,6 +32,7 @@ import { hasRefusal, refusalMessageContent, refusalPartial, stashRefusal, takeRe
 import { applyRecoveryHoldEvent } from '../utils/contextRecoveryHold';
 import { isInstallationChangedError, renderInstallationChangedBanner } from '../utils/installationChangedBanner';
 import { isSilentEmptyStream, SILENT_EMPTY_STREAM_MESSAGE } from '../utils/silentEmptyStream';
+import { isServerErrorFrame } from '../utils/streamErrorFrame';
 import { appendGroupEnd, groupStartDisplay, memberHeader, opensGroup } from '../utils/toolGroupDisplay';
 import { elideInlineImages } from '../utils/elideInlineImages';
 import { requestSelection } from '../utils/conversationSelection';
@@ -1526,7 +1527,10 @@ export const sendPayload = async (
             // CRITICAL FIX: Check parsed JSON directly for error patterns
             // extractErrorFromSSE expects "data: " prefix which was already stripped
             let errorResponse: ErrorResponse | null = null;
-            if (!(containsCodeBlock || containsDiff || containsToolExecution) && !errorAlreadyDisplayed) {
+            // An error frame the server wrote is handled whatever the stream
+            // held before it (utils/streamErrorFrame.ts).
+            if ((isServerErrorFrame(jsonData) || !(containsCodeBlock || containsDiff || containsToolExecution))
+                && !errorAlreadyDisplayed) {
                 if (jsonData && (jsonData.error || jsonData.error_type || jsonData.type === 'error')) {
                     const errorText = jsonData.error || jsonData.content || jsonData.detail || '';
                     if (jsonData.recovery) stashRecovery(conversationId, jsonData.recovery);
