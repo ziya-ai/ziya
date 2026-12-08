@@ -102,8 +102,13 @@ async def _recover(conversation_id, conversation, iteration, error, system_conte
         return None
     outcome = record.get("outcome")
     if outcome in ("recovered", "applied"):
-        return _apply(conversation_id, conversation, system_content, record, iteration,
-                      project_root, all_tools, tools)
+        # Off the loop: applying a plan reads every skill file (the tool
+        # move), writes bench placements under a file lock and rewrites the
+        # chat record.  The turn is suspended here, so nothing else touches
+        # its conversation meanwhile.
+        return await asyncio.to_thread(
+            _apply, conversation_id, conversation, system_content, record, iteration,
+            project_root, all_tools, tools)
     from app.utils import auto_handoff
     if outcome == "handoff":
         files = list((record.get("destinations") or {}).get("handoff", {}).get("files") or [])
