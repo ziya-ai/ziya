@@ -101,7 +101,7 @@ def test_mcp_npm_install_uses_resolved_npm(tmp_path):
     npm = r"C:\Program Files\nodejs\npm.CMD"
     completed = SimpleNamespace(returncode=0, stdout="", stderr="")
     with (
-        patch("app.mcp.registry.installation_helper.resolve_executable", return_value=npm),
+        patch("app.utils.process_utils.resolve_executable", return_value=npm),
         patch("app.mcp.registry.installation_helper.subprocess.run", return_value=completed) as run,
     ):
         InstallationHelper.install_npm_package("example-mcp", tmp_path)
