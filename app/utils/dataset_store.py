@@ -296,6 +296,25 @@ def _records_from_json_object(obj: Any, record_path: Optional[str], label: str):
     )
 
 
+_SNIFF_LINE_MAX = 1 << 20
+
+
+def _sniff_csv_sep(path: Path) -> Optional[str]:
+    """The delimiter pandas' python engine would sniff (csv.Sniffer on the
+    first line; only the delimiter is used), so the C engine can read the
+    file.  None when it cannot tell, and the python engine decides as before.
+    The python engine is pure Python and held the GIL for over 16 s on one
+    analyze input (stall report of 2026-12-07); the C engine is about 8x
+    faster."""
+    import csv
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+            line = f.readline(_SNIFF_LINE_MAX)
+        return csv.Sniffer().sniff(line).delimiter if line.strip() else None
+    except (OSError, csv.Error):
+        return None
+
+
 def _read_path(path: Path, sheet: Optional[str] = None,
                record_path: Optional[str] = None, format: Optional[str] = None) -> Any:
     """Load a tabular file into a DataFrame.  Raises DatasetError.
@@ -343,7 +362,7 @@ def _read_path(path: Path, sheet: Optional[str] = None,
                 return pd.read_json(path, orient="records"), None, None
             rows, selected = _records_from_json_object(json.loads(text), record_path, path.name)
             return pd.DataFrame.from_records(rows), None, selected
-        sep = "\t" if ext == ".tsv" else None  # None -> python engine sniffs
+        sep = "\t" if ext == ".tsv" else _sniff_csv_sep(path)  # None -> python engine sniffs
         return pd.read_csv(
             path, sep=sep, engine="python" if sep is None else "c",
             keep_default_na=False, na_values=CSV_NA_VALUES,

@@ -4645,7 +4645,6 @@ class StreamingToolExecutor:
                             if tool_id:
                                 active_tools[tool_id]['partial_json'] += delta.get('partial_json', '')
                                 logger.debug(f"🔍 JSON_DELTA: Tool {tool_id} received delta: '{delta.get('partial_json', '')}'")
-                                logger.debug(f"🔍 JSON_ACCUMULATED: Tool {tool_id} total: '{active_tools[tool_id]['partial_json']}'")
                         elif delta.get('type') == 'thinking_delta':
                             # Native thinking events (Claude adaptive/extended
                             # thinking, DeepSeek R1 reasoning).

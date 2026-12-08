@@ -58,6 +58,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, AsyncIterator, Deque, Dict, List, Optional, Set, Tuple
 
@@ -104,6 +105,14 @@ _STATUS_KEYS = (
     "dropped_frames", "ran_tool", "end_reason", "server_authored",
 )
 
+# Checkpoint writes run on their own small pool, not the default executor
+# every asyncio.to_thread shares.  Stall report of 2026-12-07: 20 of the
+# default executor's 22 workers were writing checkpoints, so no other
+# offloaded work could start for 5 s.  Two workers bound how many threads
+# encode frames at once; a queued save of an older snapshot returns at once
+# (_save_sync's sequence check).
+_CHECKPOINT_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ziya-turn-ckpt")
+
 
 def _sse(payload: Dict[str, Any]) -> str:
     return f"data: {json.dumps(payload)}\n\n"
@@ -132,7 +141,7 @@ class _Turn:
         "finished_at", "headers", "holds", "grace_task", "retention_task",
         "ran_tool", "end_reason", "checkpoint_task", "snap_seq", "saved_seq",
         "save_mutex", "server_authored", "last_frame_at", "awaiting_apply",
-        "apply_wait_at",
+        "apply_wait_at", "tail_is_content", "frames_rev", "saved_frames_rev",
     )
 
     def __init__(self, conversation_id: str, headers: Optional[Dict[str, str]],
@@ -170,6 +179,12 @@ class _Turn:
         self.snap_seq = 0
         self.saved_seq = 0
         self.save_mutex = threading.Lock()
+        # Bumped whenever the frame buffer changes (_record).  A checkpoint
+        # whose buffer is the one already on disk rewrites only the status:
+        # a turn parked in job_wait rewrote megabytes of unchanged frames
+        # every 5 s (stall report of 2026-12-07).
+        self.frames_rev = 0
+        self.saved_frames_rev = -1
 
     def status(self) -> Dict[str, Any]:
         return {
@@ -363,15 +378,20 @@ async def _checkpoint_after(turn: _Turn, delay: float) -> None:
     await _checkpoint_now(turn)
 
 
-def _save_sync(turn: _Turn, seq: int, status: Dict[str, Any], frames: List[str],
-               dropped: int) -> None:
+def _save_sync(turn: _Turn, seq: int, status: Dict[str, Any], frames: Optional[List[str]],
+               dropped: int, frames_rev: Optional[int] = None) -> None:
     # Monotonic: a slower write of an older snapshot never lands after a
     # newer one (the final save at finish races a checkpoint in flight).
+    # ``frames`` None, or ``frames_rev`` equal to what is on disk: the frames
+    # file already holds this buffer and only the status is written.
     with turn.save_mutex:
         if seq <= turn.saved_seq:
             return
-        _store.save(status, frames, dropped)
+        same = frames is None or (frames_rev is not None and frames_rev == turn.saved_frames_rev)
+        _store.save(status, None if same else frames, dropped)
         turn.saved_seq = seq
+        if frames_rev is not None:
+            turn.saved_frames_rev = frames_rev
 
 
 async def _checkpoint_now(turn: _Turn) -> None:
@@ -380,10 +400,14 @@ async def _checkpoint_now(turn: _Turn) -> None:
         seq = turn.snap_seq
         status = {**turn.status(), "subscribers": 0, "headers": dict(turn.headers),
                   "boot_id": _BOOT_ID, "pid": os.getpid()}
-        frames = list(turn.frames)
+        rev = turn.frames_rev
+        # saved_frames_rev only grows, so "already on disk" seen here is
+        # still true when the write runs.
+        frames = None if rev == turn.saved_frames_rev else list(turn.frames)
         dropped = turn.dropped
     try:
-        await asyncio.to_thread(_save_sync, turn, seq, status, frames, dropped)
+        await asyncio.get_running_loop().run_in_executor(
+            _CHECKPOINT_POOL, _save_sync, turn, seq, status, frames, dropped, rev)
     except Exception as exc:  # noqa: BLE001 — persistence must never break a turn
         logger.warning(f"📡 CHAT_TURN_RELAY: checkpoint failed for "
                        f"{turn.conversation_id[:8]}: {exc!r}")

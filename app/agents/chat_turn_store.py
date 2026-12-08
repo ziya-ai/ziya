@@ -23,9 +23,10 @@ conversation (the relay runs one turn per conversation); a new turn
 overwrites the previous one.  Records older than the retention window are
 pruned opportunistically on write.
 
-All functions are synchronous file IO.  The relay calls ``save`` through
-``asyncio.to_thread``; the read side is small (status) or happens once per
-reattach (frames).
+All functions are synchronous file IO.  The relay calls ``save`` on its own
+checkpoint pool, and passes no frames when the buffer has not changed since
+its last save; the read side is small (status) or happens once per reattach
+(frames).
 """
 
 import json
@@ -88,13 +89,15 @@ def _read(path: Path) -> Optional[Any]:
         return None
 
 
-def save(status: Dict[str, Any], frames: List[str], dropped: int) -> None:
+def save(status: Dict[str, Any], frames: Optional[List[str]], dropped: int) -> None:
     """Write one turn.  Frames first, so a status never points at frames
     from a different turn: a reader that finds a status checks the turn id
-    the frames file carries."""
+    the frames file carries.  ``frames`` None: the frames file already holds
+    this turn's buffer, and only the status is written."""
     cid = status["conversation_id"]
-    _write(_path(cid, _FRAMES_SUFFIX),
-           {"turn_id": status["turn_id"], "dropped": dropped, "frames": frames})
+    if frames is not None:
+        _write(_path(cid, _FRAMES_SUFFIX),
+               {"turn_id": status["turn_id"], "dropped": dropped, "frames": frames})
     _write(_path(cid, _STATUS_SUFFIX), {**status, "saved_at": time.time()})
     _maybe_prune()
 
