@@ -10,6 +10,7 @@
   useMemo,
   ReactNode 
 } from 'react';
+import { message } from 'antd';
 import { Project, ProjectListItem, ProjectUpdate, StartupInfo } from '../types/project';
 import { Context, ContextCreate, ContextUpdate } from '../types/context';
 import { Skill, SkillCreate, SkillUpdate } from '../types/skill';
@@ -664,6 +665,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       console.log(`✅ Switched to project: ${project.name} at ${project.path}`);
     } catch (error) {
       console.error('Failed to switch project:', error);
+      message.error(error instanceof Error ? error.message : 'Failed to switch project');
       throw error;
     } finally {
       setIsLoadingProject(false);

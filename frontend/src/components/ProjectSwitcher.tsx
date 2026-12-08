@@ -123,7 +123,8 @@ export const ProjectSwitcher: React.FC = () => {
           // Handled by onClick on the gear icon itself; prevent menu close
           return;
         } else if (key !== currentProject.id) {
-          switchProject(key);
+          // The provider displays the failure; consume this fire-and-forget rejection.
+          void switchProject(key).catch(() => {});
         }
         setIsOpen(false);
       }}
