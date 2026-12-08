@@ -379,6 +379,9 @@ def collect_global_chat_summaries(
                     # must render its flags in every project, not only its own.
                     flags=data.get("flags") if isinstance(data.get("flags"), list) else [],
                     flagColor=data.get("flagColor"),
+                    researchPreference=({k: v for k, v in data["researchPreference"].items()
+                                         if isinstance(k, str) and isinstance(v, str)} or None)
+                    if isinstance(data.get("researchPreference"), dict) else None,
                     openBeadCount=open_beads,
                     openWorkItemCount=open_work_items,
                     **({"_version": version} if version else {}),

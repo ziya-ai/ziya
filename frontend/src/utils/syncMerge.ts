@@ -42,6 +42,8 @@ export interface ServerChatSummary {
     flagColor?: string | null;
     // Sidebar pin.  Versioned the same way as flags.
     pinned?: boolean;
+    // Saved research selectors.  Versioned the same way; null is a clear.
+    researchPreference?: Record<string, string> | null;
     openBeadCount?: number;
     openWorkItemCount?: number;
     _version?: number;
@@ -469,6 +471,7 @@ export function mergeServerChat(
                     flags: sc.flags ?? [],
                     flagColor: sc.flagColor ?? null,
                     pinned: sc.pinned === true,
+                    researchPreference: sc.researchPreference ?? null,
                     messages: [],
                     _isShell: true,
                     _fullMessageCount: typeof sc.messageCount === 'number' ? sc.messageCount : 0,
@@ -576,6 +579,12 @@ export function mergeServerChat(
                 // propagate; only an absent field falls back to local.
                 pinned: sc.pinned !== undefined
                     ? sc.pinned === true : local.pinned === true,
+                // Same rule.  A null is the mode turned off in another
+                // browser; kept local, this tab's stale Quick went back to
+                // the server with its next save.
+                researchPreference: sc.researchPreference !== undefined
+                    ? sc.researchPreference
+                    : ((local as any).researchPreference ?? null),
                 _version: contentBehind ? local._version : serverVersion,
                 _isShell: local._isShell,
                 openBeadCount: sc.openBeadCount ?? local.openBeadCount ?? 0,

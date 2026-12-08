@@ -267,6 +267,11 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
   const armingExhaustive = armExhaustiveNext && !research?.armed;
+  // Where Apply saves the research selectors.  There is no server-wide
+  // research layer.  "Server default" used to mean the project, so a depth
+  // chosen with the scope left alone followed every new conversation
+  // (2026-12-07).  A project or folder default is now an explicit choice.
+  const researchScope: ModelScope = pinScope === 'server' ? 'conversation' : pinScope;
 
   // Debug logging for props and state changes
   const propsLoggedRef = useRef(false);
@@ -519,7 +524,7 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
       if (research) {
         const changed = Object.keys(changedSelectors(researchSel, research.value)).length > 0;
         if (changed || armExhaustiveNext !== research.armed) {
-          await research.onApply(researchSel, pinScope, armExhaustiveNext);
+          await research.onApply(researchSel, researchScope, armExhaustiveNext);
         }
       }
       onClose(); // Only close on successful save
@@ -992,8 +997,8 @@ export const ModelConfigModal: React.FC<ModelConfigModalProps> = ({
             onChange={setResearchSel}
             armed={armExhaustiveNext}
             onArmedChange={setArmExhaustiveNext}
-            savedTo={pinScope === 'conversation' ? 'this conversation'
-              : pinScope === 'folder' ? 'this folder' : 'this project'}
+            savedTo={researchScope === 'conversation' ? 'this conversation'
+              : researchScope === 'folder' ? 'this folder' : 'this project'}
           />
         )}
       </Form>

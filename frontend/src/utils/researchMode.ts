@@ -297,15 +297,17 @@ export function modeLifetime(mode: ResearchSelectors, sources: Record<SelectorKe
 /**
  * How the two boxes under the mode button open: what is kept now.  Keep is
  * checked only when nothing on screen is for this question alone; the
- * Action box is unchecked while Action is for this question alone.  Both
- * used to open checked regardless, so unchecking one that did not hold
- * anything changed nothing (reported 2026-12-06).
+ * Action box is checked only when Action is kept on this conversation.
+ * It used to open checked for a fresh pick, so a Quick take chosen for
+ * one question left Look only on the conversation, the chip read
+ * "Quick take · this conversation", and forks copied it (2026-12-07).
  */
 export function keepBoxes(
   mode: ResearchSelectors, sources: Record<SelectorKey, ModeSource>, keptHere: boolean,
 ): { keepAll: boolean; keepAction: boolean } {
-  const held = nonDefaultKeys(mode).some(k => sources[k] === 'question');
-  return { keepAll: keptHere && !held, keepAction: sources.posture !== 'question' };
+  const where = sources as Record<string, ModeSource>;
+  const held = [...nonDefaultKeys(mode), ...LIMIT_KEYS].some(k => where[k] === 'question');
+  return { keepAll: keptHere && !held, keepAction: sources.posture === 'conversation' };
 }
 
 /** Whether the Action box can change anything: a restricted Action kept on

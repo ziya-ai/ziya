@@ -181,6 +181,10 @@ class ChatSummary(BaseModel):
     # flags: the sidebar builds its pinned set from the listing.  Chat
     # round-trips it as an extra field.
     pinned: bool = False
+    # Saved research selectors.  On the summary so a clear made in one
+    # browser reaches the others; without it a stale local value was kept
+    # and pushed back with that browser's next save.
+    researchPreference: Optional[Dict[str, str]] = None
     # Cheap derived "open work" counts for the sidebar indicators.  Always
     # present (default 0); recomputed from the chat record's _beads /
     # _work_items on each summary build.  openWorkItemCount is a correct

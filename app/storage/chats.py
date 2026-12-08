@@ -273,6 +273,9 @@ class ChatStorage(BaseStorage[Chat]):
                 flags=data.get('flags') if isinstance(data.get('flags'), list) else [],
                 flagColor=data.get('flagColor'),
                 pinned=data.get('pinned') is True,
+                researchPreference=({k: v for k, v in data['researchPreference'].items()
+                                     if isinstance(k, str) and isinstance(v, str)} or None)
+                if isinstance(data.get('researchPreference'), dict) else None,
                 openBeadCount=open_beads,
                 openWorkItemCount=open_work_items,
                 **({'_version': version} if version else {})
@@ -418,6 +421,11 @@ class ChatStorage(BaseStorage[Chat]):
             delete_owner(chat_id)
         except Exception:
             logger.warning("Retained-result cleanup failed after chat deletion", exc_info=True)
+        try:
+            from app.utils import image_store
+            image_store.delete_owner(chat_id)
+        except Exception:
+            logger.warning("Image cleanup failed after chat deletion", exc_info=True)
         if not existed:
             return False
         self._remove_orphaned_bindings(chat_id)
