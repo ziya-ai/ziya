@@ -2674,6 +2674,86 @@ Rules of thumb:
         'color': '#6366f1',
     },
     {
+        'id': 'node_link_diagrams',
+        'visibility': MODEL_DISCOVERABLE,
+        'catalog_description': 'Input specs for the JSON node-link renderers: network (grouped topology), force-directed (spring layout), joint (typed shapes with labelled links), the d3 basic charts, and chord options beyond names + matrix',
+        'name': 'Node-Link Diagrams (network, force-directed, joint, d3)',
+        'description': 'Write valid specs for the network, force-directed, joint and d3 fences, and the full chord spec',
+        'keywords': ['network', 'topology', 'force-directed', 'force', 'spring layout', 'graph',
+                     'node-link', 'joint', 'jointjs', 'd3', 'chord', 'nodes', 'links', 'edges'],
+        'prompt': (
+            'Four fences take a JSON spec of nodes and links. Pick by what must be shown:\n'
+            '- network: undirected topology with named groups (dashed boxes). No arrows.\n'
+            '- force-directed: directed graph; every link gets an arrowhead. Draggable.\n'
+            '- joint: typed shapes (flowchart, UML, network gear) with labelled links.\n'
+            '- d3: bar / line / scatter / bubble from rows; not a graph renderer.\n'
+            'None of network or force-directed draws link labels. Use joint, mermaid or\n'
+            'graphviz when edges need text.\n\n'
+            'NETWORK. Required: "type": "network", "nodes", "links" (may be []).\n'
+            'node: id, label, size (radius, default 10), color, group, x, y.\n'
+            'link: source, target, weight (stroke width).\n'
+            'groups: [{"id", "label", "members": [node ids]}].\n'
+            'style: nodeColors {group: color}, nodeFill, nodeStroke, labelColor,\n'
+            'linkColor, linkOpacity, fontSize. width/height default 600 x 400.\n'
+            'Layout is automatic unless EVERY node has x and y. "directed" is ignored.\n'
+            + chr(96) * 3 + 'network\n'
+            '{"type": "network", "width": 640, "height": 380,\n'
+            ' "nodes": [{"id": "core", "label": "Core router", "size": 22, "group": "core"},\n'
+            '           {"id": "sw1", "label": "Switch A", "size": 14, "group": "agg"},\n'
+            '           {"id": "h1", "label": "Host 1", "group": "host"},\n'
+            '           {"id": "h2", "label": "Host 2", "group": "host"}],\n'
+            ' "links": [{"source": "core", "target": "sw1", "weight": 6},\n'
+            '           {"source": "sw1", "target": "h1"}, {"source": "sw1", "target": "h2"}],\n'
+            ' "groups": [{"id": "rackA", "label": "Rack A", "members": ["sw1", "h1", "h2"]}],\n'
+            ' "style": {"nodeColors": {"core": "#1f77b4", "agg": "#ff7f0e", "host": "#2ca02c"}}}\n'
+            + chr(96) * 3 + '\n\n'
+            'FORCE-DIRECTED. Required: "type": "force-directed", non-empty "nodes", "links".\n'
+            'node: id, label, group, size (radius, default 8), color, fx/fy (pin).\n'
+            'link: source, target, value (width = sqrt(value)), color.\n'
+            'top level: width, height (700 x 500), linkDistance (80), charge (-200),\n'
+            'collideRadius. style: background, nodeColors, nodeColor, linkColor,\n'
+            'linkOpacity, labelColor, fontSize.\n'
+            + chr(96) * 3 + 'force-directed\n'
+            '{"type": "force-directed", "linkDistance": 70, "charge": -260,\n'
+            ' "nodes": [{"id": "api", "label": "API", "group": 1, "size": 20},\n'
+            '           {"id": "db", "label": "Orders DB", "group": 3, "size": 16},\n'
+            '           {"id": "q", "label": "Queue", "group": 2}, {"id": "w1", "group": 4}],\n'
+            ' "links": [{"source": "api", "target": "db", "value": 16, "color": "#d62728"},\n'
+            '           {"source": "api", "target": "q", "value": 9},\n'
+            '           {"source": "q", "target": "w1"}, {"source": "w1", "target": "db", "value": 4}]}\n'
+            + chr(96) * 3 + '\n\n'
+            'JOINT. {"type": "joint", "elements": [...], "connections": [...]}.\n'
+            'element: id, type, label, position {x, y}, size {width, height},\n'
+            'attrs.body {fill, stroke}, embeds [ids] (container).\n'
+            'types: rect circle ellipse diamond hexagon cylinder actor start end process\n'
+            'decision subprocess data document note class interface package component\n'
+            'module database router switch server firewall cloud.\n'
+            'connection: source, target, label, router (normal manhattan metro orthogonal),\n'
+            'connector (rounded smooth jumpover straight), attrs.line.strokeDasharray.\n'
+            'Auto-layout is always top-to-bottom; set "autoLayout": false and give every\n'
+            'element a position for any other arrangement. "grid": false hides the dot grid.\n'
+            + chr(96) * 3 + 'joint\n'
+            '{"type": "joint",\n'
+            ' "elements": [{"id": "start", "type": "start", "label": "Start"},\n'
+            '              {"id": "check", "type": "decision", "label": "Valid?"},\n'
+            '              {"id": "proc", "type": "process", "label": "Process order"},\n'
+            '              {"id": "rej", "type": "rect", "label": "Reject",\n'
+            '               "attrs": {"body": {"fill": "#f8d7da", "stroke": "#b02a37"}}}],\n'
+            ' "connections": [{"source": "start", "target": "check"},\n'
+            '                 {"source": "check", "target": "proc", "label": "yes"},\n'
+            '                 {"source": "check", "target": "rej", "label": "no"}]}\n'
+            + chr(96) * 3 + '\n\n'
+            'D3. {"type": "bar" | "line", "data": [{"label", "value", "color"}]} or\n'
+            '{"type": "scatter" | "bubble", "data": [{"x", "y", "size", "label"}]}.\n'
+            'One series, no title or legend: prefer vega-lite for anything richer, and\n'
+            'the plotly_charts skill for treemap / sunburst.\n\n'
+            'CHORD extras: "nodes" + "links" [{source, target, value}] instead of a matrix;\n'
+            '"colors" parallel to "names"; "directed": false for symmetric ribbons;\n'
+            'style: background, ribbonOpacity, labelColor, fontSize, arcStroke.'
+        ),
+        'color': '#0ea5e9',
+    },
+    {
         'id': 'structure_trees',
         'visibility': MODEL_DISCOVERABLE,
         'catalog_description': 'Render labelled trees (forest) and proof trees (bussproofs) in field-standard notation',
