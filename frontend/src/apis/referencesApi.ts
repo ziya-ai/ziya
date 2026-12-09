@@ -46,7 +46,11 @@ const base = (projectId: string, conversationId: string) =>
     `/api/v1/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(conversationId)}/references`;
 
 async function ok<T>(r: Response, what: string): Promise<T> {
-    if (!r.ok) throw new Error(`${what} failed: ${r.status}`);
+    if (!r.ok) {
+        const err = new Error(`${what} failed: ${r.status}`) as Error & { status?: number };
+        err.status = r.status;
+        throw err;
+    }
     return r.json();
 }
 

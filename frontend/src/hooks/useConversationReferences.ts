@@ -49,7 +49,12 @@ export function useConversationReferences(projectId: string | null | undefined,
     const refresh = useCallback(async () => {
         if (!projectId || !conversationId || typeof fetch === 'undefined') { setView(null); return; }
         try { setView(await fetchReferences(projectId, conversationId)); }
-        catch (e) { console.warn('references fetch failed', e); setView(null); }
+        catch (e) {
+            // 404: the conversation has no record under this project yet
+            // (new, or owned by another project).  It has no references.
+            if ((e as { status?: number })?.status !== 404) console.warn('references fetch failed', e);
+            setView(null);
+        }
     }, [projectId, conversationId]);
 
     useEffect(() => { refresh(); setSeen(readSeen(conversationId)); }, [refresh, conversationId]);
