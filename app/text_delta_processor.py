@@ -12,6 +12,7 @@ Handles the text_delta event from the provider stream, including:
 Extracted in Phase 5c of the refactoring plan.
 """
 
+import copy
 import logging
 import re
 import time
@@ -251,7 +252,9 @@ _STRAY_BARE_FENCE_BEFORE_VIZ_RE = re.compile(
     r'(\n`{3,}\s*)\n(\s*\n)*(?=`{3,}[a-zA-Z])')
 
 
-def _resolve_nested_viz_fence(text: str, tracker: dict) -> str:
+def _resolve_nested_viz_fence(text: str, tracker: dict, *,
+                              pending: str = '',
+                              feed: Any = None) -> str:
     """Flatten a nested viz fence into a sequential sibling block.
 
     When a model places a renderable fence (mermaid, graphviz, etc.) inside
@@ -266,25 +269,48 @@ def _resolve_nested_viz_fence(text: str, tracker: dict) -> str:
 
     The orphaned outer closing fence that arrives later is a bare ````` with no
     matching opener; ``repairUnbalancedFences`` in the frontend ignores it.
+
+    ``tracker`` lags the text: it is fed only when the viz buffer or the
+    content optimizer releases a chunk, and it knows nothing of the lines
+    of ``text`` itself.  Read as it stands, a block whose closer is still
+    buffered (or sits earlier in this same delta) looks open, and the next
+    sibling viz block got a synthetic close in front of it: an empty bare
+    fence between a heading and its diagram.  When ``feed`` (the tracker
+    update function) is given, the decision is made on a copy of the
+    tracker advanced over ``pending`` (text accepted but not yet fed) and
+    then over each line of ``text`` in turn.
     """
-    if not tracker.get('in_block'):
+    if feed is None:
+        if not tracker.get('in_block'):
+            return text
+        view = tracker
+    elif '```' not in text:
         return text
+    else:
+        view = copy.deepcopy(tracker)
+        if pending:
+            feed(pending, view)
 
     lines = text.split('\n')
+    last = len(lines) - 1
     result = []
-    for line in lines:
+    for idx, line in enumerate(lines):
         m = _FENCE_OPEN_RE.match(line)
-        if m and tracker.get('in_block'):
+        if m and view.get('in_block'):
             lang = m.group(2).lower()
             if lang in _VIZ_BLOCK_TYPES:
-                outer_backticks = '`' * tracker.get('backtick_count', 3)
+                outer_backticks = '`' * view.get('backtick_count', 3)
                 result.append(outer_backticks)  # synthetic close of outer block
                 result.append('')               # blank line for Markdown separation
+                if feed is not None:
+                    feed(outer_backticks + '\n\n', view)
                 logger.debug(
                     "🔧 NESTED_VIZ: synthetic close of '%s' before inner '%s'",
-                    tracker.get('block_type'), lang,
+                    view.get('block_type'), lang,
                 )
         result.append(line)
+        if feed is not None:
+            feed(line + ('\n' if idx < last else ''), view)
     return '\n'.join(result)
 
 
@@ -632,7 +658,14 @@ def process_text_delta(
         text = _STRAY_BARE_FENCE_BEFORE_VIZ_RE.sub(_strip_stray, text)
 
     # --- Resolve nested viz fences ---
-    text = _resolve_nested_viz_fence(text, state.code_block_tracker)
+    # The tracker is behind assistant_text by whatever the optimizer and
+    # the viz buffer still hold; hand both over so the decision is made on
+    # the fence state at this delta, not at the last flush.
+    _unfed = (getattr(getattr(executor, '_content_optimizer', None), 'buffer', '') or '') \
+        + (state.viz_buffer or '')
+    text = _resolve_nested_viz_fence(
+        text, state.code_block_tracker, pending=_unfed,
+        feed=lambda _t, _tr: executor._update_code_block_tracker(_t, _tr))
 
     # --- Accumulate ---
     # Record where a NEW content block's text begins so the executor can
