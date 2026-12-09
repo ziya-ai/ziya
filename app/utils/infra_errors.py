@@ -18,7 +18,7 @@ executor's hold logic recognises it too.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Dict, Optional
 
 INFRA_TYPES = frozenset({
     "CredentialRetrievalError", "NoCredentialsError", "PartialCredentialsError",
@@ -142,6 +142,98 @@ def is_network_failure_text(text: Optional[str]) -> bool:
     return any(ind in lowered for ind in NETWORK_FAILURE_INDICATORS)
 
 
+# The identity was accepted and the role was refused.  A credential broker
+# reports this on the same credential_process channel as an expired session
+# ("Error when retrieving credentials from custom-process: ... Status 403
+# ... is not authorized to assume role arn:..."), and every classifier that
+# keys on the word "credentials" called it an expired credential and told
+# the user to sign in again.  Signing in again cannot fix a missing grant
+# (reported 2026-12-07: the denial was reproduced with a fresh session).
+# STS says the same thing as "is not authorized to perform: sts:AssumeRole".
+# Not matched: "did not redirect. Status code: 403" (_IDP_REJECTED, a
+# rejected session) and AccessDenied on a model call.
+_AUTHZ_DENIED = re.compile(r"not authorized to (?:assume|perform: sts:AssumeRole)", re.I)
+_ROLE_ARN = re.compile(r"arn:aws[\w-]*:iam::(\d{12}):role/([\w+=,.@/-]*[\w+=,@/-])")
+_PRINCIPAL = re.compile(r"(?:\b[\w-]*principal=|\bUser:\s*)([^,\s\"\\]+)")
+_REQUEST_ID = re.compile(
+    r"\bRequest(?:[ -]?ID)?:?\s+"
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", re.I)
+_BROKER_WARNING = re.compile(r'level=warning msg="((?:[^"\\]|\\.)*)"')
+
+
+def authorization_denial(text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What a credential fetch said when the role was refused, else None.
+
+    ``{principal, role_arn, role, account, request_id, notes}``; a field
+    the text does not carry is None.  ``notes`` are the broker's other
+    warnings (its own hint about where the grant lives), in order.
+    """
+    s = str(text or "")
+    lowered = s.lower()
+    if not (_AUTHZ_DENIED.search(s)
+            or ("status 403" in lowered and "cannot assume" in lowered)):
+        return None
+    out: Dict[str, Any] = {"principal": None, "role_arn": None, "role": None,
+                           "account": None, "request_id": None, "notes": []}
+    m = _ROLE_ARN.search(s)
+    if m:
+        out.update(role_arn=m.group(0), account=m.group(1), role=m.group(2))
+    m = _PRINCIPAL.search(s)
+    if m:
+        out["principal"] = m.group(1)
+    m = _REQUEST_ID.search(s)
+    if m:
+        out["request_id"] = m.group(1)
+    for note in _BROKER_WARNING.findall(s):
+        note = note.replace('\\"', '"').strip()
+        if note and not _AUTHZ_DENIED.search(note) and note not in out["notes"]:
+            out["notes"].append(note)
+    return out
+
+
+def authorization_denied_message(denial: Dict[str, Any], auth_provider: Any = None) -> str:
+    """The text shown for a denial.  The active auth provider's
+    ``get_authorization_help_message`` wins when it returns one (it knows
+    where grants are managed in its environment)."""
+    hook = getattr(auth_provider, "get_authorization_help_message", None)
+    if callable(hook):
+        try:
+            text = hook(denial)
+            if isinstance(text, str) and text:
+                return text
+        except Exception:  # noqa: BLE001 -- a broken plugin must not hide the denial
+            pass
+    who = (f"Authenticated as {denial['principal']}, but not"
+           if denial.get("principal") else "Not")
+    lines = [
+        f"{who} authorized to assume role {denial.get('role_arn') or 'the configured role'}.",
+        "",
+        "This is an access-grant problem, not an expired credential: signing in",
+        "again will not help. Ask the owner of the account or role to grant this",
+        "identity permission to assume it.",
+    ]
+    if denial.get("notes"):
+        lines += ["", "The credential broker reported:"] + [f"  - {n}" for n in denial["notes"]]
+    if denial.get("request_id"):
+        lines += ["", f"Request ID: {denial['request_id']}"]
+    return "\n".join(lines)
+
+
+def authorization_error_chunk(denial: Dict[str, Any], detail: str, auth_provider: Any = None,
+                              message: Optional[str] = None) -> Dict[str, Any]:
+    """The error frame for a denial.  ``detail`` is the raw broker text,
+    always kept.  Not retryable: the same identity is refused until the
+    grant changes.  ``message`` is text already built for this denial."""
+    return {
+        'type': 'error', 'error': 'authorization_error',
+        'error_type': 'authorization_error',
+        'content': message or authorization_denied_message(denial, auth_provider),
+        'detail': detail, 'can_retry': False,
+        'principal': denial.get('principal'), 'role_arn': denial.get('role_arn'),
+        'account': denial.get('account'), 'request_id': denial.get('request_id'),
+    }
+
+
 def is_auth_failure(error: BaseException, auth_provider: Any = None) -> bool:
     """The one decision every chat/stream error path should make: is this
     an authentication failure the user must fix (re-authenticate), as
@@ -159,6 +251,11 @@ def is_auth_failure(error: BaseException, auth_provider: Any = None) -> bool:
     """
     error_str = str(error)
     if is_provider_timeout_text(error_str):
+        return False
+    # A refused role is not an authentication failure, whatever exception
+    # carries it: callers check authorization_denial() first, and one that
+    # does not shows the raw text instead of "sign in again".
+    if authorization_denial(error_str):
         return False
     try:
         from app.utils.custom_exceptions import (

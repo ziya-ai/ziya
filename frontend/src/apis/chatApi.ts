@@ -32,6 +32,7 @@ import { recoveryMessageContent, stashRecovery, takeRecovery } from '../utils/co
 import { hasRefusal, refusalMessageContent, refusalPartial, stashRefusal, takeRefusal, visibleText } from '../utils/refusalRecord';
 import { applyRecoveryHoldEvent } from '../utils/contextRecoveryHold';
 import { isInstallationChangedError, renderInstallationChangedBanner } from '../utils/installationChangedBanner';
+import { authorizationErrorDetail, isAuthorizationDeniedError, renderAuthorizationDeniedBanner } from '../utils/authorizationDeniedBanner';
 import { isSilentEmptyStream, SILENT_EMPTY_STREAM_MESSAGE } from '../utils/silentEmptyStream';
 import { isServerErrorFrame } from '../utils/streamErrorFrame';
 import { appendGroupEnd, groupStartDisplay, memberHeader, opensGroup } from '../utils/toolGroupDisplay';
@@ -262,6 +263,14 @@ function extractErrorFromSSE(content: string): ErrorResponse | null {
                 };
             }
 
+            // A refused role, by the server's tag: ahead of the keyword
+            // checks below, which read its text ("credentials") as an
+            // expired credential.
+            const authzDetail = authorizationErrorDetail(parsed);
+            if (authzDetail) {
+                return { error: 'authorization_error', detail: authzDetail, status_code: 403 };
+            }
+
             // CRITICAL: Check for authentication/credential errors BEFORE requiring status_code
             // Server sends {error: 'message', error_type: 'authentication_error'}
             if (parsed.error_type === 'authentication_error' ||
@@ -456,6 +465,11 @@ function extractErrorFromNestedOps(chunk: string): ErrorResponse | null {
                     (data.type && data.type.startsWith('tool_'))) {
                     continue;
                 }
+                // A refused role, by the server's tag (see extractErrorFromSSE).
+                const nestedAuthzDetail = authorizationErrorDetail(data);
+                if (nestedAuthzDetail) {
+                    return { error: 'authorization_error', detail: nestedAuthzDetail, status_code: 403 };
+                }
                 // Check for authentication errors (these may not have status_code)
                 if (data.error_type === 'authentication_error' ||
                     data.error === 'authentication_error' ||
@@ -628,6 +642,16 @@ function showError(errorDetail: string, conversationId: string, addMessageToConv
             addMessageToConversation({
                 role: 'assistant',
                 content: renderInstallationChangedBanner(errorDetail, safeDetailHtml, escapeHtml),
+                _timestamp: Date.now()
+            }, conversationId);
+            return;
+        }
+        // A refused role: its own banner, with no Retry, ahead of the
+        // credentials banner that its text would otherwise select.
+        if (isAuthorizationDeniedError(errorDetail, errorType)) {
+            addMessageToConversation({
+                role: 'assistant',
+                content: renderAuthorizationDeniedBanner(safeDetailHtml),
                 _timestamp: Date.now()
             }, conversationId);
             return;
@@ -1563,6 +1587,11 @@ export const sendPayload = async (
                         // provider's explanation is free text and must not select
                         // the credentials or context-size banner by a word in it.
                         errorResponse = { error: 'refusal', detail: errorText, status_code: 200 };
+                    } else if (authorizationErrorDetail(jsonData)) {
+                        // A refused role, routed by type for the same reason.
+                        errorResponse = {
+                            error: 'authorization_error', detail: authorizationErrorDetail(jsonData)!, status_code: 403,
+                        };
                     } else if (errorText.includes('ValidationException') && errorText.includes('Input is too long')) {
                         // ValidationException handling (context too large)
                         errorResponse = {

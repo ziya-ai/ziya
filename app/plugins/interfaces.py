@@ -46,6 +46,16 @@ class AuthProvider(ABC):
         """Return help text for credential issues."""
         pass
 
+    def get_authorization_help_message(self, denial: Dict[str, Any]) -> Optional[str]:
+        """Help text when the identity was accepted but refused a role.
+
+        ``denial`` is app.utils.infra_errors.authorization_denial()'s
+        record (principal, role_arn, role, account, request_id, notes).
+        Return None (the default) for the generic text.  The text must
+        not tell the user to sign in again: that cannot fix a grant.
+        """
+        return None
+
     def get_first_run_setup_help(self) -> Optional[str]:
         """AWS setup guidance for a FIRST RUN with no credentials at all.
 
@@ -63,6 +73,9 @@ class AuthProvider(ABC):
     
     def is_auth_error(self, error_str: str) -> bool:
         """Detect if error string indicates authentication failure."""
+        from app.utils.infra_errors import authorization_denial
+        if authorization_denial(error_str):
+            return False
         lowered = error_str.lower()
         # Network/DNS failures during credential *retrieval* are wrapped by
         # botocore in a CredentialRetrievalError whose message contains the

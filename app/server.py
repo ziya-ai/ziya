@@ -2893,7 +2893,18 @@ async def stream_chunks(body):
                 auth_provider = get_active_auth_provider()
                 from app.utils.custom_exceptions import (
                     KnownCredentialException, ProviderUnreachableException)
-                from app.utils.infra_errors import is_auth_failure, is_network_failure_text
+                from app.utils.infra_errors import (
+                    authorization_denial, authorization_error_chunk,
+                    is_auth_failure, is_network_failure_text)
+                # Accepted identity, refused role: its own error type, not
+                # retryable, never the "credentials expired" template.
+                _denial = authorization_denial(error_str)
+                if _denial:
+                    _authz_chunk = authorization_error_chunk(
+                        _denial, error_str, auth_provider,
+                        message=str(e) if isinstance(e, KnownCredentialException) else None)
+                    yield f"data: {json.dumps(_authz_chunk)}\n\n"
+                    return
                 is_auth_error = is_auth_failure(e, auth_provider)
                 
                 if is_auth_error:

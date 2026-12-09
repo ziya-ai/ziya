@@ -276,7 +276,11 @@ def check_aws_credentials(is_server_startup=True, profile_name=None, region_name
         from app.plugins import get_active_auth_provider
         auth_provider = get_active_auth_provider()
         
-        from app.utils.infra_errors import is_auth_failure
+        from app.utils.infra_errors import (
+            authorization_denial, authorization_denied_message, is_auth_failure)
+        _denial = authorization_denial(error_msg)
+        if _denial:
+            return False, authorization_denied_message(_denial, auth_provider)
         if is_auth_failure(e, auth_provider):
             return False, auth_provider.get_credential_help_message(error_context=error_msg)
             

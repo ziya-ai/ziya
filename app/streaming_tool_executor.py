@@ -2251,7 +2251,16 @@ class StreamingToolExecutor:
         # Network-shaped credential-retrieval failures are excluded before the
         # provider is consulted (app/utils/infra_errors.is_auth_failure); the
         # enterprise provider's own is_auth_error has no such exclusion.
-        from app.utils.infra_errors import is_auth_failure
+        from app.utils.infra_errors import authorization_denial, is_auth_failure
+        # The identity was accepted and the role refused: not an expired
+        # credential, and not retried or waited out.  Checked before the
+        # provider's type, which files it under AUTH with every other
+        # credential-fetch failure.
+        _denial = authorization_denial(error_str)
+        if _denial:
+            return self._authz_error_info(
+                _denial, error_str, auth_provider,
+                message=str(error) if isinstance(error, KnownCredentialException) else None)
         is_auth = (
             provider_type == ErrorType.AUTH
             if provider_type is not None and provider_type != ErrorType.UNKNOWN
@@ -2411,6 +2420,22 @@ class StreamingToolExecutor:
                 'content': error_message, 'detail': error_str,
                 'can_retry': True, 'retry_message': error_message
             }
+        }
+
+    def _authz_error_info(self, denial: dict, error_str: str, auth_provider=None,
+                          message: Optional[str] = None) -> dict:
+        """The classification record for a refused role.  Its type is not
+        'auth', so the turn does not wait for a credential that is not
+        the problem (_hold_for_credentials)."""
+        from app.utils.infra_errors import authorization_error_chunk
+        chunk = authorization_error_chunk(denial, error_str, auth_provider, message)
+        return {
+            'type': 'authz',
+            'should_retry': False,
+            'delay': 0,
+            'reduced_max_tokens': None,
+            'error_message': chunk['content'],
+            'error_chunk': chunk,
         }
 
     async def _credential_failure_behind_timeout(self, iteration: int) -> Optional[str]:
@@ -4327,7 +4352,14 @@ class StreamingToolExecutor:
                                     break
                             # Non-retryable (e.g. CONTEXT_LIMIT) — surface to user
                             non_retryable_error_surfaced = True
-                            if stream_event.error_type == ErrorType.AUTH:
+                            from app.utils.infra_errors import authorization_denial
+                            _authz = authorization_denial(stream_event.message or "")
+                            if _authz:
+                                from app.plugins import get_active_auth_provider as _authz_provider
+                                yield self._authz_error_info(
+                                    _authz, stream_event.message,
+                                    _authz_provider())['error_chunk']
+                            elif stream_event.error_type == ErrorType.AUTH:
                                 # A person's turn that has done work waits
                                 # for the credential and repeats this call.
                                 _auth_resumed = False
@@ -6616,7 +6648,11 @@ Please retry the tool call with valid JSON. Ensure:
                 if error_info['type'] == 'read_timeout':
                     _auth_help = await self._credential_failure_behind_timeout(iteration)
                     if _auth_help:
-                        error_info = self._auth_error_info(_auth_help, error_str)
+                        from app.utils.infra_errors import authorization_denial
+                        _probe_denial = authorization_denial(_auth_help)
+                        error_info = (
+                            self._authz_error_info(_probe_denial, error_str, message=_auth_help)
+                            if _probe_denial else self._auth_error_info(_auth_help, error_str))
                 if error_info['type'] == 'generic':
                     logger.error(f"Unrecoverable error in stream_with_tools iteration "
                                  f"{iteration}: {error_str}", exc_info=e)

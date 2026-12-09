@@ -118,6 +118,12 @@ def _bedrock_check() -> Tuple[bool, str, str]:
         profile_name=state.get("aws_profile"), region=state.get("aws_region"))
     if ok:
         return True, msg or "credentials valid", ""
+    # A refused role is not fixed by renewing anything: say what was
+    # refused instead of the provider's renewal steps.
+    from app.utils.infra_errors import authorization_denial, authorization_denied_message
+    _denial = authorization_denial(msg)
+    if _denial:
+        return False, msg or "", authorization_denied_message(_denial, provider)
     # The provider's own guidance names the renewal step for THIS
     # environment (the community default says how to configure AWS
     # credentials; an enterprise plugin names its own login tool).
