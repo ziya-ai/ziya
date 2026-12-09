@@ -361,11 +361,17 @@ export function d2NodeHeight(text: string): number {
 export const D2_SQL_HEADER_HEIGHT = 26;
 export const D2_SQL_ROW_HEIGHT = 20;
 
-// The `field: type` text rows of a `shape: sql_table` node. Columns are stashed
+// Shapes drawn as a titled box with one text row per body line: a sql_table's
+// columns and a class's fields / methods.
+export function d2IsRowShape(shape: any): boolean {
+    return shape === 'sql_table' || shape === 'class';
+}
+
+// The `field: type` text rows of a `shape: sql_table` / `shape: class` node. Columns are stashed
 // on node.attrs by the node-body parser (D-097); here they become the drawn
 // rows. Empty for a non-sql_table node so callers can size unconditionally.
 export function d2SqlColumns(node: any): string[] {
-    if (!node || node.shape !== 'sql_table' || !node.attrs) return [];
+    if (!node || !d2IsRowShape(node.shape) || !node.attrs) return [];
     return Object.keys(node.attrs).map(k => `${k}: ${node.attrs[k]}`);
 }
 
@@ -377,7 +383,7 @@ export function d2SqlColumns(node: any): string[] {
 export function d2NodeBoxSize(node: any): { width: number; height: number } {
     const label = String((node && (node.label ?? node.id)) ?? '');
     const shape = node && node.shape;
-    if (shape === 'sql_table') {
+    if (d2IsRowShape(shape)) {
         const rows = d2SqlColumns(node);
         const widest = Math.max(label.length, ...rows.map(r => r.length), 6);
         const width = Math.max(D2_MIN_NODE_WIDTH, Math.min(widest * D2_CHAR_WIDTH + 24, 320));
@@ -1026,6 +1032,44 @@ export const D2_RESERVED_BODY_KEYS = new Set<string>([
     'double-border', 'border-radius', 'fill-pattern', 'animated', 'filled',
 ]);
 
+// Ziya's D2 renderer is its own parser plus an ELK layout, not the Terrastruct
+// D2 compiler, and it implements a subset of the language. A `key: value` line
+// at the root or directly inside a container that sets the SCOPE's shape or
+// grid is a keyword, not a child: the parser used to draw it as a box (`shape:
+// sequence_diagram` became a node labelled "sequence_diagram", `grid-rows: 2` a
+// node labelled "2"). These are recorded so the renderer can say what it left
+// out instead of drawing a confident wrong picture.
+export type D2UnsupportedFeature = 'sequence_diagram' | 'grid' | 'scope-shape';
+export interface D2Unsupported {
+    feature: D2UnsupportedFeature;
+    /** Full path of the container the keyword was written in; '' for the root. */
+    scope: string;
+    /** The keyword as written, e.g. `grid-rows: 2`. */
+    detail: string;
+}
+
+const D2_SCOPE_KEYWORD_RE = /^(shape|grid-rows|grid-columns|grid-gap|vertical-gap|horizontal-gap)\s*:\s*(\S.*)$/i;
+
+export const D2_SEQUENCE_UNSUPPORTED =
+    "D2 sequence diagrams (shape: sequence_diagram) are not supported by Ziya's D2 renderer.";
+
+// One sentence per unsupported feature that was drawn around (sequence diagrams
+// are refused outright, so they have no notice here).
+export function d2UnsupportedNotices(unsupported: D2Unsupported[] | undefined | null): string[] {
+    const list = unsupported || [];
+    const out: string[] = [];
+    const where = (u: D2Unsupported) => (u.scope ? `in "${u.scope}"` : 'at the top level');
+    const grid = list.filter(u => u.feature === 'grid');
+    if (grid.length) {
+        const scopes = Array.from(new Set(grid.map(where)));
+        out.push(`D2 grid layout (grid-rows / grid-columns / gaps) is not supported and was ignored ${scopes.join(', ')}; the shapes use the automatic layout.`);
+    }
+    for (const u of list.filter(x => x.feature === 'scope-shape')) {
+        out.push(`"${u.detail}" ${where(u)} sets the shape of a container or of the diagram, which is not supported; it was ignored.`);
+    }
+    return out;
+}
+
 /**
  * Decide whether the block opened at `lines[openIdx]` (a line ending in `{`) is
  * a CONTAINER (its direct body declares children) or a LEAF node body (only
@@ -1226,6 +1270,7 @@ export class D2Parser {
     private classes: Map<string, any> = new Map();
     private frames: D2Frame[] = [];
     private direction: string | null = null;
+    private unsupported: D2Unsupported[] = [];
 
     constructor() {
         this.reset();
@@ -1238,6 +1283,7 @@ export class D2Parser {
         this.classes.clear();
         this.frames = [];
         this.direction = null;
+        this.unsupported = [];
     }
 
     parse(definition: string) {
@@ -1283,8 +1329,19 @@ export class D2Parser {
             nodes: Array.from(this.nodes.values()),
             edges: this.edges,
             containers: Array.from(this.containers.values()),
-            direction: this.direction
+            direction: this.direction,
+            unsupported: this.unsupported
         };
+    }
+
+    // `shape:` / `grid-*:` written at the root or directly inside a container.
+    // One record per (feature, scope).
+    private noteScopeKeyword(key: string, value: string, scope: string) {
+        const feature: D2UnsupportedFeature = key !== 'shape'
+            ? 'grid'
+            : (value.toLowerCase() === 'sequence_diagram' ? 'sequence_diagram' : 'scope-shape');
+        if (this.unsupported.some(u => u.feature === feature && u.scope === scope)) return;
+        this.unsupported.push({ feature, scope, detail: `${key}: ${value}` });
     }
 
     // The nearest enclosing plain container (for node.container assignment and
@@ -1349,6 +1406,16 @@ export class D2Parser {
         if (d2HasStructuralConnector(line)) {
             this.parseConnection(line);
             return;
+        }
+
+        // `shape:` / `grid-*:` at the root or directly inside a container apply
+        // to that scope; they are never a child shape.
+        if (!top || top.kind === 'container') {
+            const kw = line.match(D2_SCOPE_KEYWORD_RE);
+            if (kw) {
+                this.noteScopeKeyword(kw[1].toLowerCase(), stripD2Quotes(kw[2]), top ? top.id : '');
+                return;
+            }
         }
 
         // Top-level `direction: <up|down|left|right>` is a layout keyword, not
@@ -2062,7 +2129,29 @@ export const d2Plugin: D3RenderPlugin = {
             }
 
             const parser = new D2Parser();
-            const { nodes, edges, containers, direction: parsedDirection } = parser.parse(extractedDefinition);
+            const { nodes, edges, containers, direction: parsedDirection, unsupported } = parser.parse(extractedDefinition);
+
+            // A sequence diagram drawn as a node-link graph is a wrong picture
+            // of the same text (no lifelines, no message order), so it is
+            // refused with the reason rather than drawn.
+            if (unsupported.some(u => u.feature === 'sequence_diagram')) {
+                container.innerHTML = `
+                    <div data-diagram-error="${D2_SEQUENCE_UNSUPPORTED}" style="
+                        padding: 20px;
+                        background-color: ${isDarkMode ? '#2a1f1f' : '#fff2f0'};
+                        border: 1px solid ${isDarkMode ? '#a61d24' : '#ffa39e'};
+                        border-radius: 6px;
+                        color: ${isDarkMode ? '#ff7875' : '#cf1322'};
+                    ">
+                        <strong>${D2_SEQUENCE_UNSUPPORTED}</strong>
+                        <p style="margin: 10px 0;">This renderer implements a subset of D2: shapes,
+                        connections, containers, <code>sql_table</code> and <code>class</code>.
+                        Write the sequence as a <code>mermaid</code> diagram that starts with
+                        <code>sequenceDiagram</code>.</p>
+                    </div>
+                `;
+                return;
+            }
 
             if (nodes.length === 0) {
                 // A definition that reduces to zero nodes (comments/whitespace
@@ -2105,7 +2194,7 @@ export const d2Plugin: D3RenderPlugin = {
             // size the layout engine returned, so columns are never drawn
             // outside the box (D-082). Boxes grow from their top-left origin.
             layoutResult.nodes.forEach((n: any) => {
-                if (n && n.shape === 'sql_table') {
+                if (n && d2IsRowShape(n.shape)) {
                     const box = d2NodeBoxSize(n);
                     n.width = Math.max(n.width || 0, box.width);
                     n.height = Math.max(n.height || 0, box.height);
@@ -2171,11 +2260,14 @@ export const d2Plugin: D3RenderPlugin = {
             .map((c: any) => ({ container: c, bounds: d2ContainerBounds(c, layoutResult.nodes, containers) }))
             .filter((entry: any) => entry.bounds !== null);
 
-        svg.selectAll('.container')
+        // The class is `d2-container`, not `container`: the app stylesheet has
+        // a `.container` layout rule whose `height` also applies to an SVG
+        // rect, which stretched every container box to the viewport height.
+        svg.selectAll('.d2-container')
             .data(containerRects)
             .enter()
             .append('rect')
-            .attr('class', 'container')
+            .attr('class', 'd2-container')
             .attr('x', (d: any) => d.bounds.x)
             .attr('y', (d: any) => d.bounds.y)
             .attr('width', (d: any) => d.bounds.width)
@@ -2297,7 +2389,7 @@ nodeGroups.each(function (this: any, d: any) {
         });
     };
 
-    if (shape === 'sql_table') {
+    if (d2IsRowShape(shape)) {
         g.append('rect')
             .attr('width', w).attr('height', h)
             .attr('fill', fill).attr('stroke', stroke).attr('stroke-width', sw).attr('rx', 4);
@@ -2427,6 +2519,19 @@ nodeGroups.each(function (this: any, d: any) {
                 .attr('font-family', 'Arial, sans-serif')
                 .attr('font-size', `${EDGE_LABEL_FONT}px`)
                 .text((d: any) => edgeLabelText(d));
+
+            // Say what was left out, under the drawing and on the console
+            // (render_diagram reports console warnings to the model).
+            const d2Notices = d2UnsupportedNotices(unsupported);
+            if (d2Notices.length > 0 && container instanceof HTMLElement) {
+                d2Notices.forEach(msg => console.warn(`D2: ${msg}`));
+                const note = document.createElement('div');
+                note.className = 'd2-unsupported-notice';
+                note.setAttribute('data-diagram-notice', d2Notices.join(' '));
+                note.style.cssText = `margin-top: 6px; font: 12px Arial, sans-serif; color: ${colors.text}; opacity: 0.75;`;
+                note.textContent = d2Notices.join(' ');
+                container.appendChild(note);
+            }
 
             // Open / Source / Save, as on the other SVG plugins.
             const svgNode = typeof svg.node === 'function' ? svg.node() : null;

@@ -296,9 +296,11 @@ describe('D-080 / D-082 render — container label and shape dispatch (both them
       // The container is no longer anonymous — its name is drawn.
       expect(labels.length).toBeGreaterThanOrEqual(1);
       expect(labels.map((e) => e.text)).toContain('cloud');
-      // DIRECTION: unpatched code emitted only the dashed .container <rect> and
-      // no .container-label <text>, so this assertion fails against it.
-      expect(tags(store, 'rect').some((e) => e.attrs['class'] === 'container')).toBe(true);
+      // DIRECTION: unpatched code emitted only the dashed container <rect> and
+      // no .container-label <text>, so this assertion fails against it. The
+      // rect's class is `d2-container`: the app stylesheet's `.container`
+      // layout rule stretched a rect of that class to the viewport height.
+      expect(tags(store, 'rect').some((e) => e.attrs['class'] === 'd2-container')).toBe(true);
     });
 
     test(`shape keyword drives the element: circle->ellipse, plain->rect (D-082) [${themeName}]`, async () => {
