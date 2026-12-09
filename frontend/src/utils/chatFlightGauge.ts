@@ -19,6 +19,8 @@ import type { GaugeValues } from './flightRecorder';
 const INLINE_IMAGE = 'src="data:image';
 /** The largest message is searched for inline images only from this size. */
 export const IMAGE_SCAN_MIN_CHARS = 256 * 1024;
+/** How a tool block opens in a turn's text (renderToolPart, chatApi tool_start). */
+const TOOL_FENCE = '````tool:';
 
 const kb = (chars: number): number => Math.round(chars / 1024);
 
@@ -26,6 +28,19 @@ function occurrences(text: string, needle: string): number {
     let n = 0;
     for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + needle.length)) n++;
     return n;
+}
+
+/** Length of the longest line.  A base64 image is one line of hundreds of
+ *  KB; tool text is many short ones. */
+function longestLine(text: string): number {
+    let best = 0, start = 0;
+    for (;;) {
+        const end = text.indexOf('\n', start);
+        const n = (end === -1 ? text.length : end) - start;
+        if (n > best) best = n;
+        if (end === -1) return best;
+        start = end + 1;
+    }
 }
 
 export function chatGaugeValues(
@@ -48,11 +63,15 @@ export function chatGaugeValues(
         }
     }
     let streamChars = 0, streamMax = 0;
+    let largestStream = '';
     streamedContent.forEach(text => {
         const n = typeof text === 'string' ? text.length : 0;
         streamChars += n;
-        if (n > streamMax) streamMax = n;
+        if (n > streamMax) { streamMax = n; largestStream = text; }
     });
+    // What the largest turn in flight is made of: images, or tool text
+    // (death report of 2026-12-08 could not tell which).
+    const scan = streamMax >= IMAGE_SCAN_MIN_CHARS;
     return {
         convs: conversations.length, loaded, msgs,
         textKB: kb(chars),
@@ -63,5 +82,8 @@ export function chatGaugeValues(
         streamKB: kb(streamChars),
         streamMaxKB: kb(streamMax),
         streamEntries: streamedContent.size,
+        streamMaxImgs: scan ? occurrences(largestStream, INLINE_IMAGE) : 0,
+        streamMaxTools: scan ? occurrences(largestStream, TOOL_FENCE) : 0,
+        streamMaxLineKB: scan ? kb(longestLine(largestStream)) : 0,
     };
 }
