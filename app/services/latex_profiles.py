@@ -841,6 +841,25 @@ PROFILES: dict[str, LatexProfile] = {
             "}%\n"
             "\\endgroup\n"
             "\\makeatother",
+            # chemfig attaches each bond at the vertical centre of the atom
+            # box it leaves.  An atom with a subscript (``H_2``) is deeper
+            # than a bare one, so its centre is lower and every atom bonded
+            # after it is set lower by the same amount: stock chemfig 1.71
+            # draws the ``OH`` of ``H_3C-CH_2-OH`` 0.75pt below ``CH_2``.
+            # Give every PRINTED atom the depth of a subscript so all atom
+            # boxes share one centre.  An empty atom (a skeletal vertex) is
+            # left at zero size: a strut there opens a gap where the bonds
+            # meet.  "Empty" is decided by the width of the typeset atom, as
+            # chemfig's own \CF_ifzerodim does: the argument is never empty
+            # text (chemfig passes ``\csname atom_N\endcsname\CF_nodestrut``),
+            # so a test on the argument itself is always false.
+            # Cost: a vertical bond is about 1.5pt shorter on the side
+            # facing the underside of an atom.  Superscripted atoms
+            # (``NH_4^+``) are not levelled.
+            "\\renewcommand*\\printatom[1]{%\n"
+            "\\ensuremath{\\begingroup\\setbox0\\hbox{$\\mathrm{#1}$}%\n"
+            "\\ifdim\\wd0>0pt \\box0\\vphantom{X_2}\\else\\box0\\fi\\endgroup}%\n"
+            "}",
         ),
         # Wider crop than the 2pt default: chemfig's \charge and \lewis place a
         # charge glyph / lone-pair dots OUTSIDE the atom's bounding box, which
