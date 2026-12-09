@@ -110,26 +110,132 @@ def _strip_escalation_keys(env: Dict[str, str]) -> Dict[str, str]:
     return {k: v for k, v in env.items() if k not in drop and not k.startswith("Malloc")}
 
 
+_PRIVATE_PREFIX_MARKERS = ("/.toolbox/tools/", "/pipx/venvs/", "/uv/tools/")
+
+
+def ziya_private_prefix(prefix: Optional[str] = None,
+                        base_prefix: Optional[str] = None) -> Optional[str]:
+    """Ziya's interpreter prefix when it is Ziya-private, else ``None``
+    (design/data-reuse-spec.md §6.1, D-46).
+
+    Private means Ziya runs in a dedicated environment: any venv
+    (``sys.prefix != sys.base_prefix``; toolbox, pipx and uv-tool installs
+    are venvs) or a prefix under a known tool-install directory.  When Ziya
+    runs in the user's own interpreter the answer is ``None`` and the scrub
+    leaves ``PATH`` / ``VIRTUAL_ENV`` / ``PYTHONHOME`` alone: that
+    interpreter is the user's, and moving it would break working jobs.
+    The arguments exist for tests; callers pass nothing.
+    """
+    import sys
+    p = sys.prefix if prefix is None else prefix
+    b = sys.base_prefix if base_prefix is None else base_prefix
+    if not p:
+        return None
+    real = os.path.realpath(p)
+    if os.path.realpath(b or p) != real:
+        return real
+    probe = real.replace(os.sep, "/") + "/"
+    if any(m in probe for m in _PRIVATE_PREFIX_MARKERS):
+        return real
+    return None
+
+
+def ziya_package_root() -> str:
+    """The directory that holds the ``app`` package (parent of ``app/``)."""
+    import app
+    return os.path.dirname(os.path.dirname(os.path.realpath(app.__file__)))
+
+
+def _is_under(path: str, root: Optional[str]) -> bool:
+    if not path or not root:
+        return False
+    real = os.path.realpath(path)
+    return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def scrub_child_env(env: Dict[str, str], *, prefix: Optional[str],
+                    pkg_root: Optional[str]) -> Dict[str, str]:
+    """Remove Ziya's own interpreter environment from a child env (§6.1 table).
+
+    P = ``prefix`` (``ziya_private_prefix()``, may be ``None``), R =
+    ``pkg_root``.  Pure: returns a new dict and changes nothing else.
+
+    * ``PYTHONPATH``: entries whose realpath is under R, or under P when P
+      is set, are dropped; the key is removed when that leaves it empty.
+      A value with nothing to drop is returned byte-identical (an empty
+      ``PYTHONPATH`` stays empty; empty entries are kept).
+    * ``VIRTUAL_ENV``, ``PYTHONHOME``: removed iff P is set and they are
+      under P.
+    * ``__PYVENV_LAUNCHER__``: removed iff P is set.
+    * ``PATH``: iff P is set, entries whose realpath is ``<P>/bin`` (or
+      ``<P>\\Scripts``) move to the end, order otherwise kept.
+    """
+    out = dict(env)
+    P = os.path.realpath(prefix) if prefix else None
+    R = os.path.realpath(pkg_root) if pkg_root else None
+
+    pp = out.get("PYTHONPATH")
+    if pp:
+        entries = pp.split(os.pathsep)
+        keep = [e for e in entries if not (e and (_is_under(e, R) or _is_under(e, P)))]
+        if len(keep) != len(entries):
+            if any(keep):
+                out["PYTHONPATH"] = os.pathsep.join(keep)
+            else:
+                out.pop("PYTHONPATH", None)
+
+    if P:
+        for key in ("VIRTUAL_ENV", "PYTHONHOME"):
+            if out.get(key) and _is_under(out[key], P):
+                out.pop(key, None)
+        out.pop("__PYVENV_LAUNCHER__", None)
+        path = out.get("PATH")
+        if path:
+            bins = {os.path.join(P, "bin"), os.path.join(P, "Scripts")}
+            parts = path.split(os.pathsep)
+            front = [e for e in parts if not (e and os.path.realpath(e) in bins)]
+            back = [e for e in parts if e and os.path.realpath(e) in bins]
+            if back:
+                out["PATH"] = os.pathsep.join(front + back)
+    return out
+
+
 def child_env(shell_env: Dict[str, str], *, project_root: str, cwd: str, job_id: str,
-              conversation_id: Optional[str]) -> Dict[str, str]:
+              conversation_id: Optional[str], inherit_env: bool = False) -> Dict[str, str]:
     """Environment for the job's process tree.
 
     Credential-stripped like every MCP subprocess (ASR F-003), plus the
     job id and the evidence-ledger scope so ``ziya ledger`` / ``ziya data``
     inside the job are attributed to the owning conversation or block.
+    Unless ``inherit_env``, Ziya's own interpreter environment is scrubbed
+    here, in the server, before the wrapper is spawned (§0.4.3).  The
+    owner's cache directory is set either way (§6.2).
     """
     from app.mcp.client import build_mcp_subprocess_env
     env = _strip_escalation_keys(build_mcp_subprocess_env({}, base_env=shell_env))
+    if not inherit_env:
+        env = scrub_child_env(env, prefix=ziya_private_prefix(), pkg_root=ziya_package_root())
     env["ZIYA_USER_CODEBASE_DIR"] = project_root
     env["PWD"] = cwd
     env["ZIYA_JOB_ID"] = job_id
+    scope = None
     try:
         from app.utils.evidence.scope import build_envelope
         scope = build_envelope(project_root, conversation_id)
-        if scope:
+        if scope and scope.get("url") and scope.get("token"):
             env["ZIYA_LEDGER_URL"] = str(scope["url"])
             env["ZIYA_LEDGER_SCOPE"] = str(scope["token"])
     except Exception:  # noqa: BLE001 -- attribution is best effort
+        pass
+    try:
+        from app.utils.evidence.scope import cache_envelope, ensure_cache_dir
+        cache = (scope if scope and scope.get("cache_dir") else None) \
+            or cache_envelope(project_root, conversation_id)
+        if cache and cache.get("cache_dir"):
+            ensure_cache_dir(cache["cache_dir"])
+            env["ZIYA_CACHE_DIR"] = str(cache["cache_dir"])
+            env["ZIYA_CACHE_OWNER"] = str(cache["cache_owner"])
+    except Exception:  # noqa: BLE001 -- the cache dir is a convenience
         pass
     return env
 

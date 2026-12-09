@@ -192,6 +192,109 @@ SELECT count(*) AS n_entities,
 FROM __z_ed_o
 """
 
+# -- point-in-interval and as-of joins (design/data-reuse-spec.md §4) ----------
+
+_TFAM = """
+CREATE MACRO __z_tfam(t) AS CASE
+  WHEN t IN ('TINYINT','SMALLINT','INTEGER','BIGINT','HUGEINT','UTINYINT','USMALLINT','UINTEGER','UBIGINT','UHUGEINT') THEN 'integer'
+  WHEN t IN ('FLOAT','DOUBLE') OR t LIKE 'DECIMAL%' THEN 'floating'
+  WHEN t IN ('TIMESTAMP','TIMESTAMP_S','TIMESTAMP_MS','TIMESTAMP_NS','DATE') THEN 'timestamp'
+  WHEN t = 'TIMESTAMP WITH TIME ZONE' THEN 'timestamptz' ELSE t END
+"""
+
+
+def _strip_groups(expr: str, times: int = 8) -> str:
+    for _ in range(times):
+        expr = f"regexp_replace({expr}, '\\([^()]*\\)', '', 'g')"
+    return expr
+
+
+# Top-level column list of a row-struct type string: drop the leading
+# "STRUCT(" and every parenthesised group (nested STRUCT fields, DECIMAL
+# precision, ENUM members) up to 8 levels deep, so a nested field named
+# like an output column cannot match the output-name guard (D-63).
+_TOP = "CREATE MACRO __z_top(ty) AS " + _strip_groups("regexp_replace(ty, '^STRUCT\\(', '')")
+
+
+def _name_guard(macro: str, tbl_param: str, names: Tuple[str, ...]) -> str:
+    """Guard CTE body: error when ``tbl_param`` already has an output column.
+
+    ``typeof`` of the row struct gives the column list even for an empty
+    table (D-49).
+    """
+    alt = "|".join(names)
+    listed = "/".join(names)
+    return (
+        f"SELECT CASE WHEN regexp_matches(__z_top((SELECT typeof(any_value(__z_q)) "
+        f"FROM query_table({tbl_param}::VARCHAR) __z_q)), '(^|, )\"?({alt})\"? ') "
+        f"THEN error('{macro}: points already have column {listed}; rename them before chaining') "
+        f"END AS __z_ok"
+    )
+
+
+_INTERVAL_JOIN = f"""
+CREATE MACRO interval_join(points_tbl, intervals_tbl, entity_col, ts_col, start_col, end_col,
+                           priority_col := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
+WITH __z_ij_p AS MATERIALIZED (SELECT *, row_number() OVER () AS __z_pid FROM query_table(points_tbl::VARCHAR)),
+__z_ij_pk AS (SELECT __z_pid, {_cols(('__z_e', 'entity_col'), ('__z_t', 'ts_col'))} FROM __z_ij_p),
+__z_ij_r AS (SELECT __z_ij_r0 AS __z_iv, *, NULL::INTEGER AS __z_none FROM query_table(intervals_tbl::VARCHAR) __z_ij_r0),
+__z_ij_ik AS (SELECT __z_iv, {_cols(('__z_e', 'entity_col'), ('__z_s', 'start_col'), ('__z_en', 'end_col'),
+                                    ('__z_pr', "coalesce(priority_col, '__z_none')"),
+                                    ('__z_tb', "coalesce(tiebreak_col, '__z_none')"))} FROM __z_ij_r),
+__z_ij_n AS MATERIALIZED ({_name_guard('interval_join', 'points_tbl', ('iv', 'n_matches', 'ambiguous'))}),
+__z_ij_g AS MATERIALIZED (SELECT CASE WHEN closed NOT IN ('left','both') THEN error('interval_join: closed must be left|both')
+                         WHEN __z_tfam((SELECT any_value(typeof(__z_t)) FROM __z_ij_pk))
+                           <> __z_tfam((SELECT any_value(typeof(__z_s)) FROM __z_ij_ik))
+                         THEN error('interval_join: ts_col and start_col type families differ; cast explicitly') END AS __z_ok),
+__z_ij_u AS MATERIALIZED (SELECT CASE WHEN __z_tfam((SELECT any_value(typeof(__z_t)) FROM __z_ij_pk)) IN ('integer','floating')
+                           AND ((SELECT nullif(max(abs(__z_to_s(__z_t))), 0) FROM __z_ij_pk)
+                                / (SELECT nullif(max(abs(__z_to_s(__z_en))), 0) FROM __z_ij_ik) NOT BETWEEN 0.01 AND 100)
+                         THEN error('interval_join: ts and interval bounds differ by >100x; ms vs s?') END AS __z_ok),
+__z_ij_m AS (SELECT p.__z_pid, i.__z_iv, i.__z_pr, i.__z_s, i.__z_en, i.__z_tb,
+                    count(*) OVER (PARTITION BY p.__z_pid) AS __z_n,
+                    row_number() OVER (PARTITION BY p.__z_pid
+                      ORDER BY i.__z_pr ASC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
+             FROM __z_ij_pk p JOIN __z_ij_ik i
+               ON p.__z_e = i.__z_e AND i.__z_s <= p.__z_t
+              AND (p.__z_t < i.__z_en OR (closed = 'both' AND p.__z_t = i.__z_en)))
+SELECT p.* EXCLUDE (__z_pid), m1.__z_iv AS iv, coalesce(m1.__z_n, 0) AS n_matches,
+       coalesce(m2.__z_pid IS NOT NULL AND m2.__z_pr IS NOT DISTINCT FROM m1.__z_pr AND m2.__z_s = m1.__z_s
+                AND m2.__z_en = m1.__z_en AND m2.__z_tb IS NOT DISTINCT FROM m1.__z_tb, false) AS ambiguous
+FROM __z_ij_n n CROSS JOIN __z_ij_g g CROSS JOIN __z_ij_u u CROSS JOIN __z_ij_p p
+LEFT JOIN (SELECT * FROM __z_ij_m WHERE __z_rk = 1) m1 USING (__z_pid)
+LEFT JOIN (SELECT * FROM __z_ij_m WHERE __z_rk = 2) m2 USING (__z_pid)
+WHERE n.__z_ok IS NULL AND g.__z_ok IS NULL AND u.__z_ok IS NULL
+"""
+
+_ASOF_JOIN = f"""
+CREATE MACRO asof_join(points_tbl, states_tbl, entity_col, ts_col, state_ts_col,
+                       tiebreak_col := NULL) AS TABLE
+WITH __z_aj_p AS MATERIALIZED (SELECT *, row_number() OVER () AS __z_pid FROM query_table(points_tbl::VARCHAR)),
+__z_aj_pk AS (SELECT __z_pid, {_cols(('__z_e', 'entity_col'), ('__z_t', 'ts_col'))} FROM __z_aj_p),
+__z_aj_r AS (SELECT __z_aj_r0 AS __z_st, *, NULL::INTEGER AS __z_none FROM query_table(states_tbl::VARCHAR) __z_aj_r0),
+__z_aj_sk AS (SELECT __z_st, {_cols(('__z_e', 'entity_col'), ('__z_s', 'state_ts_col'),
+                                    ('__z_tb', "coalesce(tiebreak_col, '__z_none')"))} FROM __z_aj_r),
+__z_aj_sv AS (SELECT * FROM __z_aj_sk WHERE __z_e IS NOT NULL AND __z_s IS NOT NULL),
+__z_aj_k AS (SELECT DISTINCT __z_e, __z_s FROM __z_aj_sv),
+__z_aj_n AS MATERIALIZED ({_name_guard('asof_join', 'points_tbl', ('st', 'n_ties', 'ambiguous'))}),
+__z_aj_g AS MATERIALIZED (SELECT CASE WHEN __z_tfam((SELECT any_value(typeof(__z_t)) FROM __z_aj_pk))
+                           <> __z_tfam((SELECT any_value(typeof(__z_s)) FROM __z_aj_sk))
+                         THEN error('asof_join: ts_col and state_ts_col type families differ; cast explicitly') END AS __z_ok),
+__z_aj_a AS (SELECT p.__z_pid, k.__z_e, k.__z_s
+             FROM (SELECT * FROM __z_aj_pk WHERE __z_e IS NOT NULL AND __z_t IS NOT NULL) p
+             ASOF JOIN __z_aj_k k ON p.__z_e = k.__z_e AND p.__z_t >= k.__z_s),
+__z_aj_c AS (SELECT a.__z_pid, s.__z_st, s.__z_tb,
+                    count(*) OVER (PARTITION BY a.__z_pid) AS __z_n,
+                    row_number() OVER (PARTITION BY a.__z_pid ORDER BY s.__z_tb ASC NULLS LAST) AS __z_rk
+             FROM __z_aj_a a JOIN __z_aj_sv s ON s.__z_e = a.__z_e AND s.__z_s = a.__z_s)
+SELECT p.* EXCLUDE (__z_pid), c1.__z_st AS st, coalesce(c1.__z_n, 0) AS n_ties,
+       coalesce(c1.__z_n > 1 AND (tiebreak_col IS NULL OR c2.__z_tb IS NOT DISTINCT FROM c1.__z_tb), false) AS ambiguous
+FROM __z_aj_n n CROSS JOIN __z_aj_g g CROSS JOIN __z_aj_p p
+LEFT JOIN (SELECT * FROM __z_aj_c WHERE __z_rk = 1) c1 USING (__z_pid)
+LEFT JOIN (SELECT * FROM __z_aj_c WHERE __z_rk = 2) c2 USING (__z_pid)
+WHERE n.__z_ok IS NULL AND g.__z_ok IS NULL
+"""
+
 # Installed in this order: later macros call earlier ones.
 MACROS: Tuple[str, ...] = (
     _TO_S,
@@ -203,6 +306,10 @@ MACROS: Tuple[str, ...] = (
     _COUNTER_DELTAS,
     _BIN_WITH_COVERAGE,
     _ENTITY_DISTRIBUTION,
+    _TFAM,
+    _TOP,
+    _INTERVAL_JOIN,
+    _ASOF_JOIN,
 )
 
 # Table macros callable from user SQL, and which arguments are tables.
@@ -215,6 +322,8 @@ TABLE_ARGS: Dict[str, Tuple[int, ...]] = {
     "interval_duration": (0,),
     "runs": (0,),
     "entity_distribution": (0,),
+    "interval_join": (0, 1),
+    "asof_join": (0, 1),
 }
 
 # One line each, for the tool description.
@@ -253,7 +362,28 @@ DESCRIPTIONS: Dict[str, str] = {
         "p10, p90, sd, max, top10_share (top 10% of entities), gini. Report it with "
         "any fleet total; total equals the sum of the metric."
     ),
+    "interval_join": (
+        "interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority_col := 'col', "
+        "closed := 'left') -> point columns, iv (containing interval, same entity; left: "
+        "start <= ts < end, both: <= end), n_matches, ambiguous. Ties: smallest priority, "
+        "latest start, earliest end, tiebreak_col. ts and bounds must share type and unit "
+        "(ms vs s is an error). Output unordered: add ORDER BY. Points must not already "
+        "have iv/n_matches/ambiguous: rename them when chaining."
+    ),
+    "asof_join": (
+        "asof_join(points, states, 'entity', 'ts', 'state_ts') -> point columns, st (latest "
+        "state at or before ts), n_ties, ambiguous. NULL keys never match. Points must not "
+        "already have st/n_ties/ambiguous."
+    ),
 }
+
+# How to chain the two joins without losing a flag (spec §4.1, D-49).
+CHAINING_EXAMPLE = (
+    "WITH legs AS (SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, n_matches AS leg_n, "
+    "ambiguous AS leg_ambiguous FROM interval_join(bins, contact_legs, 'tiid', 'w', 's', 'e', "
+    "priority_col := 'leg_rank')) SELECT * EXCLUDE (st, n_ties, ambiguous), st AS sw, "
+    "ambiguous AS sw_ambiguous FROM asof_join(legs, sw_versions, 'tiid', 'w', 'since')"
+)
 
 
 def run(sql: str, inputs: Mapping, **kwargs):

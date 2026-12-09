@@ -543,7 +543,7 @@ def test_jobs_category_registered_and_wait_lifts_executor_guard():
     from app.mcp.builtin_tools import BUILTIN_TOOL_CATEGORIES, get_builtin_tools_for_category
     assert "jobs" in BUILTIN_TOOL_CATEGORIES
     names = {cls().name for cls in get_builtin_tools_for_category("jobs")}
-    assert names == {"job_start", "job_wait", "job_status", "job_read", "job_kill"}
+    assert names == {"job_start", "job_wait", "job_status", "job_read", "job_kill", "cache_status"}
     from app.mcp.tools.job_tools import JobWaitTool, JobStartTool
     assert JobWaitTool().exec_timeout_for({"timeout_s": 1800}) >= 1800
     assert JobStartTool().exec_timeout_for({"wait_s": 120}) >= 120

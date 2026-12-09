@@ -511,6 +511,50 @@ def _record_auto_context(resolved, project_root, pre_content):
         return None
 
 
+def _lint_hints(path_str: str, project_root: str, resolved, text: str, kwargs: Dict[str, Any],
+                region=None) -> list:
+    """Advisory lint hints for a written script (spec §7, H7); never raises."""
+    try:
+        from app.utils import script_lint
+        if not script_lint.should_lint(str(resolved), project_root):
+            return []
+        cid = kwargs.get("conversation_id")
+        if not cid:
+            from app.context import get_conversation_id_or_none
+            cid = get_conversation_id_or_none()
+        return script_lint.surface_hints(text, path=str(resolved), conversation_id=cid, region=region)
+    except Exception:  # noqa: BLE001 - advisory only
+        return []
+
+
+def _patch_region(existing: str, updated: str, patch: str, content: str,
+                  occurrence: Optional[int]):
+    """(first_line, last_line), 1-based, of the replaced text in ``updated``.
+
+    Replacements are non-overlapping left to right, as ``str.replace``; for
+    occurrence=0 the region spans the first to the last replacement.
+    """
+    positions = []
+    i = existing.find(patch)
+    while i != -1 and patch:
+        positions.append(i)
+        i = existing.find(patch, i + len(patch))
+    if not positions:
+        return None
+    if occurrence == 0:
+        chosen = list(range(len(positions)))
+    else:
+        chosen = [min(max((occurrence or 1) - 1, 0), len(positions) - 1)]
+    delta = len(content) - len(patch)
+    first_new = positions[chosen[0]] + (chosen[0] * delta if occurrence == 0 else 0)
+    last_k = chosen[-1]
+    last_new = positions[last_k] + (last_k * delta if occurrence == 0 else 0)
+    end_off = last_new + max(len(content) - 1, 0)
+    first_line = updated.count("\n", 0, first_new) + 1
+    last_line = updated.count("\n", 0, max(end_off, first_new)) + 1
+    return first_line, last_line
+
+
 def _apply_patch_preview(existing: str, patch: str, content: str, occurrence: Optional[int]) -> str:
     """The text execute() would produce in patch mode, for the approval diff."""
     if occurrence == 0:
@@ -546,7 +590,8 @@ class FileWriteTool(BaseMCPTool):
         "A write outside the policy is shown to the user with a diff and "
         "runs only if they approve it (for that call only).  If it is "
         "refused, the error includes the list of approved paths so you can "
-        "adjust."
+        "adjust.  A successful write of a .py script may carry advisory "
+        "lint_hints ('[rule] L<n>: ...'); they never block the write."
     )
     InputSchema = FileWriteInput
     # The consent gate runs preflight() on every call; an out-of-policy
@@ -710,6 +755,14 @@ class FileWriteTool(BaseMCPTool):
             }
             if _auto:
                 result["auto_context"] = _auto
+            try:
+                region = _patch_region(existing, updated, patch, content, occurrence)
+            except Exception:  # noqa: BLE001
+                region = None
+            if region is not None:
+                hints = _lint_hints(path_str, project_root, resolved, updated, kwargs, region=region)
+                if hints:
+                    result["lint_hints"] = hints
             return result
 
         # -- Full write / create -----------------------------------------
@@ -751,6 +804,9 @@ class FileWriteTool(BaseMCPTool):
         }
         if _auto:
             result["auto_context"] = _auto
+        hints = _lint_hints(path_str, project_root, resolved, content, kwargs)
+        if hints:
+            result["lint_hints"] = hints
         return result
 
 

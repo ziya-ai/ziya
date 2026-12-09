@@ -18,8 +18,10 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .store import canonical_json, signing_key
 
@@ -77,26 +79,88 @@ def provenance_from_scope(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+ENV_CACHE_DIR = "ZIYA_CACHE_DIR"
+ENV_CACHE_OWNER = "ZIYA_CACHE_OWNER"
+_OWNER_ID_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def cache_owner(provenance: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """``(owner, owner_path)`` for a call's provenance (spec §6.2).
+
+    A Task Card run owns its tasks' scratch (``run:<id>`` → ``run/<id>``),
+    else the conversation (``conv:<id>`` → ``conv/<id>``), else ``adhoc``.
+    Ids are reduced to a filename-safe alphabet for the path.
+    """
+    prov = provenance or {}
+    for key, kind in (("run_id", "run"), ("conversation_id", "conv")):
+        v = prov.get(key)
+        if v not in (None, ""):
+            safe = _OWNER_ID_SAFE.sub("_", str(v))[:128] or "_"
+            if safe in (".", ".."):
+                safe = "_"
+            return f"{kind}:{v}", f"{kind}/{safe}"
+    return "adhoc", "adhoc"
+
+
+def cache_envelope(project_root: Optional[str], conversation_id: Optional[str] = None,
+                   provenance: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, str]]:
+    """``{cache_dir, cache_owner}`` for a project and the current call.
+    Pure: the directory is not created (``ensure_cache_dir`` does that)."""
+    try:
+        if not project_root:
+            return None
+        if provenance is None:
+            from .service import task_context
+            provenance = task_context(conversation_id)
+        owner, owner_path = cache_owner(provenance)
+        root = os.path.join(os.path.realpath(str(project_root)), ".ziya", "cache")
+        return {"cache_dir": os.path.join(root, *owner_path.split("/")), "cache_owner": owner}
+    except Exception:  # noqa: BLE001 -- never blocks a command
+        return None
+
+
+def ensure_cache_dir(path: str) -> None:
+    """Create a cache directory (and ``.ziya/cache``) mode 0700, lazily, at spawn."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
 def build_envelope(project_root: Optional[str],
                    conversation_id: Optional[str] = None) -> Optional[Dict[str, str]]:
-    """``{url, token}`` for the shell server to hand to child processes.
+    """``{url, token, cache_dir, cache_owner}`` for the shell server to hand
+    to child processes.
 
     Provenance comes from the server's own context: the conversation id the
     caller passed, and the task run/block ids from the usage-attribution
     contextvar the task executor sets.  Never raises: a failure here must
     not block a shell command, it just leaves the variables unset.
     """
+    if not project_root:
+        return None
+    prov: Optional[Dict[str, Any]] = None
     try:
-        if not project_root:
-            return None
+        from .service import task_context
+        prov = task_context(conversation_id)
+    except Exception:  # noqa: BLE001 -- see docstring
+        prov = None
+    # The cache keys do not depend on the ledger token: compute them outside
+    # the guard around issue() so a token failure (no signing key) still
+    # hands the shell child its cache dir, as policy.child_env does for jobs.
+    out: Dict[str, str] = dict(
+        cache_envelope(project_root, conversation_id, provenance=prov) or {})
+    try:
         from app.config.env_registry import ziya_env
         try:
             port = int(ziya_env("ZIYA_PORT") or 6969)
         except (TypeError, ValueError):
             port = 6969
-        from .service import default_namespace, ledger_root, task_context
-        return {"url": f"http://127.0.0.1:{port}/api/ledger",
-                "token": issue(ledger_root(project_root), task_context(conversation_id),
-                               namespace=default_namespace())}
+        from .service import default_namespace, ledger_root
+        token = issue(ledger_root(project_root), prov or {},
+                      namespace=default_namespace())
+        out.update({"url": f"http://127.0.0.1:{port}/api/ledger", "token": token})
     except Exception:  # noqa: BLE001 -- see docstring
-        return None
+        pass
+    return out or None

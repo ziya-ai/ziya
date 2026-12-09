@@ -87,6 +87,56 @@ class JobStartInput(BaseModel):
     keep_awake: Optional[bool] = Field(False, description="Hold an OS sleep inhibitor (caffeinate / systemd-inhibit) "
                                                           "for the job's lifetime so the machine does not idle-sleep "
                                                           "under it. Reported as keep_awake: held|unavailable|failed.")
+    inherit_env: Optional[bool] = Field(False, description="Keep Ziya's interpreter environment "
+                                                           "(PYTHONPATH, VIRTUAL_ENV, PATH order). Default: clean.")
+
+
+def _add_import_hint(out: Dict[str, Any], job_id: Optional[str], project_root: str) -> Dict[str, Any]:
+    """Spec §6.1: a non-zero exit with an import error early in the journal,
+    under the clean environment, gets a pointer to inherit_env."""
+    if not job_id or out.get("hint"):
+        return out
+    from app.jobs.manager import get_job_manager
+    hint = get_job_manager().import_error_hint(job_id, project_root)
+    if hint:
+        out["hint"] = hint
+    return out
+
+
+def _script_lint_hints(command: str, cwd: Optional[str], project_root: str,
+                       conversation_id: Optional[str]) -> List[str]:
+    """Spec §7 (H7): advisory hints for ``python3? [-u] <file>.py ...`` under
+    the project.  Never raises and never blocks the start."""
+    try:
+        import os
+        import re
+        import shlex
+        from pathlib import Path
+        from app.utils import script_lint
+        argv = shlex.split(command or "")
+        if len(argv) < 2 or not re.fullmatch(r"python3?(?:\.\d+)?", os.path.basename(argv[0])):
+            return []
+        i = 1
+        if argv[i] == "-u":
+            i += 1
+        if i >= len(argv) or not argv[i].endswith(".py"):
+            return []
+        root = Path(project_root).resolve()
+        base = Path(cwd) if cwd else root
+        if not base.is_absolute():
+            base = root / base
+        script = (base / argv[i]).resolve()
+        try:
+            script.relative_to(root)
+        except ValueError:
+            return []
+        if not script.is_file() or not script_lint.should_lint(str(script), str(root)):
+            return []
+        with open(script, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(script_lint.SCAN_CAP_BYTES)
+        return script_lint.surface_hints(text, path=str(script), conversation_id=conversation_id)
+    except Exception:  # noqa: BLE001 - advisory only
+        return []
 
 
 class JobStartTool(BaseMCPTool):
@@ -98,7 +148,12 @@ class JobStartTool(BaseMCPTool):
         "and nothing runs. Output goes to a journal (no redirection needed); wait on it with job_wait, "
         "read it with job_read, stop the whole process tree with job_kill. On exit the command, exit "
         "code, duration and SHA-256 of each declared output are recorded in the evidence ledger. "
-        "Pass wait_s to get a short job's result in one call."
+        "Pass wait_s to get a short job's result in one call. The job runs with a clean "
+        "environment: Ziya's own interpreter paths (its package root on PYTHONPATH, and its "
+        "VIRTUAL_ENV / venv bin on PATH when Ziya runs in a dedicated venv) are not inherited; "
+        "inherit_env=True keeps them. ZIYA_CACHE_DIR names this owner's scratch directory. "
+        "Starting 'python3 <file>.py' under the project may return advisory lint_hints "
+        "(never blocking)."
     )
     InputSchema = JobStartInput
 
@@ -129,10 +184,15 @@ class JobStartTool(BaseMCPTool):
                 outputs=kwargs.get("outputs"), max_runtime_s=kwargs.get("max_runtime_s"),
                 label=kwargs.get("label"), owner=owner, task_scope=_task_scope(),
                 conversation_id=owner.get("conversation_id"),
-                keep_awake=bool(kwargs.get("keep_awake")))
+                keep_awake=bool(kwargs.get("keep_awake")),
+                inherit_env=bool(kwargs.get("inherit_env")))
         except JobError as e:
             return _error(e)
         out: Dict[str, Any] = {"ok": True, **started, "owner": owner, "state": "running"}
+        hints = _script_lint_hints(kwargs["command"], kwargs.get("cwd"), project_root,
+                                   owner.get("conversation_id") or kwargs.get("conversation_id"))
+        if hints:
+            out["lint_hints"] = hints
         if wait_s > 0:
             from app.utils import tool_interrupt
             try:
@@ -142,6 +202,8 @@ class JobStartTool(BaseMCPTool):
             except JobError as e:
                 return {**out, "wait_error": _error(e)}
             out.update(_format_tail(waited, 20, TAIL_MAX_CHARS))
+            if out.get("still_running") is False:
+                _add_import_hint(out, started["job_id"], project_root)
             if out.get("still_running", True) and out.get("reason") in ("timeout", tool_interrupt.REASON):
                 out["next"] = (f"job_wait(job_id={started['job_id']!r}, from_seq={out.get('next_seq')})")
             if out.get("reason") == tool_interrupt.REASON:
@@ -200,6 +262,8 @@ class JobWaitTool(BaseMCPTool):
                            min(int(kwargs.get("max_chars") or 4000), TAIL_MAX_CHARS))
         if out.get("still_running"):
             out["next"] = f"job_wait(job_id={kwargs['job_id']!r}, from_seq={out.get('next_seq')})"
+        else:
+            await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
         if out.get("reason") == tool_interrupt.REASON:
             tool_interrupt.mark(out, f"Job {kwargs['job_id']}")
         return out
@@ -223,7 +287,8 @@ class JobStatusTool(BaseMCPTool):
         try:
             if kwargs.get("job_id"):
                 job = await asyncio.to_thread(mgr.get, kwargs["job_id"], project_root)
-                return {"ok": True, **job.state()}
+                out = {"ok": True, **job.state()}
+                return await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
             owner = _owner(kwargs) if kwargs.get("mine_only", True) else None
             jobs = await asyncio.to_thread(mgr.list, project_root, owner or None)
         except JobError as e:
@@ -254,7 +319,8 @@ class JobReadTool(BaseMCPTool):
                 search=kwargs.get("search"), project_root=project_root)
         except JobError as e:
             return _error(e)
-        return {"ok": True, "job_id": kwargs["job_id"], **page, "note": _UNTRUSTED_NOTE}
+        out = {"ok": True, "job_id": kwargs["job_id"], **page, "note": _UNTRUSTED_NOTE}
+        return await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
 
 
 class JobKillInput(BaseModel):
@@ -276,3 +342,37 @@ class JobKillTool(BaseMCPTool):
         except JobError as e:
             return _error(e)
         return {"ok": True, **final}
+
+
+class CacheStatusInput(BaseModel):
+    owner: Optional[str] = Field(None, description="'conv:<id>', 'run:<id>', 'adhoc', or a glob like 'conv:*'.")
+    include_connectors: bool = True
+
+
+class CacheStatusTool(BaseMCPTool):
+    name: str = "cache_status"
+    description: str = (
+        "[DIRECT] Size of this project's per-owner cache directories (.ziya/cache: one per "
+        "conversation 'conv:<id>', per Task Card run 'run:<id>', and 'adhoc'; ZIYA_CACHE_DIR in "
+        "jobs and shell commands names the caller's), with file counts, oldest/newest times and "
+        "whether each is purgeable (conv:* and adhoc), plus the dataset store's size. Read-only."
+    )
+    InputSchema = CacheStatusInput
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        from app.utils import cache_hygiene
+        project_root = _get_project_root(kwargs)
+
+        def _status() -> Dict[str, Any]:
+            st = cache_hygiene.scan(project_root, owner_glob=kwargs.get("owner") or None)
+            datasets = cache_hygiene.dataset_store_usage()
+            return {"ok": True, "root": st["root"], "owners": st["owners"],
+                    "datasets": datasets,
+                    "total_bytes": st["total_bytes"] + int(datasets.get("bytes") or 0),
+                    # Connector cache reporting needs the pull executor (slice 2).
+                    "connectors": []}
+
+        try:
+            return await asyncio.to_thread(_status)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "error", "message": str(e)}

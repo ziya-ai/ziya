@@ -75,10 +75,25 @@ _LEDGER_SCOPE: ContextVar[Optional[dict]] = ContextVar('shell_ledger_scope', def
 
 
 def _ledger_env() -> dict:
+    """Ledger scope and the owner's cache directory (spec §6.2) for a child.
+
+    The cache directory is created (0700) here, at spawn, the first time an
+    owner's command runs.  Never raises.
+    """
     scope = _LEDGER_SCOPE.get()
-    if not isinstance(scope, dict) or not scope.get('url') or not scope.get('token'):
+    if not isinstance(scope, dict):
         return {}
-    return {'ZIYA_LEDGER_URL': str(scope['url']), 'ZIYA_LEDGER_SCOPE': str(scope['token'])}
+    out = {}
+    if scope.get('url') and scope.get('token'):
+        out = {'ZIYA_LEDGER_URL': str(scope['url']), 'ZIYA_LEDGER_SCOPE': str(scope['token'])}
+    if scope.get('cache_dir') and scope.get('cache_owner'):
+        try:
+            os.makedirs(str(scope['cache_dir']), mode=0o700, exist_ok=True)
+            out['ZIYA_CACHE_DIR'] = str(scope['cache_dir'])
+            out['ZIYA_CACHE_OWNER'] = str(scope['cache_owner'])
+        except OSError:
+            pass
+    return out
 
 
 def _clean_child_env(extra: dict | None = None) -> dict:

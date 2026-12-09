@@ -269,6 +269,15 @@ These are set automatically by Ziya's startup sequence. You should not need to s
 | `ZIYA_CANARY` | Canary token for deployment verification |
 | `ZIYA_USE_DIRECT_STREAMING` | Legacy streaming toggle (largely superseded) |
 
+### Set in job and shell-command environments
+
+Ziya sets these in the environment of every managed job (`job_start`) and every shell command it runs. Read them in a script; do not set them.
+
+| Variable | Purpose |
+|---|---|
+| `ZIYA_CACHE_DIR` | Absolute path of the caller's scratch directory: `<project>/.ziya/cache/conv/<id>` for a conversation, `run/<run_id>` for a Task Card run, `adhoc` otherwise. Created with mode 0700 when the command starts. `cache_status` reports its size; conversation and `adhoc` directories are purgeable, a run's is not |
+| `ZIYA_CACHE_OWNER` | Owner of `ZIYA_CACHE_DIR`: `conv:<id>`, `run:<run_id>` or `adhoc` (the id unchanged; the directory name keeps only `[A-Za-z0-9._-]`) |
+
 ---
 
 ## Known Conflicts

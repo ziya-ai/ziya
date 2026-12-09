@@ -1,6 +1,8 @@
 # Data reuse made endemic: implementation spec (H1–H8)
 
-Status: **pass 6** (2026-11-02). Pass 2 reworked pass 1 against review pass 1 (D-1…D-25, §12.1); pass 3 reworked
+Status: **pass 7** (2026-12-09, hand-directed: connector delegation cut from v1, spec rebased on the code as of
+that date, review-pass-6 findings D-73…D-77 closed; see §0.4, which is normative and overrides conflicting older
+text). Slice 1 (H4, H5 slice-1 part, H6, H7; §0.4.6) was built on 2026-12-09, tested by `tests/test_analytics_interval_join.py`, `tests/test_entity_sets.py`, `tests/test_job_runner_env.py`, `tests/test_cache_hygiene.py`, `tests/test_script_lint.py`, `tests/test_fileio_tools.py::TestFileWriteLintHints`, `tests/test_data_reuse_acceptance.py` and `tests/test_data_reuse_slice1_integration.py`. Passes 1–6 were written on 2026-11-02. Pass 2 reworked pass 1 against review pass 1 (D-1…D-25, §12.1); pass 3 reworked
 it against review pass 2 (D-26…D-41, §12.2); pass 4 reworked it against review pass 3 in
 `.ziya/data-reuse/design-findings.json` (D-42…D-55, §12.3; contracts C25–C29 added); pass 5 reworks it against
 review pass 4 (D-42 reopened, D-56…D-66, §12.4; contracts C30–C32 added); pass 6 reworks it against review
@@ -34,7 +36,7 @@ under `## [Unreleased]`.
 - Dataset ids stay `ds_[0-9a-f]{16}` from `new_dataset_id()`; storage stays user-global under `store_root()`,
   scoped by `meta.project_root` / `meta.conversation_id` (F7).
 - Macros: CREATE MACRO text in `MACROS`, table-arg positions in `TABLE_ARGS`, one-liner in `DESCRIPTIONS`; column
-  arguments are strings matched with `COLUMNS(c -> c = param)`; CTEs prefixed `__z_`; parameter names never equal an
+  arguments are strings matched with `COLUMNS(lambda c: c = param)`; CTEs prefixed `__z_`; parameter names never equal an
   output column.
 - Times: every time input (`t0`, `t1`, `window`) must carry an offset or `Z`; a naive value is error `naive_time`
   ("give an offset or Z, e.g. 2026-10-29T01:15:00-07:00") (D-20). Stored and rendered times are UTC.
@@ -43,9 +45,9 @@ under `## [Unreleased]`.
 
 | # | Contract | Decision |
 |---|---|---|
-| C13 | Harness-sliced connector invocation (amended pass 3, D-35) | Per slice the executor runs `slice_command` with `{SQL_FILE}` (rendered SQL) and `{OUT}` (`<job_dir>/slices/<i>-<attempt>.parquet`). Default `"{command} --sql-file {SQL_FILE} --parquet {OUT}"`. **Never through a shell**: argv = `shlex.split(slice_command)`; `{SQL_FILE}`/`{OUT}`/`{PARAMS_FILE}` are legal only as whole argv elements (else `bad_slice_command`) and are replaced by harness-generated paths; model-supplied values reach the connector only inside files (SQL file, `--params-file` JSON), never as argv text. The policy check runs on the fully rendered argv (§1.4.4). Output by what exists at `{OUT}`, else stdout sniff (JSONL / CSV). Exit `0` ok, `3` **permanent** (`_FATAL`, S6), other non-zero transient. Backoff 2, 8, 32, 60 s cap, ±20 % jitter. |
+| C13 | Harness-sliced connector invocation (amended pass 3, D-35) | Per slice the executor runs `slice_command` with `{SQL_FILE}` (rendered SQL) and `{OUT}` (`<pull_dir>/slices/<i>-<attempt>.parquet`). Default `"{command} --sql-file {SQL_FILE} --parquet {OUT}"`. **Never through a shell**: argv = `shlex.split(slice_command)`; `{SQL_FILE}`/`{OUT}`/`{PARAMS_FILE}` are legal only as whole argv elements (else `bad_slice_command`) and are replaced by harness-generated paths; model-supplied values reach the connector only inside files (SQL file, `--params-file` JSON), never as argv text. The policy check runs on the fully rendered argv (§1.4.4). Output by what exists at `{OUT}`, else stdout sniff (JSONL / CSV). Exit `0` ok, `3` **permanent** (`_FATAL`, S6), other non-zero transient. Backoff 2, 8, 32, 60 s cap, ±20 % jitter. |
 | C14 | Connector registry | `<project>/.ziya/connectors.json`: `{"<name>": {"command", "source", "slice_command"?, "settle_s"?, "entity_param"?}}`. Precedence for the horizon: explicit `settle=` > registry `settle_s` > `--capabilities` > undeclared (`None`). |
-| C15 | Ledger attestation of one **slice** (replaced pass 3, D-33) | `record_observation(..., dataset_id=ds, slice={partition, t0, t1, entities, commit_seq})` → ref `{"kind": "dataset_slice", "id", "partition", "t0", "t1", "entities", "commit_seq"}`, sha = `slice_sha256` (§2.4.7) of that slice's rows as committed. A partitioned dataset **without** `slice` is attested as a whole snapshot (pass 5, D-62; amended pass 6, D-70): ref `{"kind": "dataset_snapshot", "id", "commit_seq", "partitions": {p: content_sha}}` taken from one `input_files(id)` snapshot (§2.3), restricted to `observation.partitions` when the caller names them; `content_sha` is C35 (row content, `__z_*` excluded), so a re-pull that returns identical data leaves it unchanged. Verify → `agrees` iff every partition in the ref still has the same `content_sha` (partitions added later are ignored), `drifted` with `changed_partitions` (and the newer `commit_seq`) otherwise, a referenced partition that no longer exists counts as changed; `not_testable` when the dataset is gone, and — the existing `verify.py` rule — when the observation was recorded `volatile=true` and its content changed. `meta.sha256` (file-level) is no longer used for verdicts. Nothing is refused (`slice_required` is withdrawn). Exposed on the HTTP ledger route and in `ziya_ledger_client.observe(..., dataset_id=, slice=, idempotency_key=)` (D-15, D-39). **CHANGE** `app/utils/evidence/verify.py` (kinds `dataset_slice`, `dataset_snapshot`), `app/utils/evidence/store.py` (ref kind validation, idempotency key) and **`app/mcp/tools/ledger_tools.py`** (`LedgerRecordInput.observation` description: "dataset_id (attested; a partitioned dataset is attested as its current snapshot, or one slice with slice={partition,t0,t1,entities,commit_seq})"; the tool passes an optional `observation.slice` through). |
+| C15 | Ledger attestation of one **slice** (replaced pass 3, D-33) | `record_observation(..., dataset_id=ds, slice={partition, t0, t1, entities, commit_seq})` → ref `{"kind": "dataset_slice", "id", "partition", "t0", "t1", "entities", "commit_seq"}`, sha = `slice_sha256` (§2.4.7) of that slice's rows as committed. A partitioned dataset **without** `slice` is attested as a whole snapshot (pass 5, D-62; amended pass 6, D-70): ref `{"kind": "dataset_snapshot", "id", "commit_seq", "partitions": {p: {"content_sha", "content_columns"}}}` (pass 7, D-77; verification recomputes each partition's hash over the ref's `content_columns` only, as C29 does for slices: a column added to the partition later is ignored, a recorded column that no longer exists → `not_testable`) taken from one `input_files(id)` snapshot (§2.3), restricted to `observation.partitions` when the caller names them; `content_sha` is C35 (row content, `__z_*` excluded), so a re-pull that returns identical data leaves it unchanged. Verify → `agrees` iff every partition in the ref still has the same `content_sha` (partitions added later are ignored), `drifted` with `changed_partitions` (and the newer `commit_seq`) otherwise, a referenced partition that no longer exists counts as changed; `not_testable` when the dataset is gone, and — the existing `verify.py` rule — when the observation was recorded `volatile=true` and its content changed. `meta.sha256` (file-level) is no longer used for verdicts. Nothing is refused (`slice_required` is withdrawn). Exposed on the HTTP ledger route and in `ziya_ledger_client.observe(..., dataset_id=, slice=, idempotency_key=)` (D-15, D-39). **CHANGE** `app/utils/evidence/verify.py` (kinds `dataset_slice`, `dataset_snapshot`), `app/utils/evidence/store.py` (ref kind validation, idempotency key) and **`app/mcp/tools/ledger_tools.py`** (`LedgerRecordInput.observation` description: "dataset_id (attested; a partitioned dataset is attested as its current snapshot, or one slice with slice={partition,t0,t1,entities,commit_seq})"; the tool passes an optional `observation.slice` through). |
 | C16 | Entity-set scoping | `store_root()/entity_sets/<proj>/<name>/v<n>.json`, `<proj> = sha256(realpath(project_root))[:16]`. |
 | C17 | **Slice ledger** (D-1, D-2, D-10; amended pass 3, D-26, D-27, D-29) | Coverage and skipping are derived from what was **queried**, not from row hulls. Every slice lies inside **one** partition (C21) and every slice record names exactly one `partition`. Records are committed atomically with the rows they describe (C22). A (slice window, entity) is *covered* iff `covered(record, threshold)` holds for some committed record that includes the entity (C23). |
 | C18 | **Dataset identity** (D-5, D-8) | `identity = sha256(canonical_json({sql_template: ws-normalised, params: non-entity params resolved, entity_param, key, ts_col, entity_col, partition_by, source}))[:24]`; `canonical_json = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`, ws-normalised = `" ".join(sql_template.split())`, params rendered per C3 (lists sorted are **not** reordered; the entity param is excluded). **One implementation** (pass 6, D-67): `ziya_data_sink.dataset_identity(...)` (§8.2, stdlib only); `data_pull.dataset_identity` is a re-export, so a producer and the harness compute byte-identical ids. Only the declared `entity_param` may differ between pulls into one dataset. `dataset_pull` without `dataset_id` reuses the project dataset with the same identity. Datasets — in the store, on the sink route and in `LocalParquetSink` — are keyed by identity; `name` is a label only (C33). |
@@ -54,7 +56,7 @@ under `## [Unreleased]`.
 | C21 | **Slices never straddle a partition** (D-26) | `plan_slices` cuts at every `partition_by` boundary (UTC midnight) as well as at `step`: `[t0,t1)` 08:15Z…+2 d with `step=1h` yields `…, [23:15,00:00), [00:00,00:15), …`. A slice record carries `partition` (one string) and `t0/t1` inside it. The **store** (`append_partition`, harness-internal) refuses a slice record whose window is not inside its partition (`slice_outside_partition`). The **sink protocol** does not refuse a straddling slice: the sink splits it at partition boundaries before buffering (C26, amended pass 4, D-45), so a connector that slices only by step still works. |
 | C22 | **One commit point per append** (D-27) | `meta.json`'s atomic rename is the only commit point. Meta carries a monotonic `commit_seq`; the commit's slice records are written first to `<ds>/slices/<commit_seq:08d>.jsonl` (tmp + fsync + rename) and stamped with that `commit_seq`; readers use only files with `seq <= meta.commit_seq`. Part files not referenced by `partitions`/`retired` and slice files with `seq > meta.commit_seq` are orphans, deleted by the next `LOCK_EX` holder. |
 | C23 | **One settle threshold function** (D-28, D-29) | `effective_threshold(declared, explicit)`: declared horizon → `max(declared, explicit or 0)`; undeclared → `explicit` (may be `None` = nothing settles). `covered(record, threshold) = record.status == "ok" and threshold is not None and record.settle_s_used >= threshold and record.queried_at − record.t1 >= threshold + skew(record)`, `skew(record) = max(record.skew_margin_s, record.skew_s or 0, SKEW_MARGIN_S)` (C31, amended pass 6, D-65). Used identically by `plan_pull`, `missing`, `coverage[p].queried`, `dataset_find` and the sink route, always with `declared = declared_eff(meta)` (C25, pass 4, D-43) — never with the raw stored `meta.settle_s_declared`. `meta.settle_s_declared` comes only from registry/capabilities (raised, never lowered, on each pull commit); an explicit `settle=` never changes it. `queried_at` is always a harness-bounded reading (C24). Results report `threshold` and `settle_source`. |
-| C24 | **Clock and `queried_at`** (D-28, D-38) | `queried_at` = harness wall clock taken immediately before spawning the attempt that produced the rows (per attempt, written into `<job_dir>/slices/<i>-<attempt>.json`); `settled_at_query` is computed by the harness from it, never taken from a producer. **On the sink route (amended pass 4, D-42) the bound is conservative — it may only err early, never late.** `queried_at` is **mandatory** on `append(slice=)` and `record_slice` in v1 and means "wall clock immediately before the query was submitted". Let `L` = the handle's *lower contact bound*: `handle_opened_at`, or — only for a handle opened with `concurrency=1` (the producer promises it submits each query after its previous request on the handle completed) — the time the route **finished answering** the handle's previous request. **Amended pass 5 (D-42 reopened): on the sink route the record's `queried_at` — the value used for `settled_at_query`, `covered` and the C30 merge order — is always `L`** (`clock_source="contact"`). A producer's value cannot be trusted to mean "before submit" (a connector that stamps at frame completion yields a value inside `[L, received_at]` that is still too late), so it is stored only as `producer_queried_at` for diagnostics, with flag `producer_clock_suspect=true` when it lies outside `[L − 5 s, received_at]`. Producers are told to open with `concurrency=1` so that `L` is the previous response time (tight) rather than `opened_at`. `received_at` is never used (it is an upper bound on when the query ran, the unsafe direction). Producer `settle_s_used` is ignored. Consequence: a delegated slice is settled only if the handle's previous contact was already past `t1 + threshold + skew`; a slow or late-stamping producer can only *delay* reuse. `clock_source ∈ {harness, contact, test}` is stored per record (`producer` is no longer produced; old records carrying it are read as-is). `ZIYA_TEST_NOW` is honoured only when `ZIYA_TESTING=1`, which **`tests/conftest.py` sets at import (CHANGE, D-55)**; it logs a warning and stamps `clock_source="test"`. |
+| C24 | **Clock and `queried_at`** (D-28, D-38) | `queried_at` = harness wall clock taken immediately before spawning the attempt that produced the rows (per attempt, written into `<pull_dir>/slices/<i>-<attempt>.json`); `settled_at_query` is computed by the harness from it, never taken from a producer. **On the sink route (amended pass 4, D-42) the bound is conservative — it may only err early, never late.** `queried_at` is **mandatory** on `append(slice=)` and `record_slice` in v1 and means "wall clock immediately before the query was submitted". Let `L` = the handle's *lower contact bound*: `handle_opened_at`, or — only for a handle opened with `concurrency=1` (the producer promises it submits each query after its previous request on the handle completed) — the time the route **finished answering** the handle's previous request. **Amended pass 5 (D-42 reopened): on the sink route the record's `queried_at` — the value used for `settled_at_query`, `covered` and the C30 merge order — is always `L`** (`clock_source="contact"`). A producer's value cannot be trusted to mean "before submit" (a connector that stamps at frame completion yields a value inside `[L, received_at]` that is still too late), so it is stored only as `producer_queried_at` for diagnostics, with flag `producer_clock_suspect=true` when it lies outside `[L − 5 s, received_at]`. Producers are told to open with `concurrency=1` so that `L` is the previous response time (tight) rather than `opened_at`. `received_at` is never used (it is an upper bound on when the query ran, the unsafe direction). Producer `settle_s_used` is ignored. Consequence: a delegated slice is settled only if the handle's previous contact was already past `t1 + threshold + skew`; a slow or late-stamping producer can only *delay* reuse. `clock_source ∈ {harness, contact, test}` is stored per record (`producer` is no longer produced; old records carrying it are read as-is). `ZIYA_TEST_NOW` is honoured only when `ZIYA_TESTING=1`, which **`tests/conftest.py` sets at import (CHANGE, D-55)**; it logs a warning and stamps `clock_source="test"`. |
 | C25 | **Declared horizon read at use time** (pass 4, D-43) | `declared_now(meta) = resolve_settle(None, registry(project_root), caps_cached(meta.source.connector), meta.source.source).declared`, where `registry` is `.ziya/connectors.json` re-read when its mtime changes and `caps_cached` is the last `--capabilities` result stored at `<project>/.ziya/cache/caps/<sha256(command)[:16]>.json` (read paths never spawn the connector; `dataset_pull` refreshes the cache). `declared_eff(meta) = max` of the non-`None` values of `declared_now(meta)` and `meta.settle_s_declared` (`None` if both are). `plan_pull`, `missing`, `coverage`, `dataset_find`, the sink route and `dataset_missing` all compute `effective_threshold(declared_eff(meta), settle)`. The meta coverage cache (`coverage[p].queried`, `young`, `queried_at_*`) stores the `threshold` it was computed with and is used only when that equals the current threshold; otherwise readers recompute from slice records (same `covered`). So `dataset_missing(settle=s)` equals the to-query set of `dataset_pull(settle=s)` at the same instant even after a horizon is raised in the registry. A **lowered** registry value never lowers the threshold below `meta.settle_s_declared` (lowering is a data-owner decision applied by `dataset_pull(refresh=…)` into a new dataset, §11.1). |
 | C26 | **Sink splits straddling slices** (pass 4, D-45) | On `append(partition, table, key, slice=…)` / `record_slice(partition, slice, …)` the sink (Ziya route and `LocalParquetSink`) computes the partitions overlapping `[slice.t0, slice.t1)`. One partition → as before. Several → the slice is split at each UTC midnight into sub-slices `[t0, 00:00)`, `[00:00, t1)`; rows (already checked to lie in `[slice.t0, slice.t1)`, `boundary_overlap` otherwise) are routed by `utc_day(ts_col)`; each sub-slice record (same `queried_at`, `status`, entities; `rows` = its own count; `split_from = [t0, t1]`) is buffered in **its own** partition's buffer and committed only with that partition's rows (C22). A crash after the first partition commits leaves the second sub-slice uncovered (D-26 preserved). The `partition` argument, when given with `slice=`, must be the partition of `slice.t0` (else `partition_mismatch`); `partition=None` is allowed and means "route by `ts_col`". Without `slice=`, rows outside `partition` are still an error. Delegation therefore needs no partition-aligned slicing from the connector; `--slices-file` stays advisory. |
 | C27 | **Atomic identity index** (pass 4, D-48) | `store_root()/identities/<proj16>/<identity>` (one small file containing the `ds_` id), `<proj16>` as C16. `create_partitioned(identity=…)` writes the new dataset dir, then writes `<identity>.tmp.<pid>.<rand>` with the id, fsyncs it and **`os.link`s** it to `<identity>` (atomic; fails with `FileExistsError` if present). The loser removes its tmp file and its never-referenced dataset dir and returns the winner's meta with `reused: true`. `find_by_identity` reads only the index; an index entry whose dataset dir is gone is removed under `store_root()/identities/<proj16>/.lock` (`LOCK_EX`) and the lookup retried once. No dataset with an identity is created any other way. |
@@ -62,11 +64,11 @@ under `## [Unreleased]`.
 | C29 | **Canonical slice hash** (pass 4, D-51) | Each committed ok record stores `slice_columns` = the dataset's column names (excluding the hive column and `__z_*`) at commit time. `slice_sha256` hashes, for rows of the slice ordered by key, the concatenation over `slice_columns` (name order) of a per-type rendering: `NULL` → `\N`; FLOAT/DOUBLE → `printf('%.17g', c)`; DECIMAL → `c::VARCHAR`; TIMESTAMP* / DATE → `strftime(c, '%Y-%m-%dT%H:%M:%S.%fZ')` (TIMESTAMPTZ converted to UTC first); BOOLEAN → `true|false`; else `c::VARCHAR`; fields joined by `\x1f`, rows by `\n`. Columns added later are ignored; a recorded column that no longer exists → verdict `not_testable` ("column gone"). |
 | C30 | **Newest-queried wins across batches** (pass 5, D-56) | Every row in a partitioned dataset carries `__z_qat TIMESTAMP` (UTC) = the `queried_at` of the slice record that produced it (harness sidecar time, or `L` on the sink route, C24); rows of a manual `dataset_append` / `dataset_register(key=…)` get the commit's wall time. `__z_qat` is stored in the part files, excluded from `columns`, `slice_columns` (C29) and from every reader view (§2.3). The cross-batch merge keeps per key the row with the **largest `__z_qat`**, ties broken by the newer batch (`__z_src`). Invariant: for any key in a slice covered by record `r`, the served row has `__z_qat ≥ r.queried_at ≥ r.t1 + threshold + skew`, so it was itself queried after the horizon — a buffered commit of an earlier, younger query can never overwrite rows of a later settled query, whatever the commit order (two executors, `flush_rows` splits, retries, `LocalParquetSink`). |
 | C31 | **Clock skew: measured, with a floor** (pass 5, D-65; amended pass 6, D-65 reopened) | `SKEW_MARGIN_S = int(os.environ.get("ZIYA_SETTLE_SKEW_S", "300"))` (≥ 0) in `app/utils/data_pull.py` is a **floor**, not the estimate. The skew is **measured** against the source clock whenever one is available: `measure_skew(h0, source_now, h1) = max(0, ceil((h1 − source_now).total_seconds()))`, where `h0`/`h1` are harness wall-clock readings immediately before/after obtaining `source_now`. This is an **upper bound** on how far the harness clock runs ahead of the source (the source reading was taken at real time ≤ that of `h1`), so it can only over-estimate the skew, i.e. only delay settledness. Sources of `source_now`, in order: (a) `--capabilities` field `now` (ISO UTC from the source, e.g. ClickHouse `SELECT now64(3)`; S2 addition, §11.2), probed by `dataset_pull` at plan time and re-probed by the executor every 3600 s and after any attempt whose wall-clock gap from the previous one exceeds 600 s (sleep/resume); (b) on the sink route / `LocalParquetSink`, `open_sink(source_now=…)` or `append/record_slice(slice={…, source_now})` measured against the sink's own receipt time (`h1` = receipt, the conservative end); (c) none. `settled_at_query(t1, threshold, queried_at, skew_s) = threshold is not None and queried_at − t1 >= threshold + max(SKEW_MARGIN_S, skew_s or 0)`. Each record stores `skew_margin_s`, `skew_s` (measured, or `null`) and `skew_source ∈ {caps, producer, none}`; `covered` uses `max(record.skew_margin_s, record.skew_s or 0, SKEW_MARGIN_S)` (raising the margin invalidates older judgments, lowering never revalidates). With no source clock (`skew_source="none"`) only the floor protects; that residual risk (host skew > 300 s with an S2-unaware connector) is stated in the tool result as warning `skew_unmeasured` and in §11.6. Settle horizons are compared against the **harness** wall clock; this is documented in the tool description and in the protocol page. |
-| C32 | **Delegated runs** (pass 5, D-58, D-59) | A delegated pull invokes the connector once per maximal run of contiguous to-pull slices with an identical entity subset (`plan_delegated_runs`, §1.4.7), passing that run's own `--t0/--t1` and subset; every child gets `ZIYA_DATA_SINK_REQUIRED=1`, under which the client must not fall back to a local sink; after each run the executor checks that every planned slice of the run has a committed record of this job (`sink_records_missing` otherwise). Runs are **coalesced** (C34, pass 6, D-72). |
-| C33 | **Sink identity is mandatory** (pass 6, D-67) | Protocol v1 `open` requires `identity` (24 hex, as C18); `open_sink` without it raises `SinkError("permanent", code="identity_required")` in both sinks, and the route answers `identity_required` (non-retryable). Producers compute it with `ziya_data_sink.dataset_identity(sql_template=…, params=<non-entity params>, entity_param=…, key=…, ts_col=…, entity_col=…, partition_by="utc_day", source=…)`; `q_sliced` (S4) does so from its own template and params. The route resolves the handle's dataset by `find_by_identity` (C27) only, creating it on first open; `LocalParquetSink` stores under `<local_root>/<identity>/` with `name` in its `meta.json` as a label. An open whose `name` is already used by a dataset of a **different** identity opens/creates the dataset of its own identity and returns warning `name_reused` (with the other dataset's id); records are never shared across identities, and `coverage()`/`missing()` read only the handle's own dataset. A bound handle (token carries a `data_pull` job) must present the plan's identity (else `identity_mismatch`, permanent). |
-| C34 | **Coalesced delegated runs** (pass 6, D-72) | `plan_delegated_runs(slices, *, max_extra=0.25, min_run=4, max_runs=32)`: start from the C32 maximal runs; repeatedly merge an adjacent pair (`a`, `b`, with the covered slices between them, if any, included in the merged span) when `extra(a∪b) ≤ max_extra × need(a∪b)` **or** either run is shorter than `min_run` slices and the gap between them is `≤ min_run` slices, where `need` = Σ to-pull entity-slices in the span and `extra` = `|union subset| × n_slices(span) − need`; then, while more than `max_runs` runs remain, merge the adjacent pair with the smallest `extra`. Merging is deterministic (left to right, smallest-extra ties to the left). Extra entity-slices are re-queried; their rows merge newest-queried-wins (C30) and their records are ordinary records of this job, so correctness is unchanged. The result reports `n_runs` and `extra_entity_slices`. |
-| C35 | **Partition content hash** (pass 6, D-70) | `partitions[p].content_sha` = sha256 of the C29 rendering of **all** rows of the partition (ordered by key, columns = the dataset's `columns`, `__z_*` and the hive column excluded), computed in `append_partition` at commit from the rows it writes and stored in meta; unchanged when a re-query returns identical content even though `__z_qat` and the part file sha change. |
-| C36 | **No sink for harness-sliced connector children** (pass 6, D-71) | The executor sets `ZIYA_DATA_SINK=off` (and removes `ZIYA_DATA_SINK_REQUIRED`) in the env of every **harness-sliced** connector child (`--sql-file/--parquet`); only delegated children keep the real value. `ziya_data_sink.discover()` maps `off` to "no sink": `open_sink` returns a `NullSink` whose `append`/`record_slice`/`flush`/`close` are no-ops returning `{"buffered": false, "sink": "off"}`, `coverage()` → `{}`, `missing()` → every requested `(partition, entity)`, `dataset_id` → `None` — it never falls back to `LocalParquetSink`. Defence in depth: the route refuses `open` (`sink_not_expected`, permanent) from a token bound to a `data_pull` job whose plan has `delegate=false`. The protocol page states that a producer started with `--sql-file/--parquet` must not open a sink. |
+| C32 | **WITHDRAWN in pass 7 (§0.4.1), not in v1. Delegated runs** (pass 5, D-58, D-59) | *Kept for the record only.* A delegated pull invokes the connector once per maximal run of contiguous to-pull slices with an identical entity subset (`plan_delegated_runs`, §1.4.7), passing that run's own `--t0/--t1` and subset; every child gets `ZIYA_DATA_SINK_REQUIRED=1`, under which the client must not fall back to a local sink; after each run the executor checks that every planned slice of the run has a committed record of this job (`sink_records_missing` otherwise). Runs are **coalesced** (C34, pass 6, D-72). |
+| C33 | **Sink identity is mandatory** (pass 6, D-67) | Protocol v1 `open` requires `identity` (24 hex, as C18); `open_sink` without it raises `SinkError("permanent", code="identity_required")` in both sinks, and the route answers `identity_required` (non-retryable). Producers compute it with `ziya_data_sink.dataset_identity(sql_template=…, params=<non-entity params>, entity_param=…, key=…, ts_col=…, entity_col=…, partition_by="utc_day", source=…)`; `q_sliced` (S4) does so from its own template and params. The route resolves the handle's dataset by `find_by_identity` (C27) only, creating it on first open; `LocalParquetSink` stores under `<local_root>/<identity>/` with `name` in its `meta.json` as a label. An open whose `name` is already used by a dataset of a **different** identity opens/creates the dataset of its own identity and returns warning `name_reused` (with the other dataset's id); records are never shared across identities, and `coverage()`/`missing()` read only the handle's own dataset. **Pass 7:** there are no bound handles in v1 (§0.4.1), so the bound-handle identity rule is withdrawn (D-73). **Template on open (pass 7, D-74):** `open` also accepts optional `sql_template`, `params` (non-entity), `entity_param`, `connector` and `step_min`. When `sql_template` is given the sink recomputes `dataset_identity(sql_template, params, entity_param, key, ts_col, entity_col, partition_by, source)` and refuses a difference from the presented `identity` with `identity_mismatch` (permanent); on create it stores them as `meta.template = {sql_template, params, step_min}`, `meta.entity_param` and `meta.source = {kind: "sink", connector, source}`. On a later open of an existing dataset that has no template, a supplied (verified) template is stored; an existing template is never replaced. Without `sql_template` the open succeeds with warning `template_missing` ("dataset cannot be found by table or extended with dataset_pull"). `LocalParquetSink` applies the same check and stores the same fields in its `meta.json`. |
+| C34 | **WITHDRAWN in pass 7 (§0.4.1), not in v1. Coalesced delegated runs** (pass 6, D-72) | *Kept for the record only.* `plan_delegated_runs(slices, *, max_extra=0.25, min_run=4, max_runs=32)`: start from the C32 maximal runs; repeatedly merge an adjacent pair (`a`, `b`, with the covered slices between them, if any, included in the merged span) when `extra(a∪b) ≤ max_extra × need(a∪b)` **or** either run is shorter than `min_run` slices and the gap between them is `≤ min_run` slices, where `need` = Σ to-pull entity-slices in the span and `extra` = `|union subset| × n_slices(span) − need`; then, while more than `max_runs` runs remain, merge the adjacent pair with the smallest `extra`. Merging is deterministic (left to right, smallest-extra ties to the left). Extra entity-slices are re-queried; their rows merge newest-queried-wins (C30) and their records are ordinary records of this job, so correctness is unchanged. The result reports `n_runs` and `extra_entity_slices`. |
+| C35 | **Partition content hash** (pass 6, D-70) | `partitions[p].content_sha` = sha256 of the C29 rendering of **all** rows of the partition (ordered by key; **pass 7, D-77:** columns = `partitions[p].content_columns`, the names of the columns present in that partition's own part file at this commit, sorted, with `__z_*` and the hive column excluded — not the dataset-wide `columns`, so a column that reaches the dataset through another partition never changes this partition's hash), computed in `append_partition` at commit from the rows it writes and stored in meta; unchanged when a re-query returns identical content even though `__z_qat` and the part file sha change. |
+| C36 | **No sink for harness-sliced connector children** (pass 6, D-71) | The executor sets `ZIYA_DATA_SINK=off` (and removes `ZIYA_DATA_SINK_REQUIRED`) in the env of every **harness-sliced** connector child (`--sql-file/--parquet`); (pass 7: v1 has no delegated children, so **every** connector child of a pull gets `off`). `ziya_data_sink.discover()` maps `off` to "no sink": `open_sink` returns a `NullSink` whose `append`/`record_slice`/`flush`/`close` are no-ops returning `{"buffered": false, "sink": "off"}`, `coverage()` → `{}`, `missing()` → every requested `(partition, entity)`, `dataset_id` → `None` — it never falls back to `LocalParquetSink`. (Pass 7: the route-side `sink_not_expected` refusal is withdrawn with bound handles, §0.4.1. A connector that ignores `off` and opens a sink writes ordinary unbound-handle records, judged by the conservative contact clock of C24 and merged newest-queried-wins, C30; it wastes work but cannot mark partial data settled.) The protocol page states that a producer started with `--sql-file/--parquet` must not open a sink. |
 
 ### 0.3 Amendments to compat.md contracts
 
@@ -87,6 +89,158 @@ under `## [Unreleased]`.
 
 ---
 
+### 0.4 Pass 7 (2026-12-09): v1 scope cut, rebase on current code, open findings closed
+
+This section is normative. Where older text in §§0.2–12 conflicts with it, this section wins. The main conflicting
+sites are edited in place and marked "pass 7"; older text that only describes a withdrawn mechanism is left for
+the record and must not be implemented.
+
+Why a hand-directed pass: six review passes left high findings at 6, 2, 0, 2, 1, 1, with no sign of reaching zero.
+The remaining high, D-73, was introduced by the fix for D-67 and sits in connector delegation; D-76 sits in the
+job-reservation machinery added for D-55, D-57 and D-68. Both mechanisms are removed from v1 here instead of being
+patched again. In the five weeks since pass 6, 31 commits changed the files this spec extends; §0.4.3 and §0.4.4
+record what moved.
+
+#### 0.4.1 Connector delegation is not in v1
+
+`dataset_pull` always slices itself (C13, the *harness-sliced* bullet of §1.4.7). The source document allows this
+("otherwise slice itself"), and no connector advertises `sliced` today.
+
+Withdrawn, not to be implemented:
+
+- `PullPlan.delegate`, the *delegated* bullet of §1.4.7, `plan_delegated_runs`, `DelegatedRun`, C32, C34.
+- `ZIYA_DATA_SINK_REQUIRED` / `REQUIRED_ENV`, and the post-run `sink_records_missing` check.
+- The harness invoking `--sliced` or writing `--slices-file`.
+- Bound sink handles: the bound-handle branches of C28 and C33, and the route-side `sink_not_expected` refusal of C36.
+
+What stays:
+
+- `--capabilities` is probed for `settle_s` and `now` only. `sliced` and `sink_protocol` are ignored by the harness.
+- Every connector child of a pull gets `ZIYA_DATA_SINK=off` (C36, env half).
+- The sink route and `ziya_data_sink.py` (H8) for producers that run on their own (a script calling `q_sliced` from
+  the shell tool or a job). Every handle is therefore **unbound**: threshold by the unbound rule of C28, clock by
+  the contact bound `L` of C24.
+
+Consequences for the open findings: D-73 has no subject (no bound handle presents an identity), D-75 has no
+subject (no coalescing; harness slicing queries exactly the to-pull slices, so "covered slices are never
+re-queried" is true by construction, outside `refresh` and `max_age_s`).
+
+Bringing delegation back is a separate design. It has to say how the plan's identity, entity parameter and entity
+subset reach the connector (D-73), and it needs a connector that implements S4.
+
+#### 0.4.2 C37: a pull work directory replaces job reservation
+
+`dataset_pull` creates `<pull_dir>` = `<project>/.ziya/cache/<owner_path>/pulls/pull_<12 hex>/` (owner path as §6.2,
+mode `0700`) before the policy check. It holds `pull-plan.json`, `sql/<i>.sql`, `params.json`,
+`slices/<i>-<attempt>.parquet` and the attempt sidecars. All of these paths are final before the policy check, which
+was the only reason the job id had to be reserved early.
+
+- Policy refusal, or nothing to pull: `<pull_dir>` is removed and no job is started.
+- After `start_internal` returns, the job id is written to `<pull_dir>/job` (one line). The executor reads its own
+  id from `ZIYA_JOB_ID`, which `child_env` already sets.
+- `cache_hygiene.prune` removes a pull directory only when it is older than `older_than_s` **and** either has no
+  `job` file or names a job whose state is not `running`.
+
+Withdrawn, not to be implemented: `JobManager.reserve` / `release` / `Reservation`, the `reserved` marker, the sweep
+rule of D-57, the `job.json`-before-`Popen` spawn order and the `Job.state()` fallback to `status.json.wrapper_pid`
+of D-68. `JobManager.start` and `Job.state` keep their current behaviour. D-76 has no subject: nothing judges
+liveness from `status.json.wrapper_pid`.
+
+Kept from D-55: `tests/conftest.py` sets `ZIYA_TESTING=1`, and the policy call uses the existing keyword-only
+signature `policy.check(command, *, project_root, outputs, task_scope)` (`app/jobs/policy.py` l.160).
+
+#### 0.4.3 H6 environment, rebased
+
+Facts as of 2026-12-09:
+
+- `7c3db79d` (2026-12-02) removed the `PYTHONPATH` prepend from `JobManager.start`. The wrapper is now started as
+  `[sys.executable, <abs path of app/jobs/wrap.py>, …]` and is stdlib-only; it cannot import `app.*`.
+- A probe job on this host (`python3 -c "print(sys.path, os.environ…)"`, job `job_99ba4b4436bb`) shows no
+  `PYTHONPATH`, no `VIRTUAL_ENV`, and no Ziya path on `sys.path`. Acceptance criterion 4 already holds here. This
+  host runs Ziya from the user's own interpreter (`sys.prefix == sys.base_prefix`).
+- Not established: whether a server started from a toolbox, pipx or uv-tool install carries `VIRTUAL_ENV`, or its
+  venv `bin` first on `PATH`, in its own environment. If it does, jobs still inherit that. The scrub below covers
+  the case and is tested with a constructed environment.
+
+Design:
+
+- **New** pure `scrub_child_env(env, *, prefix, pkg_root) -> dict` in `app/jobs/policy.py`, implementing the per-key
+  table of §6.1 with P = `prefix` and R = `pkg_root`. It removes nothing else.
+- **CHANGE** `policy.child_env(..., inherit_env: bool = False)`: unless `inherit_env`, the result is passed through
+  `scrub_child_env(env, prefix=ziya_private_prefix(), pkg_root=<parent of the app package dir>)`. The scrub runs in
+  the server, before `Popen`. `wrap.py` is not changed for H6. The wrapper is launched by absolute path, so moving
+  the venv `bin` to the end of `PATH` cannot affect it.
+- `JobManager.start(..., inherit_env=False)` passes the flag to `child_env` and records
+  `meta["policy"]["inherit_env"]`. `JobStartInput.inherit_env` and the import-error hint are as §6.1.
+- `start_internal(argv, *, kind, label, project_root, conversation_id, max_runtime_s)` (slice 2): no policy check
+  on `argv` (it is harness-built); env = `child_env(..., inherit_env=True)` with Ziya's package root prepended to
+  `PYTHONPATH`, because the executor imports `app.*`; `meta.policy.internal = kind`. `wrap.py` gains
+  `--argv-json <file>` to run an argv without `sh -c`; that is the only change to `wrap.py` in this spec.
+- The pull executor builds each connector child's env as
+  `scrub_child_env(os.environ, prefix=ziya_private_prefix(), pkg_root=…)` with `ZIYA_DATA_SINK=off`. Read every
+  `scrub_child_env(…, force=True)` in older text as this call.
+- CHANGELOG: the entry describes the `VIRTUAL_ENV` / `PATH` scrub for dedicated-environment installs and
+  `inherit_env`. The `PYTHONPATH` fix is already released under its own entry.
+
+D-47 has no subject (no `ZIYA_JOB_*` keys besides the existing `ZIYA_JOB_ID`).
+
+#### 0.4.4 Code references, rebased
+
+| Older text | Now (2026-12-09) |
+|---|---|
+| Macro column convention `COLUMNS(c -> c = param)` | `COLUMNS(lambda c: c = param)`, emitted by `primitives._cols` (`bc6b804e`). §0.1 and the §4.1 macro text are updated. Both forms parse on DuckDB 1.5.6; the codebase uses the lambda form. |
+| `get_dataset_tools()` ~l.426, `get_job_tools()` ~l.450, `jobs` description ~l.167 | `app/mcp/builtin_tools.py` l.443, l.467; `datasets` category l.144, `jobs` description l.167. Still one class list each plus the `ImportError` fallback. |
+| `analyze.py:81`, `analyze.py:83` | `_resolve_inputs` starts at l.101; the three lines to change are l.145–147 (`ensure_parquet`, `data_file`, the second `load_meta(...).get("sha256")`). |
+| `JobManager.start` ~l.287–330 | `start` l.377; job id l.438; spawn l.452–466. Caps: `ZIYA_JOBS_MAX_RUNNING`, `ZIYA_JOBS_MAX_PER_OWNER`; an internal `data_pull` job counts against them like any job of its conversation. |
+| `policy.py` l.160 `check`, `child_env` | `check` l.160 (unchanged signature), `child_env` l.113. |
+| `_format_data_section`, jobs prompt | `app/utils/session_context_prompt.py` l.335 and `_format_jobs_section` l.307. |
+| `fcntl` `LOCK_EX` / `LOCK_SH` on `<ds>/.lock` | The tree runs on Windows. Writers use `app/utils/file_locking.py` (`lock_exclusive`, `unlock`), which has no shared mode. **Readers take no lock**: `meta.json` is replaced by atomic rename, so one read of it is a consistent snapshot of `partitions[*].file`, `commit_seq` and `sha256` together (this is what C19 and D-52 need). Read every "under `LOCK_SH`" as "from one read of `meta.json`". Retirement grace (§2.4.6) still protects a reader that holds an older file list. |
+| C27 `os.link` | Kept. Where `os.link` raises `OSError` other than `FileExistsError` (a filesystem without hard links), fall back to `os.open(path, O_CREAT \| O_EXCL \| O_WRONLY)` and write the id; a reader that finds the entry empty retries once after 50 ms. |
+| `MAX_SERVE_ROWS`, row limits | `MAX_SERVE_ROWS = 100_000`. `MAX_INGEST_ROWS = 1_000_000` through `ingest_row_limit()` applies to what goes through `_read_path` / `_read_records` (`dataset_register`, and `dataset_append` of CSV, JSON, JSONL or `records`). Parquet paths handed to `append_partition` (pulls, the sink, `dataset_append(path=*.parquet)`) are read by pyarrow / DuckDB and have no row limit. |
+| `verify.py` kinds | `_rehash_observation` l.91 handles `file`, `dataset`, `inline`. A partitioned dataset recorded under the old kind `dataset` would read "missing" (`data_file` raises); the two new kinds of C15 are required, not optional. |
+| `build_envelope(…, ttl_s=)` | `app/utils/evidence/scope.py` l.80 has no `ttl_s` yet; `issue(ttl_s=)` has. Callers: `shell_server._ledger_env` l.77, `app/mcp/manager.py` l.2810, `policy.child_env`. |
+| `cmd_cache` next to `cmd_ledger` | `app/cli.py` l.4921 (`cmd_ledger`), l.4993 (`cmd_jobs`). |
+
+Not re-verified in this pass: line references and behaviour claims about files that the 31 commits did not touch,
+and the DuckDB behaviours recorded as verified on 2026-11-02 other than the `interval_join` run in §4.1.
+
+#### 0.4.5 Review pass 6 findings
+
+| id | severity | disposition |
+|---|---|---|
+| D-73 | high | No subject: delegation and bound handles are withdrawn (§0.4.1). |
+| D-74 | medium | Resolved: optional `sql_template`, `params`, `entity_param`, `connector`, `step_min` on `open`; identity verified against them; stored as `meta.template`; `dataset_find` gives `pull_args` only when template and connector are known (C33, §3, §8.1, §8.2). |
+| D-75 | low | No subject: C34 is withdrawn (§0.4.1). |
+| D-76 | low | No subject: the `status.json.wrapper_pid` fallback is withdrawn with the reservation machinery (§0.4.2). |
+| D-77 | low | Resolved: `partitions[p].content_columns` stored with `content_sha`; the snapshot ref carries both; verification hashes the recorded columns only (C35, C15). |
+
+#### 0.4.6 Implementation slices
+
+**Slice 1** (no dependency on H2): 
+
+- H4 complete (§4).
+- H5: `entity_sets.py`, the two tools, `dataset_list.entity_sets`, `@name` in `analyze.inputs` with its lineage
+  entry. The resolution sites in `dataset_pull`, `dataset_find`, `dataset_missing` and the drift warning land with
+  slice 2.
+- H6: `ziya_private_prefix`, `scrub_child_env`, `child_env(inherit_env=)`, `JobStartInput.inherit_env`, the
+  import-error hint; `ZIYA_CACHE_DIR` / `ZIYA_CACHE_OWNER` in `child_env` and the shell envelope (§6.2);
+  `cache_hygiene.scan` / `prune` and the `cache_status` tool. In slice 1 `cache_status` returns
+  `datasets.retired_bytes = 0` and `connectors = []` (both need slice 2).
+- H7 complete (§7).
+
+**Slice 2**, in order: H2 → H3 → H1 (with `start_internal`, `wrap.py --argv-json`, C37) → H8 (route, vendorable
+module, `ZIYA_DATA_SINK` in the envelopes, ledger kinds). Also: the remaining H5 resolution sites, `cache_status`
+connectors, prune of retired dataset files and pull directories, and the `ziya cache status|prune` CLI.
+`ZIYA_DATA_SINK` is not set by any spawn path before the route exists.
+
+#### 0.4.7 Open decisions added in pass 7
+
+1. Whether dedicated-environment installs (toolbox, pipx, uv tool) leak `VIRTUAL_ENV` or `PATH` into jobs today
+   (§0.4.3). Answer by running the probe of §0.4.3 under such an install; the scrub is correct either way.
+2. Connector delegation: deferred to a later design (§0.4.1), not scheduled.
+
+---
+
 ## 1. H1 — `dataset_pull`
 
 ### 1.1 Placement
@@ -96,7 +250,7 @@ under `## [Unreleased]`.
 | Plan / render / settle / skip logic (pure) | **new** `app/utils/data_pull.py` |
 | Executor (runs inside a managed job) | same module, `[sys.executable, "-m", "app.utils.data_pull", "run", "--plan", <path>]` |
 | Internal-job start | **new** `JobManager.start_internal(argv, *, kind, label, project_root, conversation_id, max_runtime_s, job=None)` in `app/jobs/manager.py` |
-| Job reservation (D-55) | **CHANGE** `app/jobs/manager.py`: the id/dir creation now inline in `start` (~l.287-289: `job_id = "job_" + secrets.token_hex(6)`, `job_dir = _jobs_root(project_root) / job_id`) is refactored into **new** `JobManager.reserve(*, project_root, kind) -> Reservation(job_id, job_dir)` (creates `job_dir` with a `reserved` marker) and **new** `JobManager.release(reservation)` (removes an unused dir). `start(...)` calls `reserve` itself (behaviour unchanged); `start_internal(..., job=reservation)` consumes a reservation made earlier. The marker is `job_dir/reserved`, JSON `{pid, pid_create_time, created_at, kind}` (pid start time from `psutil.Process(pid).create_time()` when psutil is importable, else `/proc/<pid>/stat` field 22 / `ps -o lstart=`, else `null`). **Spawn order (pass 6, D-68, CHANGE `start` ~l.287–330):** `start`/`start_internal` write `job.json` (with `wrapper_pid: null`, `wrapper_start_time: null`, `state_hint: "starting"`) **before** `subprocess.Popen`; a failed write aborts before any process exists (the dir keeps only `reserved` and is sweepable). After Popen a second `_write_json(job.json)` fills `wrapper_pid`/`wrapper_start_time`; then `reserved` is unlinked. So a dir always has at least one of them, and a dir in which a wrapper may run always has `job.json`. **CHANGE** `Job.state()`: when `meta.wrapper_pid` is null it uses `status.json.wrapper_pid` (written by `app.jobs.wrap.run` at spawn, `wrap.py` l.138) for the liveness check; with neither and `started_at` older than 60 s the job reads `lost` (never deleted). A crash between Popen and the second write therefore leaves a job that is reported running while the wrapper lives and lost afterwards, and is never swept. **Sweep rule (pass 5, D-57)**: `ziya cache prune` and `JobManager.scan` delete a job dir **only if** it contains `reserved`, contains **no `job.json`** (the file `JobManager.start` writes, `manager.py` `_write_json(job_dir / "job.json", meta)`; `scan()` reads it), the marker's `created_at` is older than 1 h, and the marker pid is not alive (or is alive with a different `pid_create_time`, i.e. reused). A dir without the marker is never deleted by the sweep; finished jobs' journals are governed only by the existing job retention. |
+| Pull work directory (pass 7, C37, §0.4.2) | `dataset_pull` creates `<pull_dir>` before the policy check; no job reservation exists. **Everything else in this cell is WITHDRAWN (pass 7) and kept for the record:** `app/jobs/manager.py`: the id/dir creation now inline in `start` (~l.287-289: `job_id = "job_" + secrets.token_hex(6)`, `job_dir = _jobs_root(project_root) / job_id`) is refactored into **new** `JobManager.reserve(*, project_root, kind) -> Reservation(job_id, job_dir)` (creates `job_dir` with a `reserved` marker) and **new** `JobManager.release(reservation)` (removes an unused dir). `start(...)` calls `reserve` itself (behaviour unchanged); `start_internal(..., job=reservation)` consumes a reservation made earlier. The marker is `job_dir/reserved`, JSON `{pid, pid_create_time, created_at, kind}` (pid start time from `psutil.Process(pid).create_time()` when psutil is importable, else `/proc/<pid>/stat` field 22 / `ps -o lstart=`, else `null`). **Spawn order (pass 6, D-68, CHANGE `start` ~l.287–330):** `start`/`start_internal` write `job.json` (with `wrapper_pid: null`, `wrapper_start_time: null`, `state_hint: "starting"`) **before** `subprocess.Popen`; a failed write aborts before any process exists (the dir keeps only `reserved` and is sweepable). After Popen a second `_write_json(job.json)` fills `wrapper_pid`/`wrapper_start_time`; then `reserved` is unlinked. So a dir always has at least one of them, and a dir in which a wrapper may run always has `job.json`. **CHANGE** `Job.state()`: when `meta.wrapper_pid` is null it uses `status.json.wrapper_pid` (written by `app.jobs.wrap.run` at spawn, `wrap.py` l.138) for the liveness check; with neither and `started_at` older than 60 s the job reads `lost` (never deleted). A crash between Popen and the second write therefore leaves a job that is reported running while the wrapper lives and lost afterwards, and is never swept. **Sweep rule (pass 5, D-57)**: `ziya cache prune` and `JobManager.scan` delete a job dir **only if** it contains `reserved`, contains **no `job.json`** (the file `JobManager.start` writes, `manager.py` `_write_json(job_dir / "job.json", meta)`; `scan()` reads it), the marker's `created_at` is older than 1 h, and the marker pid is not alive (or is alive with a different `pid_create_time`, i.e. reused). A dir without the marker is never deleted by the sweep; finished jobs' journals are governed only by the existing job retention. |
 | Policy call (D-55) | `jobs.policy.check(shlex.join(argv_rendered), project_root=project_root, outputs=[], task_scope=<the calling lane's task scope from kwargs, else None>)` — the existing keyword-only signature (`policy.py` l.160); the returned `shell_env` feeds `child_env` exactly as for `job_start`. |
 | Test clock gate (D-55) | **CHANGE** `tests/conftest.py`: `os.environ.setdefault("ZIYA_TESTING", "1")` at import (before any app import), plus a seam test asserting `ZIYA_TESTING == "1"` inside a test and that `now_utc()` honours `ZIYA_TEST_NOW` there, so D-38 tests cannot pass vacuously. |
 | MCP tool | `DatasetPullTool` in `app/mcp/tools/dataset_tools.py`, category `datasets` |
@@ -187,7 +341,8 @@ class DatasetPullInput(BaseModel):
 1. **Resolve** connector (C14); parse times (reject naive, D-20); expand `@name` params (H5 `resolve_ref`, versions
    into `entity_sets_used`); `step_min`; `(declared, threshold, settle_source) = resolve_settle(...)` (C23; an explicit `settle` below a declared
 horizon is ignored for settledness and reported as warning `settle_below_declared`); capabilities;
-   `delegate = caps.sliced is True and "1" in caps.sink_protocol` (C10). `entity_param` per §1.3 default;
+   (pass 7: there is no `delegate`; the harness always slices, §0.4.1; only `settle_s` and `now` are read from the
+   capabilities). `entity_param` per §1.3 default;
    `entities` = its expanded list, else `None` (template has no entity dimension; entity `"*"`).
 2. **Dataset (C18, D-5, D-8)**: compute `identity`. If `dataset_id` is given its `meta.identity` must equal it
    (error `params_mismatch` naming the differing field; differing `entity_param` values are allowed). If not given,
@@ -217,10 +372,10 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
      (`reason="stale"`, D-37). Re-queries replace rows (newest-queried wins, C30) but never retract (§11.4).
    - Template check (D-34): if the template matches `(?i)between\s+\S*\{T0\}` or contains `<=\s*\S*\{T1\}`, or
      has no `<\s*\S*\{T1\}`, the result carries warning `template_not_half_open` ("use ts >= {T0} AND ts < {T1}").
-4. **Policy** (D-35): the job id is reserved first (`JobManager.reserve(project_root=…, kind="data_pull") ->
-   Reservation(job_id, job_dir)`, §1.1 CHANGE), so every path is final. The rendered SQL goes to `<job_dir>/sql/<i>.sql`, params to `<job_dir>/params.json`.
-   `argv_rendered = render_argv(slice_command, sql_file=<job_dir>/sql/0.sql, out=<job_dir>/slices/0-1.parquet,
-   params_file=<job_dir>/params.json)` (or the delegated `--sliced` argv with `--params-file`, never `--param k=v`)
+4. **Policy** (D-35): the pull work directory is created first (C37, pass 7; withdrawn: `JobManager.reserve(project_root=…, kind="data_pull") ->
+   Reservation(job_id, job_dir)`, §1.1 CHANGE), so every path is final. The rendered SQL goes to `<pull_dir>/sql/<i>.sql`, params to `<pull_dir>/params.json`.
+   `argv_rendered = render_argv(slice_command, sql_file=<pull_dir>/sql/0.sql, out=<pull_dir>/slices/0-1.parquet,
+   params_file=<pull_dir>/params.json)` (params only through `--params-file`, never `--param k=v`)
    is checked with `jobs.policy.check(shlex.join(argv_rendered), project_root=…, outputs=[], task_scope=…)`
    (§1.1); a refusal means nothing is run and the reservation is released. The
    plan stores `argv_rendered`; the executor runs, per slice/attempt, that argv with only the harness-generated path
@@ -230,7 +385,7 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
 5. **Nothing to pull** → no job (the reservation is released); return `{dataset, reused, job_id: null, slices:
    {total, skipped, to_pull: 0}, threshold, settle_source, warnings}` (AC 1).
 6. **Otherwise a managed internal job** (D-3): `JobManager.start_internal([sys.executable, "-m",
-   "app.utils.data_pull", "run", "--plan", <job_dir>/pull-plan.json], kind="data_pull", label=f"dataset_pull
+   "app.utils.data_pull", "run", "--plan", <pull_dir>/pull-plan.json], kind="data_pull", label=f"dataset_pull
    {name}", max_runtime_s=...)`. The internal job's process keeps Ziya's interpreter environment (package root on
    `PYTHONPATH`, `meta.policy = {"internal": "data_pull", "inherit_env": true}`); the executor applies
    `scrub_child_env(os.environ, force=True)` (§6.1) to **every connector subprocess**, so the connector never sees
@@ -238,10 +393,11 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
    3600`, D-14), `ZIYA_CACHE_DIR`, `ZIYA_CACHE_OWNER`. Returns `{dataset, reused, job_id, slices, plan_path,
    threshold, settle_source, warnings}` immediately; `wait_s > 0` adds the `job_wait` result like `JobStartTool`.
 7. **Executor loop** (`run_plan`):
-   - *delegated* (amended pass 5, D-58, D-59, C32; pass 6, D-72, C34): `runs, stats = plan_delegated_runs(to_pull)`
+   - *delegated* — **WITHDRAWN in pass 7 (§0.4.1): not implemented in v1; this bullet is kept for the record only and
+     the harness-sliced bullet below is the only mode.** (amended pass 5, D-58, D-59, C32; pass 6, D-72, C34): `runs, stats = plan_delegated_runs(to_pull)`
      (coalesced, ≤ 32 runs; `stats.n_runs` and `stats.extra_entity_slices` go to the journal and the result); for each run, in order,
      one connector invocation `--sliced --template F --t0 <run.t0> --t1 <run.t1> --step-min N --source S --key c1,c2
-     --ts-col C --entity-col C --params-file <job_dir>/params-<r>.json [--slices-file <job_dir>/slices-<r>.json]`,
+     --ts-col C --entity-col C --params-file <pull_dir>/params-<r>.json [--slices-file <pull_dir>/slices-<r>.json]`,
      where `params-<r>.json` renders the entity param with **the run's subset only** and `--t0/--t1` are the run's
      bounds, never the pull window. A connector that ignores `--slices-file` and slices by step from `--t0` (S4 as
      written) therefore queries only to-pull time and entities: a 7-day pull with 12 young tail slices invokes it
@@ -258,7 +414,7 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
      `sink_records_missing` (listing ≤ 10 windows) — exit 0 of the connector does not make it a success. A failed
      run is retried per C13; `require="all"` stops on a permanent failure.
    - *harness-sliced*: per planned slice in order: `queried_at, clock_source = now_utc()` written to
-     `<job_dir>/slices/<i>-<attempt>.json` **immediately before** spawning the attempt (each retry takes its own,
+     `<pull_dir>/slices/<i>-<attempt>.json` **immediately before** spawning the attempt (each retry takes its own,
      D-28), together with the current `skew_s`/`skew_source` (C31: from the plan-time `--capabilities` `now`, re-probed
      every 3600 s and after a > 600 s wall-clock gap); the connector child's env carries `ZIYA_DATA_SINK=off` (C36,
      D-71), so its adapter never writes a second copy; run `argv_rendered` with retries (C13); a permanent exit stops (`require="all"`) or records
@@ -270,7 +426,7 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
      `on_duplicate="error"` → permanent failure `duplicate_key`. Because slices are disjoint and rows are bounded
      to their slice, two slices of one pull can never share a key, so a `flush_rows` split cannot turn a boundary
      duplicate into a silent newest-wins.
-   - **Buffered commit (D-18)**: successful slice outputs stay in `<job_dir>/slices/`. A partition is committed
+   - **Buffered commit (D-18)**: successful slice outputs stay in `<pull_dir>/slices/`. A partition is committed
      with **one** `append_partition(ds, p, [paths…], on_duplicate=…)` when all its planned slices are done, or when
      its buffer exceeds `flush_rows` (default 2 000 000). So a full day of 96 slices rewrites the partition once.
    - The commit (C22) carries, in the same `append_partition` call, the slice records (`status="ok"`, one
@@ -317,7 +473,7 @@ horizon is ignored for settledness and reported as warning `settle_below_declare
     utc_day=2026-10-29/part-000004.parquet     # one live file per partition
     utc_day=2026-10-29/part-000003.parquet     # retired (listed in meta.retired), deleted after grace
     utc_day=2026-10-30/part-000002.parquet
-  .lock                                        # fcntl: LOCK_EX for append/compact, LOCK_SH for snapshot reads
+  .lock                                        # writers: file_locking.lock_exclusive; readers take no lock (pass 7, §0.4.4)
 ```
 
 Hive naming `utc_day=YYYY-MM-DD` (C9); the partition column is not stored in the files. Each part file stores the
@@ -554,7 +710,10 @@ stored text), params (non-entity params as stored; the entity param as `@name` w
 an entity set, else the literal list), entity_param, key, ts_col, ts_unit, entity_col, step}` — exactly the
 `DatasetPullInput` fields that determine identity (C18), so `dataset_pull(**pull_args, t0=…, t1=…)` passes the
 identity check by construction and queries only `dataset_missing`. `pinned_entities` (`@name@vN` of the latest pull)
-is reported beside it.
+is reported beside it. **Pass 7 (D-74):** `pull_args` is present only when `meta.template` and
+`meta.source.connector` are both known. A sink-created dataset opened without them carries `pull_args: null` and
+`pull_args_unavailable` naming what is missing; with no template it is not matched by `table=` and the item says
+`template: null`.
 
 Prompt (**CHANGE** `session_context_prompt._format_data_section`, gated on `datasets`): "Before any pull, call
 `dataset_find(table=…, window=[t0,t1], entities=…)`. To extend a found dataset call
@@ -628,12 +787,12 @@ CREATE MACRO __z_tfam(t) AS CASE
 CREATE MACRO interval_join(points_tbl, intervals_tbl, entity_col, ts_col, start_col, end_col,
                            priority_col := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
 WITH __z_ij_p AS MATERIALIZED (SELECT *, row_number() OVER () AS __z_pid FROM query_table(points_tbl::VARCHAR)),
-__z_ij_pk AS (SELECT __z_pid, COLUMNS(c -> c = entity_col) AS __z_e, COLUMNS(c -> c = ts_col) AS __z_t FROM __z_ij_p),
+__z_ij_pk AS (SELECT __z_pid, COLUMNS(lambda c: c = entity_col) AS __z_e, COLUMNS(lambda c: c = ts_col) AS __z_t FROM __z_ij_p),
 __z_ij_r AS (SELECT __z_ij_r0 AS __z_iv, *, NULL::INTEGER AS __z_none FROM query_table(intervals_tbl::VARCHAR) __z_ij_r0),
-__z_ij_ik AS (SELECT __z_iv, COLUMNS(c -> c = entity_col) AS __z_e, COLUMNS(c -> c = start_col) AS __z_s,
-                     COLUMNS(c -> c = end_col) AS __z_en,
-                     COLUMNS(c -> c = coalesce(priority_col, '__z_none')) AS __z_pr,
-                     COLUMNS(c -> c = coalesce(tiebreak_col, '__z_none')) AS __z_tb FROM __z_ij_r),
+__z_ij_ik AS (SELECT __z_iv, COLUMNS(lambda c: c = entity_col) AS __z_e, COLUMNS(lambda c: c = start_col) AS __z_s,
+                     COLUMNS(lambda c: c = end_col) AS __z_en,
+                     COLUMNS(lambda c: c = coalesce(priority_col, '__z_none')) AS __z_pr,
+                     COLUMNS(lambda c: c = coalesce(tiebreak_col, '__z_none')) AS __z_tb FROM __z_ij_r),
 __z_ij_g AS MATERIALIZED (SELECT CASE WHEN closed NOT IN ('left','both') THEN error('interval_join: closed must be left|both')
                          WHEN __z_tfam((SELECT any_value(typeof(__z_t)) FROM __z_ij_pk))
                            <> __z_tfam((SELECT any_value(typeof(__z_s)) FROM __z_ij_ik))
@@ -642,7 +801,7 @@ __z_ij_m AS (SELECT p.__z_pid, i.__z_iv, i.__z_pr, i.__z_s, i.__z_en, i.__z_tb,
                     count(*) OVER (PARTITION BY p.__z_pid) AS __z_n,
                     row_number() OVER (PARTITION BY p.__z_pid
                       ORDER BY i.__z_pr ASC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
-             FROM __z_ij_pk p CROSS JOIN __z_ij_g JOIN __z_ij_ik i
+             FROM __z_ij_pk p JOIN __z_ij_ik i
                ON p.__z_e = i.__z_e AND i.__z_s <= p.__z_t
               AND (p.__z_t < i.__z_en OR (closed = 'both' AND p.__z_t = i.__z_en)))
 SELECT p.* EXCLUDE (__z_pid), m1.__z_iv AS iv, coalesce(m1.__z_n, 0) AS n_matches,
@@ -653,6 +812,12 @@ LEFT JOIN (SELECT * FROM __z_ij_m WHERE __z_rk = 1) m1 USING (__z_pid)
 LEFT JOIN (SELECT * FROM __z_ij_m WHERE __z_rk = 2) m2 USING (__z_pid)
 WHERE g.__z_ok IS NULL
 ```
+
+(Pass 7: the text above — with `COLUMNS(lambda c: …)`, the form `primitives._cols` emits since `bc6b804e`, and
+without the redundant inner cross join — was run on DuckDB 1.5.6 on 2026-12-09 (`.ziya/data-reuse/h4_probe.py`):
+half-open and `closed := 'both'` boundaries, unmatched and NULL-entity points, `n_matches`, `ambiguous` on a full
+tie, the `closed` error and the type-family error all behave as specified. The output-name guard and the unit
+guard were not part of that run and still need their own tests.)
 
 (Normative structure; the numeric unit guard is a further `__z_ij_u` CTE in the same style and is referenced the
 same way (`WHERE … AND u.__z_ok IS NULL`); exact text pinned by tests that assert each error message fires. The
@@ -749,6 +914,13 @@ class EntitySetGetInput(BaseModel):
 ## 6. H6 — clean job environment and cache hygiene
 
 ### 6.1 Environment (F1)
+
+> **Pass 7: this subsection is superseded by §0.4.3.** The `PYTHONPATH` prepend it refers to was removed by
+> `7c3db79d`, and the wrapper is now a stdlib-only script that cannot import `app.jobs.policy`. What remains valid
+> here: `ziya_private_prefix()`, the per-key table (read with P = `ziya_private_prefix()` and R = Ziya's package
+> root, both computed by the caller), `JobStartInput.inherit_env`, and the import-error hint. Withdrawn: every
+> `ZIYA_JOB_USER_PYTHONPATH` / `ZIYA_JOB_ZIYA_PREFIX` / `ZIYA_JOB_PKG_ROOT` / `ZIYA_JOB_INHERIT_ENV` /
+> `ZIYA_JOB_INTERNAL` key, the `force` parameter, and applying the scrub inside `wrap.run`.
 
 **CHANGE** `app/jobs/manager.py:start` (before the `PYTHONPATH` prepend at ~l.305):
 
@@ -915,7 +1087,7 @@ to stderr once); parity (AC 6) is guaranteed only when `settle_s` is given. `con
 promise that it submits each slice query only after its previous request on this handle returned; it makes `L`
 (C24) the previous response time and is recommended for every producer. Endpoint form: `GET <target>/v<N>/health`
 first; failure → local sink and the client prints `data-sink: local at <path>` to stderr — **unless
-`ZIYA_DATA_SINK_REQUIRED=1`** (set by the harness for delegated `dataset_pull` children, C32), in which case a
+`ZIYA_DATA_SINK_REQUIRED=1`** (**withdrawn in pass 7**, §0.4.1: the harness never sets it and a v1 client need not read it; the sentence is kept for the record), in which case a
 failed health check (or no common version, or an unparsable value) raises `SinkError("permanent")` and the producer
 must exit non-zero (pass 5, D-58). This is the **only** fallback point; after opening, errors are raised (`SinkError(transient|permanent)`),
 never silently redirected (D-14). **Same `identity` → same dataset; `name` is a label.** A `name` already used by
@@ -938,7 +1110,7 @@ shared, `missing()`/`coverage()` see only the handle's dataset). A bound handle 
 **Endpoint form (Ziya).** `POST <target>/v1/<op>`, `op` ∈ `open, append, record_slice, flush, close, coverage,
 missing, observe`; `open` refuses a token bound to a harness-sliced `data_pull` job (`sink_not_expected`, C36) and binds the handle to the token's job when the token carries a `data_pull` job (threshold,
 `job_id`), and otherwise computes the threshold per C28; it records `opened_at`, `source`, `settle_source`,
-`concurrency`, and the route keeps `last_response_at` per handle (C24 bound); `open` sends `{name, identity, key, ts_col, entity_col, partition_by, source, settle_s, concurrency, source_now}`;
+`concurrency`, and the route keeps `last_response_at` per handle (C24 bound); `open` sends `{name, identity, key, ts_col, entity_col, partition_by, source, settle_s, concurrency, source_now}` and, optionally (pass 7, D-74, C33), `{sql_template, params, entity_param, connector, step_min}`: with `sql_template` the route verifies the identity (`identity_mismatch` on a difference) and stores the template so the dataset can be found by `table` and extended with `dataset_pull`; without it the open result carries warning `template_missing`;
 `append` sends
 `{handle, partition, key, path, on_duplicate, slice}` with `path` a parquet file under `$ZIYA_CACHE_DIR/sink-out/`.
 Header `X-Ziya-Ledger-Scope: $ZIYA_LEDGER_SCOPE`. Responses `{"ok": true, …}` or `{"ok": false, "error", "message",
@@ -946,7 +1118,7 @@ Header `X-Ziya-Ledger-Scope: $ZIYA_LEDGER_SCOPE`. Responses `{"ok": true, …}` 
 3600` (D-14); the route can only touch datasets in the token's project.
 
 **Capabilities.** `<connector> --capabilities` → `{"settle_s": {source: int}, "typed", "sliced", "sink_protocol":
-["1"], "cache_status"?}`; undeclared sources omitted (never settled). Delegate iff `sliced` and `"1"` ∈
+["1"], "cache_status"?}`; undeclared sources omitted (never settled). Pass 7: the harness reads only `settle_s` and `now` and never delegates (§0.4.1). Withdrawn rule: delegate iff `sliced` and `"1"` ∈
 `sink_protocol`.
 
 **Stability.** Additive within v1; anything else is v2 at `/v2/` and advertised in `<versions>`.
@@ -963,12 +1135,13 @@ class SinkError(Exception): kind: str   # "transient" | "permanent"
 def parse_env(value: str | None) -> tuple[tuple[str, ...], str] | None: ...   # (("1","2"), "http://…") / None
 def choose_version(served: Sequence[str], supported: Sequence[str] = PROTOCOL_VERSIONS) -> str | None: ...
 def discover(env=None) -> tuple[str, str, str] | None: ...                    # (version, "endpoint"|"module", target)
-REQUIRED_ENV = "ZIYA_DATA_SINK_REQUIRED"   # "1" -> no local fallback at open (C32, D-58)
+# REQUIRED_ENV / ZIYA_DATA_SINK_REQUIRED: withdrawn in pass 7 (§0.4.1); not part of the v1 module
 def dataset_identity(*, sql_template: str, params: Mapping[str, Any], entity_param: str | None,
                      key: Sequence[str], ts_col: str, entity_col: str | None,
                      partition_by: str = "utc_day", source: str | None) -> str: ...   # C18/C33, 24 hex
 def open_sink(name, *, identity, ts_col, entity_col, key, partition_by="utc_day",
               source=None, settle_s=None, concurrency=None, source_now=None,
+              sql_template=None, params=None, entity_param=None, connector=None, step_min=None,  # pass 7, D-74 (C33)
               local_root=None, flush_rows=2_000_000) -> "Sink": ...   # C28 threshold, C24 concurrency;
               # identity missing/not 24 hex -> SinkError("permanent", code="identity_required") (D-67)
               # ZIYA_DATA_SINK=off -> NullSink (C36, D-71)
@@ -1001,7 +1174,7 @@ Value: `1:http://127.0.0.1:<port>/api/data-sink` (same host/port as `ZIYA_LEDGER
 | Shell tool: `shell_server._ledger_env()` (envelope attached in `app/mcp/manager.py` ~l.2639) | emits `ZIYA_DATA_SINK`, `ZIYA_CACHE_DIR`, `ZIYA_CACHE_OWNER` |
 | Managed jobs: `policy.child_env` | same keys; envelope built with `ttl_s = max_runtime_s + 3600` |
 | Task-card lanes | no separate spawn path: shell dispatch and `JobManager.start` with run/block provenance; asserted by a run-scoped envelope test |
-| Internal `data_pull` jobs | `JobManager.start_internal` uses the same `child_env`; **delegated** connector children get it through `scrub_child_env(force=True)` (which never removes `ZIYA_*` data/ledger/cache keys) and additionally `ZIYA_DATA_SINK_REQUIRED=1` (C32, D-58); **harness-sliced** connector children get `ZIYA_DATA_SINK=off` and no `ZIYA_DATA_SINK_REQUIRED` (C36, pass 6, D-71). No other spawn path sets it. |
+| Internal `data_pull` jobs | **Pass 7:** every connector child of the executor gets `ZIYA_DATA_SINK=off` and the scrubbed env of §0.4.3; there are no delegated children and no `ZIYA_DATA_SINK_REQUIRED`. Older text: `JobManager.start_internal` uses the same `child_env`; **delegated** connector children get it through `scrub_child_env(force=True)` (which never removes `ZIYA_*` data/ledger/cache keys) and additionally `ZIYA_DATA_SINK_REQUIRED=1` (C32, D-58); **harness-sliced** connector children get `ZIYA_DATA_SINK=off` and no `ZIYA_DATA_SINK_REQUIRED` (C36, pass 6, D-71). No other spawn path sets it. |
 
 **Verification of slice observations (D-33).** **CHANGE** `app/utils/evidence/verify.py`: kind `dataset_slice` →
 recompute `slice_sha256` over the dataset's current committed rows → `agrees`, or `drifted` when a later commit
@@ -1025,7 +1198,7 @@ No envelope → key unset → clients use the local sink.
 | S1 no cache write on `nocache` | `if not nocache: cache_put(...)` | H6 `cache_status`, AC 3 | Stub implements; test asserts `$ZIYA_CACHE_DIR/atlas-metrics` unchanged. |
 | S2 settle horizon, `until=` | `settle_seconds(source)`, `settle_s` and (pass 6) `now` in `--capabilities`; `source_now` on `open_sink` | H1 `resolve_settle` → `settle_s_declared`, `effective_threshold` (C23) | Precedence C14; explicit `settle=` can raise, never lower, a declared horizon; result reports `threshold` + `settle_source`; raising a horizon invalidates older judgments, and read paths see the raise at once (C25, D-43). The same `settle_seconds(source)` value passed to `open_sink(source=, settle_s=)` gives identical coverage in the local and Ziya sinks (C28, D-44); passing `source` without it is a protocol violation that both sinks report as `settle_s_missing` (D-66). Horizons are compared against the harness clock plus `max(SKEW_MARGIN_S, measured skew)`; the skew is measured from the source clock in `--capabilities.now` or `open_sink(source_now=)` (C31, D-65 pass 6). |
 | S3 typed / columnar | `q_frame`, `--parquet` | H1 C13 output, H2 `append_partition`, H8 `append(table)` | Arrow or parquet path; union by name; type conflict error. |
-| S4 `q_sliced` | Python + `--sliced` (C10) + `--params-file` + optional `--slices-file` | H1 delegated mode, H8 `append(slice=)` / `record_slice` / `flush` | Connector may slice by step only (S4 as written); the sink splits midnight-straddling slices (C26, D-45). It is invoked once per contiguous to-pull run with that run's `--t0/--t1` and entity subset, so step-only slicing never re-queries covered time (C32, D-59), and under `ZIYA_DATA_SINK_REQUIRED=1` must not fall back to a local sink (D-58). It computes `identity` with `ziya_data_sink.dataset_identity` from its template and non-entity params and passes it to `open_sink` (mandatory, C33, D-67); run boundaries are coalesced by the harness (C34, D-72); when started with `--sql-file/--parquet` it opens no sink (`ZIYA_DATA_SINK=off`, C36, D-71). It calls `record_slice` for every attempted slice incl. zero-row/failed (D-30), keeps rows inside `[T0,T1)`; the sink buffers and stamps settledness and merge order with the handle's lower contact bound `L` (C24, C30, D-42). Its own `queried_at` is diagnostic. |
+| S4 `q_sliced` | Python + `--sliced` (C10) + `--params-file` + optional `--slices-file` | H8 `append(slice=)` / `record_slice` / `flush` (H1 delegated mode withdrawn in pass 7) | **Pass 7:** `dataset_pull` never invokes `q_sliced`. A script that uses `q_sliced` on its own writes through the sink with an unbound handle and should pass `sql_template`, `params`, `entity_param` on open (D-74). In the rest of this cell, everything about runs, `ZIYA_DATA_SINK_REQUIRED` and coalescing describes the withdrawn delegated mode. Connector may slice by step only (S4 as written); the sink splits midnight-straddling slices (C26, D-45). It is invoked once per contiguous to-pull run with that run's `--t0/--t1` and entity subset, so step-only slicing never re-queries covered time (C32, D-59), and under `ZIYA_DATA_SINK_REQUIRED=1` must not fall back to a local sink (D-58). It computes `identity` with `ziya_data_sink.dataset_identity` from its template and non-entity params and passes it to `open_sink` (mandatory, C33, D-67); run boundaries are coalesced by the harness (C34, D-72); when started with `--sql-file/--parquet` it opens no sink (`ZIYA_DATA_SINK=off`, C36, D-71). It calls `record_slice` for every attempted slice incl. zero-row/failed (D-30), keeps rows inside `[T0,T1)`; the sink buffers and stamps settledness and merge order with the handle's lower contact bound `L` (C24, C30, D-42). Its own `queried_at` is diagnostic. |
 | S5 cache placement / status / prune | `ATLAS_METRICS_ADHOC_CACHE`, `--cache-status`, `--prune` | H6 `ZIYA_CACHE_DIR`, `cache_status` | C11 precedence. |
 | S6 retry contract | retried vs `_FATAL` | H1 executor | Exit 3 permanent, other non-zero transient (C13). |
 | §3 soft detection / sink | `LocalParquetSink`, env adapter | H8 | Env-only discovery, version list, health-at-open fallback; AC 6. |
@@ -1108,6 +1281,23 @@ cache behaviour. Clock injected through `ZIYA_TEST_NOW`, honoured only with `ZIY
 | D-71 | `tests/test_data_pull.py` | `STUB_ADAPTER=1`, harness-sliced pull: stub child env has `ZIYA_DATA_SINK=off`, no sink records or datasets other than the pull's, `/tmp/ziya-data-sink-$USER` untouched; `discover()` maps `off` to `NullSink`; route `open` with the job's token → `sink_not_expected`; delegated pull still writes through the sink. |
 | D-72 | `tests/test_data_pull.py` | checkerboard coverage over 672 slices × 18 entities → `n_runs ≤ 32`, `extra_entity_slices` reported and ≤ the bound implied by C34, every to-pull (slice, entity) in some run; uniform gaps of > 4 covered slices between runs of ≥ 4 slices with equal subsets → runs kept separate (D-59 case); deterministic output. |
 
+**Pass-7 changes to the test plan** (these replace the rows they name):
+
+| Row | Change |
+|---|---|
+| D-42 (pass 4 and pass 5 rows) | The stub's `--sliced` mode is run directly as an unbound producer (shell-scoped token), not through `dataset_pull`. Assertions unchanged. |
+| D-55 | Keep the `ZIYA_TESTING` and policy-signature parts. Replace the reserve/release part with: a policy refusal, and a pull with nothing to pull, leave no `<pull_dir>` and start no job (C37). |
+| D-57, D-68 | Withdrawn with the reservation machinery. Replaced by `tests/test_cache_hygiene.py`: prune keeps a pull directory whose `job` names a running job, removes one older than `older_than_s` whose job has exited, and removes one with no `job` file past the age. |
+| D-58, D-59, D-72, AC 2 delegated variant | Withdrawn with delegation. |
+| D-67 | Drop "bound handle with a different identity". Add (D-74): `open` with a `sql_template` whose identity differs from the presented one → `identity_mismatch` in both sinks. |
+| D-71 | Keep: harness-sliced child env has `ZIYA_DATA_SINK=off`, `discover()` maps `off` to `NullSink`, nothing under `/tmp/ziya-data-sink-$USER`. Drop the route refusal and "delegated pull still writes through the sink". |
+| D-47, D-46 | `scrub_child_env(env, prefix=None, pkg_root=R)` leaves `PATH` / `VIRTUAL_ENV` byte-identical and removes only entries under R from `PYTHONPATH`; with a venv prefix it moves `<P>/bin` to the end and drops `VIRTUAL_ENV` under P. No `ZIYA_JOB_*` assertions other than `ZIYA_JOB_ID` present. The executor's connector child shows the same (stub prints its env). |
+| H4 | Add: every macro in `MACROS` uses `COLUMNS(lambda c:` (no arrow form), matching `tests/test_analytics_primitives.py`. |
+| D-74 (new) | `tests/test_ziya_data_sink.py`, `tests/test_dataset_find.py`: a dataset created through the sink with `sql_template` is found by `dataset_find(table=…)` and its `pull_args` validate as `DatasetPullInput`; one created without it is returned on window/entities with `pull_args: null`, `pull_args_unavailable`, and its open carried `template_missing`. Same `meta.template` in `LocalParquetSink`. |
+| D-77 (new) | `tests/test_ledger_*`: a manual append adds column `note` through partition 11/01; an identical re-pull of 10/31 leaves a snapshot claim restricted to 10/31 `agrees`; rewriting 10/31 without a recorded column → `not_testable`. |
+| AC 6 | The Ziya-side run opens with `sql_template`; the dataset is found by `dataset_find(table=…)`. |
+| C19 (new) | `tests/test_dataset_partitioned.py`: a reader that loads `meta.json` once while 50 appends run sees, every time, a file list whose files all exist and whose `commit_seq` matches it; no reader takes a lock (spy on `file_locking.lock_exclusive`: called by appends only). |
+
 Each new test is run first against the unmodified tree where feasible and must fail (recorded per item in the
 blackboard `lanes`).
 
@@ -1116,7 +1306,7 @@ blackboard `lanes`).
 | AC | Test |
 |---|---|
 | 1 | Conversation A pulls 10/29 with `settle=10800` and `ZIYA_TEST_NOW` = 10/31 (all settled at query). Conversation B calls `dataset_find(table, window, entities=@roster)` → A's dataset, `score == 1.0`; then `dataset_pull` for the same window **without `dataset_id`** → `reused: true`, `job_id: null`, `to_pull: 0`; stub counter unchanged. Variant: A pulled at 10/30 00:30 (tail young) → B at 10/30 09:00 re-queries exactly the young slices (D-1), and a third pull queries none. Variant (pass 5, D-61): B calls `dataset_pull` with its **own** differently formatted SQL (other alias, a comment) → a new dataset (documented, asserted `reused: false`); B calls `dataset_pull(**item.pull_args, t0, t1)` → `reused: true`, `to_pull: 0`, stub counter unchanged. |
-| 2 | Pull with `STUB_FAIL=at:40` crashing the job; re-run queries only uncommitted or not-settled-at-query slices (per-slice counter); late rows arrive; `count(*) == count(DISTINCT key)`. Variants (pass 3): unaligned `t0` with `STUB_CRASH_AFTER=1` (D-26) and `ZIYA_TEST_FAIL_AT=before_meta_rename` (D-27) — in both the re-run re-queries the uncommitted window and the final dataset equals a clean single run row-for-row. Variant (pass 5, D-59): delegated stub with `STUB_ALIGN=step` (ignores `--slices-file`) over 7 days where days 1–6 are covered and the last 3 h young → one connector invocation with `--t0/--t1` = those 3 h, stub per-slice counter = 12. |
+| 2 | Pull with `STUB_FAIL=at:40` crashing the job; re-run queries only uncommitted or not-settled-at-query slices (per-slice counter); late rows arrive; `count(*) == count(DISTINCT key)`. Variants (pass 3): unaligned `t0` with `STUB_CRASH_AFTER=1` (D-26) and `ZIYA_TEST_FAIL_AT=before_meta_rename` (D-27) — in both the re-run re-queries the uncommitted window and the final dataset equals a clean single run row-for-row. Variant (pass 5, D-59) — **withdrawn in pass 7 with delegation**: delegated stub with `STUB_ALIGN=step` (ignores `--slices-file`) over 7 days where days 1–6 are covered and the last 3 h young → one connector invocation with `--t0/--t1` = those 3 h, stub per-slice counter = 12. |
 | 3 | `nocache` stub query leaves `$ZIYA_CACHE_DIR/atlas-metrics` unchanged; `cache_status` lists `conv:<id>` with bytes/files. |
 | 4 | `job_start("python3 tests/fixtures/env_probe.py")` exits 0 with no scrub in the script. The probe (pass 5, D-60) asserts that `R` — the server's `ZIYA_JOB_PKG_ROOT` (Ziya's package root, computed in the test process and passed to the probe as `argv[1]`, never read from the job's own env) — is **not on `sys.path`**, and that **if** `import app` succeeds its `app.__file__` is not under `R` (an unrelated installed `app` package — e.g. this host's `site-packages/app` from an installed ziya dist — is allowed; the bare "`import app` fails" clause is dropped because it neither holds on such hosts nor discriminates a leak); only when `ziya_private_prefix()` is not `None` (Ziya in a dedicated venv) does it also assert `sys.prefix` ≠ that prefix and no `VIRTUAL_ENV` under it. On a base-interpreter install (this host) the prefix inequality is not asserted, because the user's interpreter *is* Ziya's and nothing leaked (D-46). |
 | 5 | `interval_join` once in `MACROS`; no `searchsorted` bin→leg join under `app/` or `tests/fixtures/`; two callers with different `priority_col` get different, rule-consistent `iv` on an ambiguous fixture. |
@@ -1145,7 +1335,7 @@ blackboard `lanes`).
 6. Residual skew risk (D-65): with a connector that reports no source clock, only the 300 s floor applies; a host
    whose clock runs > 300 s ahead (sleep/resume before NTP sync) can mark a slice settled up to `skew − 300 s`
    early. The result carries `skew_unmeasured`; the fix is the S2 `now` field, requested of the skill authors (2).
-7. C34 coalescing constants (`max_extra=0.25`, `min_run=4`, `max_runs=32`) to be tuned against measured connector
+7. (Withdrawn in pass 7 with C34; further open decisions are in §0.4.7.) C34 coalescing constants (`max_extra=0.25`, `min_run=4`, `max_runs=32`) to be tuned against measured connector
    start cost.
 
 ---
@@ -1256,3 +1446,9 @@ All seven are resolved by spec changes; none is dispositioned won't-fix.
 | D-70 | low | resolved: snapshot refs carry per-partition `content_sha` over row content excluding `__z_*` (C35), optional partition restriction; `drifted` lists `changed_partitions`; volatile changed → `not_testable` like `verify.py` | C15, C35, §2.2, §8.3, §10 pass-6 D-70 |
 | D-71 | low | resolved: harness-sliced connector children get `ZIYA_DATA_SINK=off` → `NullSink` (no fallback); route refuses `open` from a harness-sliced job token (`sink_not_expected`); protocol forbids sinks under `--sql-file/--parquet` | C36, §1.4.7, §8.1–8.3, §9 S4, §10 pass-6 D-71 |
 | D-72 | low | resolved: C34 coalescing (≤ 25 % extra entity-slices or short runs, cap 32 invocations by smallest-extra merges); `n_runs`, `extra_entity_slices` reported; checkerboard test | C32, C34, §1.2, §1.4.7, §11.7, §10 pass-6 D-72 |
+
+### 12.6 Pass 6 review (D-73…D-77), closed in pass 7
+
+See §0.4.5. Two are resolved by spec changes (D-74, D-77); three have no subject after the v1 scope cut (D-73,
+D-75, D-76). Pass 7 was not followed by an adversarial review of the spec; the implementation card's
+integration-adversarial stage reviews the resulting code instead.

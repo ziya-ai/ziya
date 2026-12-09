@@ -46,7 +46,8 @@ class TestCategoryRegistration(unittest.TestCase):
         self.assertTrue(is_builtin_category_enabled("datasets"))
         names = sorted(t().name for t in get_builtin_tools_for_category("datasets"))
         self.assertEqual(names, ["analyze", "dataset_describe", "dataset_list",
-                                 "dataset_preview", "dataset_register"])
+                                 "dataset_preview", "dataset_register",
+                                 "entity_set_get", "entity_set_save"])
 
     def test_tools_surface_in_enabled_set(self):
         from app.mcp.builtin_tools import get_enabled_builtin_tools, invalidate_category_cache

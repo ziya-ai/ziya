@@ -117,6 +117,22 @@ def _resolve_inputs(
     lineage: List[Dict[str, Any]] = []
     for alias, ref in spec.items():
         ref = ref.strip()
+        if ref.startswith("@"):
+            # A named entity set (design/data-reuse-spec.md §5): a one-column
+            # table ``id VARCHAR``; the lineage pins the version and sha256 so
+            # a later re-check uses the same population.
+            from app.utils import entity_sets as es
+            try:
+                name, version = es.parse_name_or_ref(ref)
+                rec = es.get(project_root, name, version)
+                files[alias] = es.ids_table_file(project_root, rec["name"], rec["version"])
+            except es.EntitySetError as e:
+                raise ValueError(f"Input {alias!r}: {e}") from None
+            lineage.append({
+                "alias": alias, "entity_set": rec["name"], "version": rec["version"],
+                "sha256": rec["sha256"], "ref": f"@{rec['name']}@v{rec['version']}",
+            })
+            continue
         if ds.is_valid_dataset_id(ref):
             try:
                 ds.load_meta(ref)
@@ -278,8 +294,10 @@ def run_analyze(
 
 
 def tool_description() -> str:
-    from .primitives import DESCRIPTIONS
+    from .primitives import CHAINING_EXAMPLE, DESCRIPTIONS
     lines = "\n".join(f"- {d}" for d in DESCRIPTIONS.values())
+    lines += ("\nChain interval_join into asof_join by renaming the flags first "
+              f"(a result with duplicate column names is refused): {CHAINING_EXAMPLE}")
     return (
         "USE THIS whenever you would otherwise write a python3/json script to "
         "count, group, join, dedupe or aggregate records that are in a file or a "
@@ -289,7 +307,8 @@ def tool_description() -> str:
         "registered datasets and data files. Address a dataset by its id "
         "(FROM ds_…) or give inputs as {alias: ds_id or file path} (Parquet, CSV, "
         "TSV, JSON, JSONL; a JSON object of objects becomes rows keyed by _key, "
-        "and 'path#member' reads one array member of a JSON object). The result "
+        "and 'path#member' reads one array member of a JSON object; '@name' or "
+        "'@name@vN' is a saved entity set, read as one column `id`). The result "
         "is stored as a new dataset with its SQL and "
         "inputs recorded, and returned as its describe plus the rows when small. "
         "When the result has one entity column (*_id, entity*, device*, host*, or "

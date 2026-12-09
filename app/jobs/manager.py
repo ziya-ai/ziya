@@ -97,6 +97,39 @@ def _jobs_root(project_root: str) -> Path:
     return Path(project_root) / ".ziya" / "jobs"
 
 
+IMPORT_ERROR_HINT = ("the job ran with a clean environment; inherit_env=True keeps Ziya's interpreter")
+_IMPORT_ERROR_RE = None
+IMPORT_HINT_HEAD_LINES = 200
+
+
+def _journal_head_matches(journal: Path, max_lines: int = IMPORT_HINT_HEAD_LINES) -> bool:
+    """True when an import error appears in the first ``max_lines`` output
+    lines of a job journal (spec §6.1)."""
+    global _IMPORT_ERROR_RE
+    import re
+    if _IMPORT_ERROR_RE is None:
+        _IMPORT_ERROR_RE = re.compile(r"ModuleNotFoundError|ImportError: |No module named")
+    seen = 0
+    try:
+        with open(journal, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("t") != "output":
+                    continue
+                for line in str(rec.get("text") or "").splitlines():
+                    if _IMPORT_ERROR_RE.search(line):
+                        return True
+                    seen += 1
+                    if seen >= max_lines:
+                        return False
+    except OSError:
+        return False
+    return False
+
+
 def _read_json(path: Path) -> Optional[Dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -379,7 +412,7 @@ class JobManager:
               label: Optional[str] = None, owner: Optional[Dict[str, Any]] = None,
               task_scope: Optional[Dict[str, Any]] = None,
               conversation_id: Optional[str] = None,
-              keep_awake: bool = False) -> Dict[str, Any]:
+              keep_awake: bool = False, inherit_env: bool = False) -> Dict[str, Any]:
         """Admit, prepare and spawn a job.  Raises ``JobError`` on refusal;
         on refusal nothing has been created and nothing runs."""
         from app.jobs import policy
@@ -445,12 +478,14 @@ class JobManager:
             "declared_outputs": outputs, "max_runtime_s": runtime, "owner": owner,
             "conversation_id": conversation_id, "started_at": time.time(),
             "policy": {"segments": decision.segments, "task_scope_used": decision.task_scope_used,
-                       "yolo": decision.yolo, "fingerprint": decision.policy_fingerprint},
+                       "yolo": decision.yolo, "fingerprint": decision.policy_fingerprint,
+                       "inherit_env": bool(inherit_env)},
         }
 
-        # 5. Spawn the wrapper, detached, under the shell tool's child env.
+        # 5. Spawn the wrapper, detached, under the shell tool's child env
+        # (scrubbed of Ziya's interpreter environment unless inherit_env).
         env = policy.child_env(shell_env, project_root=project_root, cwd=cwd, job_id=job_id,
-                               conversation_id=conversation_id)
+                               conversation_id=conversation_id, inherit_env=bool(inherit_env))
         # The stdlib-only wrapper needs no package import path. Any path
         # injected here would also affect the job's own Python commands.
         from app.jobs import wrap
@@ -563,6 +598,21 @@ class JobManager:
         elif state["state"] == "lost":
             result["still_running"] = False
         return result
+
+    def import_error_hint(self, job_id: str, project_root: Optional[str] = None) -> Optional[str]:
+        """The §6.1 hint for a job that may have failed for want of Ziya's
+        interpreter: it exited non-zero, ran with the clean environment, and
+        an import error appears in the first 200 lines of its journal."""
+        try:
+            job = self.get(job_id, project_root)
+            st = job.state()
+            if st.get("state") != "exited" or st.get("exit_code") in (None, 0):
+                return None
+            if (job.meta.get("policy") or {}).get("inherit_env"):
+                return None
+            return IMPORT_ERROR_HINT if _journal_head_matches(job.journal_path) else None
+        except Exception:  # noqa: BLE001 -- a hint never breaks the call it decorates
+            return None
 
     def read(self, job_id: str, *, from_seq: int = 1, max_records: int = 500,
              search: Optional[str] = None, project_root: Optional[str] = None) -> Dict[str, Any]:

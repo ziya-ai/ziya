@@ -52,7 +52,8 @@ def result_row_limit() -> int:
 class AnalyticsError(Exception):
     """A query that did not produce a result.
 
-    ``kind`` is one of: rejected, input, binder, timeout, too_large, engine.
+    ``kind`` is one of: rejected, input, binder, timeout, too_large, engine,
+    duplicate_output_column.
     ``columns`` (binder errors only) maps each referenced input to its columns,
     so the model can fix the query without a separate describe call.
     """
@@ -179,11 +180,13 @@ def run_query(
         timer.daemon = True
         started = time.monotonic()
         timer.start()
+        dups: List[str] = []
         try:
             cur = con.execute(sql)
             columns = [d[0] for d in (cur.description or [])]
             types = [str(d[1]) for d in (cur.description or [])]
-            rows = cur.fetchmany(max_rows + 1)
+            dups = duplicate_columns(columns)
+            rows = [] if dups else cur.fetchmany(max_rows + 1)
         except Exception as e:  # noqa: BLE001
             if timed_out.is_set():
                 raise AnalyticsError(
@@ -193,6 +196,16 @@ def run_query(
         finally:
             timer.cancel()
         elapsed = time.monotonic() - started
+        if dups:
+            # A result is stored as a dataset; two columns of one name
+            # would silently drop one of them (D-49, spec §2.3).
+            raise AnalyticsError(
+                "duplicate_output_column",
+                "The result has duplicate column names: "
+                + ", ".join(dups)
+                + ". Rename before chaining; see interval_join chaining "
+                "(SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, ...).",
+            )
         if len(rows) > max_rows:
             raise AnalyticsError(
                 "too_large",
@@ -205,6 +218,21 @@ def run_query(
             timer.cancel()
         con.close()
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def duplicate_columns(columns: Sequence[str]) -> List[str]:
+    """Names that occur more than once, compared as DuckDB binds them
+    (case-insensitively), in first-seen order."""
+    seen: Dict[str, int] = {}
+    for c in columns:
+        k = str(c).lower()
+        seen[k] = seen.get(k, 0) + 1
+    out: List[str] = []
+    for c in columns:
+        k = str(c).lower()
+        if seen.get(k, 0) > 1 and k not in {o.lower() for o in out}:
+            out.append(c)
+    return out
 
 
 def _classify(exc: Exception, con, referenced: GuardResult,

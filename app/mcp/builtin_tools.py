@@ -143,7 +143,7 @@ BUILTIN_TOOL_CATEGORIES: Dict[str, Dict[str, any]] = {
     },
     "datasets": {
         "name": "Datasets",
-        "description": "Tabular data by reference (dataset_*) and read-only SQL analysis over it (analyze; needs ziya-install-extras --data)",
+        "description": "Tabular data by reference (dataset_*), named versioned id lists (entity_set_save / entity_set_get, cited as @name@vN) and read-only SQL analysis over them (analyze; needs ziya-install-extras --data)",
         "enabled_by_default": True,
         "requires_dependencies": [],
         "tools": [],
@@ -164,7 +164,7 @@ BUILTIN_TOOL_CATEGORIES: Dict[str, Dict[str, any]] = {
     },
     "jobs": {
         "name": "Managed Jobs",
-        "description": "Run long commands as tracked background jobs under the shell tool's policy: start, wait by condition, read the journal, kill the process tree (job_start / job_wait / job_status / job_read / job_kill)",
+        "description": "Run long commands as tracked background jobs under the shell tool's policy: start, wait by condition, read the journal, kill the process tree (job_start / job_wait / job_status / job_read / job_kill); report per-owner cache size (cache_status)",
         "enabled_by_default": True,
         "requires_dependencies": [],
         "tools": [],
@@ -445,10 +445,10 @@ def get_dataset_tools() -> List[Type[BaseMCPTool]]:
     try:
         from app.mcp.tools.dataset_tools import (
             DatasetRegisterTool, DatasetDescribeTool, DatasetPreviewTool,
-            DatasetListTool, AnalyzeTool,
+            DatasetListTool, AnalyzeTool, EntitySetSaveTool, EntitySetGetTool,
         )
         return [DatasetRegisterTool, DatasetDescribeTool, DatasetPreviewTool,
-                DatasetListTool, AnalyzeTool]
+                DatasetListTool, AnalyzeTool, EntitySetSaveTool, EntitySetGetTool]
     except ImportError as e:
         logger.warning(f"Could not import dataset tools: {e}")
         return []
@@ -468,9 +468,9 @@ def get_job_tools() -> List[Type[BaseMCPTool]]:
     """Get managed-job tools (design/job-runner.md)."""
     try:
         from app.mcp.tools.job_tools import (
-            JobStartTool, JobWaitTool, JobStatusTool, JobReadTool, JobKillTool,
+            JobStartTool, JobWaitTool, JobStatusTool, JobReadTool, JobKillTool, CacheStatusTool,
         )
-        return [JobStartTool, JobWaitTool, JobStatusTool, JobReadTool, JobKillTool]
+        return [JobStartTool, JobWaitTool, JobStatusTool, JobReadTool, JobKillTool, CacheStatusTool]
     except ImportError as e:
         logger.warning(f"Could not import job tools: {e}")
         return []

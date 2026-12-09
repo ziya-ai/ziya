@@ -140,15 +140,25 @@ For tabular output with an unknown or misleading filename extension, use `datase
 
 For JSON files containing several tables, `dataset_register(path="report.json", record_path="run.items")` selects a member using dotted keys and records that selection in dataset provenance. Omitting the selector preserves automatic selection when unambiguous; ambiguous files are refused rather than guessed.
 
+`analyze` has two join macros for telemetry, next to `bin_with_coverage`, `counter_deltas`, `intervals_*`, `runs` and `entity_distribution`:
+
+- `interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority_col := 'col', closed := 'left')` gives each point the interval of the same entity that contains it, as a struct column `iv`, with `n_matches` and an `ambiguous` flag. `closed := 'left'` matches `start <= ts < end`, `'both'` also matches `ts = end`. When several intervals match, the smallest `priority_col` wins, then the latest start, then the earliest end, then `tiebreak_col`. Example: `SELECT tiid, w, iv.name, n_matches, ambiguous FROM interval_join(bins, contact_legs, 'tiid', 'w', 's', 'e') ORDER BY w`.
+- `asof_join(points, states, 'entity', 'ts', 'state_ts')` gives each point the latest state of its entity at or before `ts`, as `st`, with `n_ties` and `ambiguous`. NULL keys never match. Example: `SELECT tiid, w, st.version FROM asof_join(bins, sw_versions, 'tiid', 'w', 'since')`.
+
+Both macros refuse a point column and an interval or state column of different type families (cast one explicitly), and `interval_join` refuses timestamps and bounds that differ by more than 100x (milliseconds against seconds). Output rows are unordered; add `ORDER BY`. **Chaining rule:** a points table must not already have the output columns (`iv`, `n_matches`, `ambiguous` for `interval_join`; `st`, `n_ties`, `ambiguous` for `asof_join`), so rename them before passing the result to the second join, for example `WITH legs AS (SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, ambiguous AS leg_ambiguous FROM interval_join(...)) SELECT * EXCLUDE (st, n_ties, ambiguous), st AS sw, ambiguous AS sw_ambiguous FROM asof_join(legs, ...)`. A query whose result has two columns with the same name (compared case-insensitively) is refused with the duplicate names.
+
+**Entity sets** are named, versioned id lists for a roster that is reused (hosts, devices, tenants). `entity_set_save(name, ids=[...])`, or `entity_set_save(name, from_dataset="ds_…", column="tiid")` for the distinct values of a column, stores version 1, then 2 and so on. Versions are immutable, and saving the same ids, kind and note as the latest version changes nothing. `entity_set_get("name")` returns the latest version and `entity_set_get("@name@v3")` a pinned one; `dataset_list` lists the sets under `entity_sets`. In `analyze`, `inputs={"fleet": "@name"}` (or `"@name@vN"`) is a one-column table `id VARCHAR`, and the stored lineage records the set as `@name@vN` with its version and checksum, so reports cite the exact population as `@name@vN`. Names match `[a-z][a-z0-9_]{0,63}`. There is no delete tool.
+
 | Tool | What it does |
 |---|---|
 | `file_read` | Read files from your project |
 | `file_write` | Write files to approved locations; a write elsewhere in the project asks you first, with a diff |
 | `file_list` | List directory contents |
 | `show_document` | Show a file (or one section or line range of it) to you, rendered in the chat. The model gets only a summary, never the text, so it can't retype or alter what you see. Up to 512 KB per call. The block's **Download file** button saves the whole file as it is on disk now; when only part of it was shown, **Show whole file** expands it in place (up to 2 MB; larger files are download-only), and says so if the file changed since it was shown |
+| `entity_set_save` / `entity_set_get` | Save a named, versioned list of ids once and reuse it as `@name` (latest) or `@name@vN` (pinned) in `analyze` inputs; `dataset_list` lists the sets |
 | `dataset_register` / `dataset_describe` / `dataset_preview` / `dataset_list` | Load a CSV, TSV, Excel, JSON or Parquet file (or inline rows) into a dataset store outside the prompt. Parquet input needs a pandas Parquet engine, included with `ziya-install-extras --data`. A dataset holds up to 1,000,000 rows; `ZIYA_DATASET_MAX_ROWS` changes that. The model gets the schema and a short head, and charts point at the dataset instead of copying rows |
 | `validate_output` / `store_output` | Check a structured result (a finding, a distribution, a per-entity table, or anything a project schema in `.ziya/schemas/` describes) against its schema, with field-level errors and evidence-ledger claim resolution; `store_output` also appends a passing value to `.ziya/outputs/<family>.jsonl`, where Task Card runs' contracted outputs land too, for `analyze` to query |
-| `analyze` | One read-only SQL query (DuckDB) over datasets and data files. The result is stored as a new dataset recording its query and the checksum of each input, so a result over the dataset row limit is refused. Built-in macros handle telemetry pitfalls: gaps counted as unknown rather than zero, counter resets, overlapping intervals counted once, and per-entity distributions alongside fleet totals. Needs `ziya-install-extras --data` |
+| `analyze` | One read-only SQL query (DuckDB) over datasets and data files. The result is stored as a new dataset recording its query and the checksum of each input, so a result over the dataset row limit is refused. Built-in macros handle telemetry pitfalls: gaps counted as unknown rather than zero, counter resets, overlapping intervals counted once, per-entity distributions alongside fleet totals, and point-in-interval / as-of joins (`interval_join`, `asof_join`) that flag ambiguous matches. Needs `ziya-install-extras --data` |
 | `ledger_record` / `ledger_query` / `ledger_verify` | The evidence ledger: record where a reported number came from (the query, file or command and its result's hash, plus the value and how it was derived), look it up, and re-check it later. Records are signed and append-only under `.ziya/ledger/`; documents cite them as `{{claim:key}}` (see [Document Authoring](DocumentAuthoring.md)) |
 | `nova_web_search` | Search the web with citations (requires `bedrock:InvokeTool` IAM permission) |
 | Architecture shapes | Browse and search diagram component catalogs for DrawIO, Mermaid, and Graphviz |
@@ -1895,6 +1905,23 @@ Also known as: approval expiration, time-boxed permission, credential TTL, grant
 Also known as: permission audit, who-can-do-what report, escalation inventory, authorization ledger view, security-posture report. <!-- cap: escalation-audit-ledger -->
 
 ### Shell command guards
+
+Managed jobs run with a clean environment. Ziya's own package root is removed from `PYTHONPATH`, and when Ziya runs from a dedicated environment (a toolbox, pipx or uv-tool install, or any venv other than the base interpreter) its `VIRTUAL_ENV` and `PYTHONHOME` are removed and its venv `bin` is moved to the end of `PATH`. Nothing else in the environment changes, and a server running from the user's own interpreter leaves `PATH` and `VIRTUAL_ENV` as they are. `job_start(inherit_env=True)` keeps Ziya's interpreter environment; the choice is recorded in the job's `job.json` under `policy.inherit_env`. A job that exits non-zero with an import error in the first 200 lines of its output, under the clean environment, gets a `hint` naming `inherit_env=True` in `job_start(wait_s=...)`, `job_wait`, `job_status` and `job_read`.
+
+Jobs and shell commands also get `ZIYA_CACHE_DIR`, a scratch directory per owner under `.ziya/cache/` (`conv/<id>` for a conversation, `run/<run_id>` for a Task Card run, `adhoc` otherwise), created with mode 0700 when the command starts, and `ZIYA_CACHE_OWNER` (`conv:<id>`, `run:<run_id>` or `adhoc`). The `cache_status` tool (category `jobs`, read-only) lists each owner's directory with its size, file count, oldest and newest file and whether it is purgeable (`conv:*` and `adhoc`; a run's directory is not), plus the size of the dataset store. `cache_status(owner="conv:*")` filters by owner. It reports no connector caches and no retired dataset files yet, and there is no `ziya cache` command.
+
+**Advisory script lint.** When `file_write` writes a Python file under the project, or `job_start` runs `python3 [-u] <file>.py` on one, the result may carry `lint_hints`: one line per finding, `[rule] L<n>: message`. The lint never blocks or changes the write or the job. Six rules:
+
+| Rule | Fires on |
+|---|---|
+| `nocache_loop` | `nocache=True` inside a loop over time slices: re-pull only the latest, unsettled slice |
+| `config_from_source` | configuration parsed out of another `.py` file with `open(...).read().split(`: save the list once with `entity_set_save` and pass `@name` |
+| `retry_loop` | a hand-written `for _ in range(n): try: … q(…)` retry: retry transient errors only, stop on permanent ones |
+| `filter_after_load` | `read_parquet(...)` followed by `.isin(`: filter in `analyze` with `WHERE … IN` |
+| `groupby_apply_lambda` | `.groupby(...).apply(lambda …)`: `analyze` does it in SQL |
+| `syspath_scrub` | `sys.path[:] = [p for p in sys.path if …]`: not needed under `job_start`, whose environment is already clean |
+
+`# ziya: lint-ok <rule>[,<rule>]` on a line suppresses those rules for that line, and in the comment header at the top of the file for the whole file. A patch write is linted only around the changed region, a file over 512 KB only on its first 512 KB, and each rule is reported at most once per conversation and file.
 
 For managed jobs, `job_start(cwd=...)` accepts an absolute directory or a path relative to the job's project root—not Ziya's launch directory. Omitting `cwd` uses the project root. Relative declared `outputs` remain project-relative, independent of `cwd`.
 

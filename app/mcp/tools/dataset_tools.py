@@ -12,7 +12,7 @@ enter the prompt.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -198,12 +198,123 @@ class DatasetListTool(BaseMCPTool):
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
         from app.utils import dataset_store as ds
-        _get_project_root(kwargs)
+        project_root = _get_project_root(kwargs)
         conv = None if kwargs.get("all_conversations") else _conversation_id()
         items = await asyncio.to_thread(ds.list_datasets, conversation_id=conv)
         for item in items:
             item["vega_data"] = {"url": ds.dataset_url(item["id"])}
-        return {"count": len(items), "datasets": items}
+        try:
+            from app.utils import entity_sets as es
+            sets = await asyncio.to_thread(es.list_sets, project_root)
+        except Exception as e:  # noqa: BLE001 -- listing datasets must not fail on sets
+            logger.warning(f"entity set listing failed: {e}")
+            sets = []
+        return {"count": len(items), "datasets": items, "entity_sets": sets}
+
+
+# --------------------------------------------------------------------------- #
+# entity_set_save / entity_set_get (design/data-reuse-spec.md §5)
+# --------------------------------------------------------------------------- #
+
+class EntitySetSaveInput(BaseModel):
+    name: str = Field(..., description="Set name: lowercase letter first, then [a-z0-9_], at most 64 characters.")
+    ids: Optional[List[Union[str, int]]] = Field(None, description="The ids (strings or integers).")
+    from_dataset: Optional[str] = Field(None, description="ds_ id; take distinct values of `column`.")
+    column: Optional[str] = Field(None, description="Column of from_dataset whose distinct values are the ids.")
+    kind: str = Field("id", description="What the ids are (e.g. 'host', 'tiid'): 1-32 of [a-z_].")
+    note: str = Field("", description="How the set was chosen.")
+
+
+def _id_value(v: Any) -> Any:
+    if hasattr(v, "item"):
+        try:
+            v = v.item()
+        except Exception:  # noqa: BLE001
+            pass
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, (str, int)) and not isinstance(v, bool):
+        return v
+    return str(v)
+
+
+def _ids_from_dataset(dataset_id: str, column: str) -> List[Any]:
+    from app.utils import dataset_store as ds
+    df, _meta = ds.load_dataframe(dataset_id)
+    if column not in df.columns:
+        raise ValueError(
+            f"Dataset {dataset_id} has no column {column!r}; columns: {list(df.columns)}")
+    return [_id_value(v) for v in df[column].dropna().unique().tolist()]
+
+
+class EntitySetSaveTool(BaseMCPTool):
+    name: str = "entity_set_save"
+    description: str = (
+        "Save a named list of ids (hosts, devices, tenants…) once, from `ids` or "
+        "from the distinct values of one column of a dataset (from_dataset + column), "
+        "so later calls cite it instead of re-pasting it: pass '@name' (latest) or "
+        "'@name@vN' (pinned) in analyze inputs. Each save that changes the ids, "
+        "kind or note creates a new immutable version; an identical save returns "
+        "the latest version with unchanged=true. Cite sets as @name@vN in reports."
+    )
+    InputSchema = EntitySetSaveInput
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        from app.utils import dataset_store as ds
+        from app.utils import entity_sets as es
+        project_root = _get_project_root(kwargs)
+        ids = kwargs.get("ids")
+        from_dataset = kwargs.get("from_dataset")
+        column = kwargs.get("column")
+        if (ids is None) == (from_dataset is None):
+            return _err("Give exactly one of ids or from_dataset (with column).")
+        try:
+            if from_dataset is not None:
+                if not column:
+                    return _err("from_dataset needs column: the column whose distinct values are the ids.")
+                if not ds.is_valid_dataset_id(from_dataset):
+                    return _err(f"Invalid dataset id: {from_dataset!r}")
+                ids = await asyncio.to_thread(_ids_from_dataset, from_dataset, column)
+            elif column:
+                return _err("column is only used with from_dataset.")
+            out = await asyncio.to_thread(
+                es.save, project_root, kwargs.get("name") or "", ids,
+                kind=kwargs.get("kind") or "id", note=kwargs.get("note") or "",
+                conversation_id=_conversation_id(),
+            )
+        except (es.EntitySetError, ds.DatasetError, ValueError) as e:
+            return _err(str(e))
+        except Exception as e:  # noqa: BLE001 -- the model gets the error, not a crash
+            logger.warning(f"entity_set_save failed: {e}")
+            return _err(f"entity_set_save failed: {e}")
+        if from_dataset is not None:
+            out["from_dataset"] = {"id": from_dataset, "column": column}
+        return out
+
+
+class EntitySetGetInput(BaseModel):
+    name: str = Field(..., description="'name' or '@name@vN'.")
+    version: Optional[int] = Field(None, description="Version to read (latest when omitted).")
+
+
+class EntitySetGetTool(BaseMCPTool):
+    name: str = "entity_set_get"
+    description: str = (
+        "Read a saved entity set: its ids, kind, note, sha256 and the list of versions. "
+        "name is 'name' or '@name@vN'; version selects one (latest when omitted)."
+    )
+    InputSchema = EntitySetGetInput
+
+    async def execute(self, **kwargs) -> Dict[str, Any]:
+        from app.utils import entity_sets as es
+        project_root = _get_project_root(kwargs)
+        try:
+            rec = await asyncio.to_thread(
+                es.get, project_root, kwargs.get("name") or "", kwargs.get("version"))
+        except es.EntitySetError as e:
+            return _err(str(e))
+        rec.pop("project_root", None)
+        return rec
 
 
 # --------------------------------------------------------------------------- #
@@ -219,7 +330,8 @@ class AnalyzeInput(BaseModel):
     sql: str = Field(..., description="One read-only SELECT (or WITH ... SELECT), DuckDB dialect.")
     inputs: Optional[Dict[str, str]] = Field(
         None,
-        description="{alias: dataset id (ds_...) or file path}. Datasets named in the SQL by id need no entry.",
+        description="{alias: dataset id (ds_...), file path, or entity set '@name' / '@name@vN' "
+                    "(one column `id`)}. Datasets named in the SQL by id need no entry.",
     )
     name: Optional[str] = Field(None, description="Name for the result dataset.")
     max_inline_rows: int = Field(200, ge=0, le=1000, description="Return rows inline up to this many (and 32 KB).")
@@ -266,5 +378,7 @@ __all__ = [
     "DatasetDescribeTool",
     "DatasetPreviewTool",
     "DatasetListTool",
+    "EntitySetSaveTool",
+    "EntitySetGetTool",
     "AnalyzeTool",
 ]

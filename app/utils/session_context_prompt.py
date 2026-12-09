@@ -329,6 +329,10 @@ def _format_jobs_section() -> List[str]:
         "  - Do not background with `&`, `nohup`, `setsid` or `disown`: they "
         "are refused in both tools. The job runner is the only sanctioned "
         "way to background a command.",
+        "  - Jobs run with a clean environment (Ziya's interpreter paths are "
+        "not inherited; `inherit_env=True` keeps them). Put scratch files "
+        "in `$ZIYA_CACHE_DIR` (one per owner, set in jobs and shell "
+        "commands); `cache_status` reports its size.",
     ]
 
 
@@ -368,8 +372,12 @@ def _format_data_section() -> List[str]:
         "(DuckDB; `path#member` selects one array inside a JSON object, and "
         "an object of objects becomes rows keyed by `_key`). Its macros "
         "(bin_with_coverage, counter_deltas, intervals_union/intersect/"
-        "subtract, interval_duration, runs, entity_distribution) replace "
+        "subtract, interval_duration, runs, entity_distribution, "
+        "interval_join, asof_join) replace "
         "the python3 + json aggregation scripts you would otherwise write.",
+        "  - Save a list of ids you will reuse (hosts, devices, tenants) once "
+        "with `entity_set_save` and pass it as `inputs={alias: '@name'}` "
+        "(one column `id`); cite entity sets as `@name@vN` in reports.",
         "  - Never snapshot-copy a whole state file per iteration or per "
         "record, and never build a directory of large JSON files: append "
         "one JSONL line per event and let `analyze` derive the current "

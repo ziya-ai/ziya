@@ -341,6 +341,79 @@ class TestFileWriteTool:
         assert "traversal" in result["message"].lower()
 
 
+# ── FileWriteTool lint_hints (H7, design/data-reuse-spec.md §7) ────
+
+class TestFileWriteLintHints:
+    """Advisory, additive: the file is always written; hints only for *.py."""
+
+    SCRUB = 'import sys\nsys.path[:] = [p for p in sys.path if ".toolbox/tools/ziya" not in p]\n'
+
+    def setup_method(self):
+        from app.utils import script_lint
+        script_lint.reset_for_tests()
+        self.tool = FileWriteTool()
+
+    def _write(self, workspace, **kw):
+        with patch("app.mcp.tools.fileio._check_write_allowed", return_value=""):
+            return run(self.tool.execute(_workspace_path=workspace, **kw))
+
+    def test_seam_registered_and_described(self):
+        from app.mcp.builtin_tools import get_fileio_tools
+        assert FileWriteTool in get_fileio_tools()
+        assert "lint_hints" in FileWriteTool().description
+
+    def test_py_write_with_rule_example_returns_hints_and_writes(self, workspace):
+        r = self._write(workspace, path="scripts/pull.py", content=self.SCRUB,
+                        conversation_id="conv-h7-a")
+        assert r.get("success") is True
+        assert (Path(workspace) / "scripts" / "pull.py").read_text() == self.SCRUB
+        assert [h.split("]")[0] for h in r["lint_hints"]] == ["[syspath_scrub"]
+        assert r["lint_hints"][0].startswith("[syspath_scrub] L2: ")
+
+    def test_md_write_with_same_text_has_no_hints(self, workspace):
+        r = self._write(workspace, path="notes/pull.md", content=self.SCRUB)
+        assert r.get("success") is True
+        assert (Path(workspace) / "notes" / "pull.md").read_text() == self.SCRUB
+        assert "lint_hints" not in r
+
+    def test_py_write_without_match_has_no_key(self, workspace):
+        r = self._write(workspace, path="scripts/clean.py", content="print('ok')\n")
+        assert r.get("success") is True
+        assert (Path(workspace) / "scripts" / "clean.py").exists()
+        assert "lint_hints" not in r
+
+    def test_tests_dir_py_is_excluded(self, workspace):
+        r = self._write(workspace, path="tests/test_pull.py", content=self.SCRUB)
+        assert r.get("success") is True and "lint_hints" not in r
+        r2 = self._write(workspace, path="scripts/pull2.py", content=self.SCRUB)
+        assert "lint_hints" in r2
+
+    def test_patch_mode_lints_only_replaced_region(self, workspace):
+        filler = "".join(f"x{i} = {i}\n" for i in range(60))
+        f = Path(workspace) / "scripts" / "big.py"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(self.SCRUB + filler + "TAIL = 0\n")
+        far = self._write(workspace, path="scripts/big.py", patch="TAIL = 0\n",
+                          content="TAIL = 1\n", conversation_id="conv-h7-p")
+        assert far.get("success") is True and "lint_hints" not in far
+        near = self._write(workspace, path="scripts/big.py", patch="TAIL = 1\n",
+                           content='df.groupby("k").apply(lambda g: g.v.sum())\n',
+                           conversation_id="conv-h7-p")
+        assert near.get("success") is True
+        assert [h.split("]")[0] for h in near["lint_hints"]] == ["[groupby_apply_lambda"]
+        assert "groupby" in f.read_text()
+
+    def test_once_per_conversation(self, workspace):
+        a = self._write(workspace, path="scripts/once.py", content=self.SCRUB,
+                        conversation_id="conv-h7-once")
+        b = self._write(workspace, path="scripts/once.py", content=self.SCRUB + "\n",
+                        conversation_id="conv-h7-once")
+        c = self._write(workspace, path="scripts/once.py", content=self.SCRUB,
+                        conversation_id="conv-h7-other")
+        assert "lint_hints" in a and "lint_hints" not in b and "lint_hints" in c
+        assert b.get("success") is True
+
+
 # ── FileListTool ───────────────────────────────────────────────────
 
 class TestFileListTool:
