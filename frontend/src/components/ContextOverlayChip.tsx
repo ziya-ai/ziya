@@ -7,7 +7,7 @@
  * conversation only; other windows and server-started turns use the
  * conversation's own selection.
  */
-import React, { useSyncExternalStore } from 'react';
+import React, { useRef, useSyncExternalStore } from 'react';
 import { useFolderContext } from '../context/FolderContext';
 import {
     boundSelection, diffOverlay, endOverlay, getOverlay, selectionVersion,
@@ -24,15 +24,23 @@ const link: React.CSSProperties = {
 export const ContextOverlayChip: React.FC<Props> = ({ conversationId, text, accent, muted }) => {
     const { checkedKeys, setCheckedKeys } = useFolderContext();
     useSyncExternalStore(subscribeSelection, selectionVersion);
-    // Only once the tree shows this conversation's files.
-    if (!conversationId || boundSelection() !== conversationId) return null;
+    // Usable only once the tree shows this conversation's files.  A switch
+    // unbinds the selection until the next conversation's is read; the line
+    // stays in place, disabled, for that time.  Removing it made the bar one
+    // line shorter and everything under it jump on every switch.
+    const shownRef = useRef(false);
+    const ready = !!conversationId && boundSelection() === conversationId;
+    if (!conversationId) shownRef.current = false;
+    else if (ready) shownRef.current = true;
+    if (!conversationId || (!ready && !shownRef.current)) return null;
     const checked = checkedKeys.map(String);
-    const overlay = getOverlay(conversationId);
+    const overlay = ready ? getOverlay(conversationId) : null;
 
     if (!overlay) {
         return (
             <div style={{ fontSize: 11, color: muted, marginTop: 4 }}>
-                <button type="button" data-testid="context-overlay-start" style={link}
+                <button type="button" data-testid="context-overlay-start" disabled={!ready}
+                    style={ready ? link : { ...link, cursor: 'default' }}
                     title="After you click this, checking or unchecking files changes only what this window sends. The conversation's own files stay as they are for other windows and background turns, until you save or undo."
                     onClick={() => startOverlay(conversationId, checked)}>
                     Use different files in this window
