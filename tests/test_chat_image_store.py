@@ -147,3 +147,43 @@ def test_the_tool_result_saves_the_image_and_sends_a_reference():
     text = open(renderer, encoding="utf-8").read()
     assert "imageRef: event.image_ref," in text
     assert "imageRefUrl(part.imageRef) ?? part.imageData" in text
+
+
+# Stall reports of 2026-12-08: every default-executor worker was in _evict,
+# which globbed the whole directory once per image already saved.
+
+def _saved_images(directory, n):
+    directory.mkdir(parents=True)
+    for i in range(n):
+        for ext in ("json", "full", "view", "thumb"):
+            path = directory / f"img-{i:016x}.{ext}"
+            path.write_bytes(b"x" * 10)
+            os.utime(path, (1000 + i, 1000 + i))
+
+
+def test_saving_an_image_lists_the_directory_once(home, monkeypatch):
+    from pathlib import Path
+    directory = home / "chat_images" / "conv-big"
+    _saved_images(directory, 40)
+    listed, real = [], os.scandir
+    monkeypatch.setattr(store.os, "scandir", lambda p: (listed.append(str(p)), real(p))[1])
+    monkeypatch.setattr(Path, "glob", lambda *a, **k: pytest.fail("globbed the directory"))
+    ref = store.put("conv-big", "image/png", _b64(_png(20, 20)))
+    assert ref is not None                                        # control: the save ran
+    assert listed == [str(directory)]
+    assert len(list(os.listdir(directory))) == 40 * 4 + 2         # under the limits: nothing removed
+
+
+def test_eviction_removes_the_oldest_images_with_all_their_files(home, monkeypatch):
+    directory = home / "chat_images" / "conv-full"
+    _saved_images(directory, 10)
+    (directory / "img-0000000000000009.full.tmp").write_bytes(b"x")
+    monkeypatch.setattr(store, "MAX_IMAGES", 8)
+    store._evict(directory)
+    left = sorted(os.listdir(directory))
+    assert not [n for n in left if n.startswith(("img-0000000000000000.", "img-0000000000000001."))]
+    assert len([n for n in left if n.endswith(".json")]) == 8
+    assert "img-0000000000000002.thumb" in left and "img-0000000000000009.full.tmp" in left
+    monkeypatch.setattr(store, "MAX_BYTES", 45)                   # four images of 40 bytes: one fits
+    store._evict(directory)
+    assert [n for n in sorted(os.listdir(directory)) if n.endswith(".json")] == ["img-0000000000000009.json"]

@@ -108,14 +108,37 @@ def _scaled(raw: bytes) -> Optional[bytes]:
 
 
 def _evict(directory: Path) -> None:
-    metas = sorted(directory.glob("img-*.json"), key=lambda p: p.stat().st_mtime)
-    sizes = {m: sum(f.stat().st_size for f in directory.glob(m.stem + ".*")) for m in metas}
-    total = sum(sizes.values())
-    while metas and (len(metas) > MAX_IMAGES or total > MAX_BYTES):
-        gone = metas.pop(0)
-        total -= sizes[gone]
-        for f in directory.glob(gone.stem + ".*"):
-            f.unlink(missing_ok=True)
+    # One listing of the directory.  A glob per image made a save cost one
+    # directory scan per image already there: 9.6 s for 1,500 images, on a
+    # default-executor worker (stall reports of 2026-12-08).
+    groups: Dict[str, List[Any]] = {}      # image id -> [meta mtime, bytes, paths]
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not entry.name.startswith("img-"):
+                continue
+            try:
+                st = entry.stat()
+            except OSError:                # removed by another save's eviction
+                continue
+            stem, _, ext = entry.name.partition(".")
+            group = groups.setdefault(stem, [None, 0, []])
+            group[1] += st.st_size
+            group[2].append(entry.path)
+            if ext == "json":
+                group[0] = st.st_mtime
+    images = sorted((g for g in groups.values() if g[0] is not None), key=lambda g: g[0])
+    total = sum(g[1] for g in images)
+    count = len(images)
+    for _mtime, size, paths in images:     # oldest first
+        if count <= MAX_IMAGES and total <= MAX_BYTES:
+            break
+        count -= 1
+        total -= size
+        for path in paths:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def put(conversation_id: Optional[str], media_type: str, data: str,
