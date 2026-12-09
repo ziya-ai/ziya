@@ -1,4 +1,6 @@
 /**
+ * @jest-environment jsdom
+ *
  * Mermaid layout engine chosen per diagram type (Mermaid 12).
  *
  * Mermaid 12 bundles ELK and makes it the default for graph diagrams; the
@@ -92,7 +94,15 @@ describe('effectiveMermaidLayout', () => {
 
 describe('skip-edge rerouter runs only on dagre output', () => {
   const settle = () => new Promise(r => setTimeout(r, 700));
-  beforeEach(() => (shouldRerouteEdges as jest.Mock).mockClear());
+  // The reroute check runs on a 600 ms timer after each render.  The dagre
+  // diagrams rendered by the describe blocks above (classDiagram,
+  // requirementDiagram) still have theirs pending when this block starts, and
+  // they fired inside the ELK test's wait, where they were counted as calls
+  // made for the ELK diagram.  Let them fire before clearing.
+  beforeEach(async () => {
+    await settle();
+    (shouldRerouteEdges as jest.Mock).mockClear();
+  });
 
   it('is not consulted for an ELK flowchart', async () => {
     expect(await layoutFor('flowchart LR\n    A --> B\n    B --> C')).toBe('elk');
