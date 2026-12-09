@@ -60,6 +60,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from app.utils.tikz_library_infer import infer_tikz_libraries
+
 from app.services.latex_profiles import (
     LatexProfile,
     TOOLCHAIN_TL_PACKAGES,
@@ -713,9 +715,17 @@ class LatexRenderer:
         # tikz loaded would itself fail).
         extra_libraries = (
             requested_libraries if profile.key in _TIKZ_FAMILY else ())
+        # Libraries the body needs but did not ask for: \node[diamond] with no
+        # \usetikzlibrary{shapes.geometric} is valid TikZ in any document that
+        # loads the library, and a fence body has no preamble to load it in.
+        inferred_libraries: tuple[str, ...] = ()
+        if profile.key in _TIKZ_FAMILY:
+            inferred_libraries = infer_tikz_libraries(
+                body, tuple(profile.libraries) + tuple(extra_libraries))
         document = profile.build_document(
             body, standalone=cap.has_standalone, fmt=target, theme=theme,
-            extra_libraries=extra_libraries)
+            extra_libraries=extra_libraries,
+            optional_libraries=inferred_libraries)
         # width/height only affect the PNG rasterisation resolution, not the
         # compiled document, so they must join the cache key or a second call
         # at a different requested size would be served the first size's PNG.
@@ -1459,6 +1469,15 @@ class LatexRenderer:
                     "LaTeX engine cannot typeset -- stock (pdf)LaTeX has no font for "
                     "non-Latin scripts such as Chinese, Japanese, Korean or emoji.  "
                     "Replace it with Latin text or a math label, or remove it.")
+        # An option key no loaded TikZ library defines.  The raw line is cut at
+        # TeX's 79-column log width ("... and I am going t"), and says nothing
+        # about the remedy, which is a library the body can request itself.
+        unknown_key = re.search(r"I do not know the key '(/[^'\n]+)'", log_text)
+        if unknown_key:
+            return (f"Unknown key '{unknown_key.group(1)}': a misspelled option, "
+                    "or one from a TikZ library this diagram type does not load. "
+                    "For a library, start the body with "
+                    "\\usetikzlibrary{<library>}.")
         first = re.search(r"^! (.+)$", log_text, re.MULTILINE)
         if first:
             return first.group(1).strip()

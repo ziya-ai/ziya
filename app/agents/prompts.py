@@ -318,6 +318,7 @@ quantitative, or spatial qualifies:
 - "the derivation / the proof / natural deduction / the typing rule" -> bussproofs proof tree
 - "the formula / derive this / show the math" -> KaTeX
 - "plot this function / the curve / log axes" -> pgfplots
+- "a geometric figure / a labelled drawing no other renderer fits" -> tikz (body only, no preamble)
 - "the circuit / the signal chain" -> circuitikz; "the melody / the score" -> music
 - "how do I play this chord / the chord shapes / guitar or ukulele chord boxes" -> fretboard; load the `fretboard_diagrams` skill for the shape syntax
 - "mock up / what would the UI look like / the screen" -> html-mockup

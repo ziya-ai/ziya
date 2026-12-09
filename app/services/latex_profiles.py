@@ -172,7 +172,8 @@ class LatexProfile:
 
     def build_document(self, body: str, *, standalone: bool, fmt: str = "png",
                        theme: str = "light",
-                       extra_libraries: tuple[str, ...] = ()) -> str:
+                       extra_libraries: tuple[str, ...] = (),
+                       optional_libraries: tuple[str, ...] = ()) -> str:
         """Assemble a full LaTeX document around ``body``.
 
         ``standalone`` selects the document class.  The standalone class crops
@@ -281,6 +282,16 @@ class LatexProfile:
                 merged_libraries.append(lib)
         if merged_libraries:
             lines.append("\\usetikzlibrary{" + ",".join(merged_libraries) + "}")
+        # Libraries inferred from the keys the body uses (tikz_library_infer).
+        # Guarded per library: an inferred name absent from an older pgf must
+        # not abort a body that would otherwise compile, which an
+        # unconditional \\usetikzlibrary of an unknown name does.
+        for lib in optional_libraries:
+            if lib and lib not in merged_libraries:
+                load = "\\usetikzlibrary{" + lib + "}"
+                lines.append(
+                    "\\IfFileExists{tikzlibrary" + lib + ".code.tex}{" + load + "}{"
+                    "\\IfFileExists{pgflibrary" + lib + ".code.tex}{" + load + "}{}}")
         lines.extend(self.extra_preamble)
 
         if not standalone:

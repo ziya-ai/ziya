@@ -100,7 +100,8 @@ function installNotice(
     const missing = (detail.missing_packages || []).map(escapeHtml).join(', ');
 
     container.innerHTML = `
-        <div style="padding:14px;margin:8px 0;border-radius:6px;font-size:13px;line-height:1.55;
+        <div data-diagram-error="LaTeX renderer not installed"
+             style="padding:14px;margin:8px 0;border-radius:6px;font-size:13px;line-height:1.55;
                     font-family:system-ui,-apple-system,sans-serif;
                     background:${isDarkMode ? '#2b2111' : '#fffbe6'};
                     border:1px solid ${isDarkMode ? '#594214' : '#ffe58f'};
@@ -141,7 +142,8 @@ function errorBox(
     isDarkMode: boolean,
 ): void {
     container.innerHTML = `
-        <div style="padding:14px;margin:8px 0;border-radius:6px;font-size:13px;line-height:1.55;
+        <div data-diagram-error="${escapeHtml(heading)}"
+             style="padding:14px;margin:8px 0;border-radius:6px;font-size:13px;line-height:1.55;
                     font-family:system-ui,-apple-system,sans-serif;
                     background:${isDarkMode ? '#2a1215' : '#fff1f0'};
                     border:1px solid ${isDarkMode ? '#5c2223' : '#ffa39e'};

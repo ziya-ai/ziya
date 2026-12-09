@@ -764,6 +764,17 @@ sudo tlmgr install standalone dvisvgm pgf circuitikz siunitx chemfig tikz-cd pgf
                    forest bussproofs
 ```
 
+**TikZ libraries load themselves.** A body is written without a preamble, so it
+has nowhere to put `\usetikzlibrary`. For the TikZ-based types (`tikz`,
+`pgfplots`, `circuitikz`, `forest`, `tikz-cd`) Ziya reads the keys the body
+uses and loads the libraries that define them: `\node[diamond]` loads
+`shapes.geometric`, `decoration={snake}` loads `decorations.pathmorphing`,
+`name intersections` loads `intersections`, `\node[state]` loads `automata`,
+and so on for about fifty libraries that ship with pgf. A body can also name a
+library on a first line of its own (`\usetikzlibrary{...}`), which is the way to
+reach one the inference does not know. A key that no loaded library defines is
+reported as `Unknown key '/tikz/<name>'` with that remedy.
+
 **No macro definitions.** `\def`, `\newcommand`, `\renewcommand`, `\let`, `\edef`
 and `\gdef` are refused in a diagram body across every LaTeX type, because they
 can construct unbounded expansions. Anything a notation genuinely needs is
