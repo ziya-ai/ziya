@@ -4723,63 +4723,6 @@ export function initMermaidEnhancer(): void {
       diagramTypes: ['sequencediagram']
     });
 
-  // Add a graceful fallback for unsupported diagram types
-  registerPreprocessor(
-    (definition: string, diagramType: string) => {
-      // Check if this is a packet-beta diagram
-      if (!definition.trim().startsWith('packet-beta')) {
-        return definition;
-      }
-
-      console.log('🔍 PACKET-BETA-CHECK: Detected packet-beta diagram');
-      console.log('🔍 PACKET-BETA-CHECK: Converting to flowchart alternative');
-
-      // Convert packet-beta to a flowchart showing the data structure
-      const lines = definition.split('\n').filter(line => line.trim());
-      const title = lines.find(line => line.trim().startsWith('title'))?.replace(/^title\s+"?(.+?)"?\s*$/, '$1') || 'Data Structure';
-
-      const fields = lines
-        .filter(line => line.trim().match(/^\d+-\d+:/))
-        .map(line => {
-          const match = line.trim().match(/^(\d+-\d+):\s*"?(.+?)"?\s*$/);
-          if (match) {
-            return { range: match[1], label: match[2] };
-          }
-          return null;
-        })
-        .filter(f => f !== null);
-
-      // Build flowchart alternative
-      let flowchart = `graph TD\n`;
-      flowchart += `    Title["${title}"]\n`;
-
-      fields.forEach((field, idx) => {
-        const nodeId = `F${idx}`;
-        flowchart += `    ${nodeId}["Bits ${field.range}: ${field.label}"]\n`;
-        if (idx === 0) {
-          flowchart += `    Title --> ${nodeId}\n`;
-        } else {
-          flowchart += `    F${idx - 1} --> ${nodeId}\n`;
-        }
-      });
-
-      flowchart += `\n    style Title fill:#ffd700,stroke:#ff8c00,stroke-width:3px\n`;
-      fields.forEach((_, idx) => {
-        const colors = ['#e1bee7', '#bbdefb', '#c8e6c9', '#ffccbc', '#f8bbd0', '#ffe0b2', '#b2dfdb', '#d1c4e9'];
-        const color = colors[idx % colors.length];
-        flowchart += `    style F${idx} fill:${color},stroke:#333,stroke-width:2px\n`;
-      });
-
-      console.log('🔍 PACKET-BETA-CHECK: Converted to flowchart');
-      return flowchart;
-    },
-    {
-      name: 'packet-beta-compatibility-check',
-      priority: 800, // Very high priority to check before other processing
-      diagramTypes: ['packet', 'packet-beta']
-    }
-  );
-
   // Add preprocessor for beta diagram types
   registerPreprocessor((def: string, type: string) => {
     // Remove old beta diagram fallbacks - now handled by dynamic type normalization
@@ -4903,15 +4846,21 @@ export function initMermaidEnhancer(): void {
   });
 
   // Generic syntax validator and fixer
-  registerPreprocessor((def: string) => {
+  registerPreprocessor((def: string, type: string) => {
     // Fix common syntax issues
     let processed = def;
 
     // Ensure proper line breaks between sections.
     // Skip journey and gantt diagrams — their parsers require strict
     // whitespace with no blank lines between section headers and tasks.
+    // Skip kanban and mindmap too: their shared indentation grammar rejects
+    // a blank line after the header ("Expecting 'SPACELINE', 'NL', 'EOF',
+    // got 'SPACELIST'"), which this rule inserts whenever the first entry
+    // starts with a capital letter.
     const trimmedStart = def.trimStart();
-    if (!trimmedStart.startsWith('journey') && !trimmedStart.startsWith('gantt')) {
+    const lowerType = (type || '').toLowerCase();
+    const blankLineSensitive = ['journey', 'gantt', 'kanban', 'mindmap'];
+    if (!blankLineSensitive.some(t => lowerType === t || trimmedStart.startsWith(t))) {
       processed = processed.replace(/(\w+)(\s*\n\s*[A-Z])/g, '$1\n$2');
     }
 
