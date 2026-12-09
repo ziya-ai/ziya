@@ -171,9 +171,12 @@ Its serialized response is bounded, including JSON escaping. A handle alone
 does not directly authorize another conversation to read it. Client-supplied
 lineage and copied handles are continuity metadata, not an authentication
 boundary against the local user or a caller able to forge chat records.
-Forks clone only handles
-actually copied into the new transcript; handoffs snapshot existing results.
-Copies preserve original creation/expiry, survive source deletion, and do not
+Forks inherit only handles
+actually copied into the new transcript; handoffs snapshot existing results,
+automatic handoffs included. An inherited result is a hard link to the stored
+record plus a small encrypted reference naming the new owner, not a second
+copy (a filesystem without hard links gets a re-encrypted copy). Inherited
+results keep original creation/expiry, survive source deletion, and do not
 grant access to later source results. Global chats and project moves keep their
 conversation identity. CLI/task owners without a Chat also require their original
 project scope. Chat/project/run deletion and the periodic sweep remove retained
@@ -184,7 +187,11 @@ is synced back under the same id can retain new results; what was deleted
 stays deleted. With no retention policy (for example
 `ZIYA_RETENTION_OVERRIDE_DAYS=0`) retained text never expires: it is removed
 only with its conversation, run or project. The sweep also removes empty owner
-directories and deletion markers more than a day old. If keys
+directories and deletion markers more than a day old. The sweep does not
+decrypt stored text: each result has a small encrypted sidecar (`tr-<id>.meta`)
+holding its owner, project, run, creation time and expiry, and the sweep reads
+that. A result stored before sidecars existed is decrypted once, by the first
+sweep, which writes its sidecar. If keys
 are unavailable, reads fail closed and cleanup retries ciphertext on a later
 sweep rather than deleting unreadable data. Project deletion records an opaque
 deletion cutoff so ciphertext can be removed once keys return. Inheritance
@@ -192,6 +199,21 @@ failure does not block chat creation: `_retainedResultsInheritance` records
 an unavailable status on the new chat/session instead. Filesystem failures during
 deletion cleanup are logged without breaking the primary deletion; physical
 removal is not guaranteed while that storage is unavailable.
+
+The store is bounded. Each limit is in bytes and has an environment variable;
+0 or less removes it.
+
+| Limit | Default | Variable | When it is passed |
+|---|---|---|---|
+| One result | 8 MiB of text | `ZIYA_TOOL_RESULT_MAX_BYTES` | The head is kept. The receipt and every page say how many characters of how many were kept. |
+| One conversation, run or CLI session | 256 MiB | `ZIYA_TOOL_RESULTS_OWNER_MAX_BYTES` | Its oldest results are evicted when a new one is retained. The new one is never evicted. |
+| The whole store | 2 GiB | `ZIYA_TOOL_RESULTS_STORE_MAX_BYTES` | The periodic sweep (every 30 minutes) evicts the oldest results, from every owner that holds them. A result shared through hard links is counted once. |
+
+`tool_result_read` on an evicted handle says the result was removed to keep the
+store within its size limit and that the tool must be run again. Eviction
+order is by file age and decrypts nothing. Between sweeps the store can exceed
+its limit by what was retained since the last one. A backup tool that does not
+preserve hard links stores each inherited result again.
 
 ### 6. Execution Tracking
 

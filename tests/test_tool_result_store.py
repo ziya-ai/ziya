@@ -467,7 +467,7 @@ def test_project_deletion_intent_survives_unavailable_keys(case, monkeypatch):
     path = store._dir('cli_orphan') / (receipt['handle'] + '.json')
     original_load = store._load
     with monkeypatch.context() as mp:
-        mp.setattr(store, '_load', lambda *a: (_ for _ in ()).throw(ValueError('no keys')))
+        mp.setattr(store, '_decrypt_json', lambda *a: (_ for _ in ()).throw(ValueError('no keys')))
         store.cleanup(project_root=str(case[0]))
     assert path.exists()
     assert store._load is original_load
@@ -529,8 +529,10 @@ def test_run_deletion_tombstones_without_decrypting_the_store(case, monkeypatch)
     set_conversation_id('parent')
     with pytest.raises(store.RetainedResultError, match='deleted'):
         store.read_page(chat_owned['handle'])
+    loads.clear()  # the refused read above loaded its record
     store.cleanup()  # the periodic sweep removes what chat owners still hold
-    assert loads and not list(store._root().glob('*/tr-*.json'))
+    assert not list(store._root().glob('*/tr-*.json'))
+    assert loads == []  # ... from the sidecars, without decrypting a result
 
 
 def test_sweep_collects_old_tombstones_and_empty_owner_dirs(case, monkeypatch):
@@ -559,7 +561,7 @@ def test_an_unreadable_result_keeps_every_tombstone(case, monkeypatch):
     old = store.time.time() - store.TOMBSTONE_KEEP_SECONDS - 60
     os.utime(store._dir('gone') / '.deleted', (old, old))
     with monkeypatch.context() as mp:
-        mp.setattr(store, '_load', lambda path: (_ for _ in ()).throw(ValueError('no keys')))
+        mp.setattr(store, '_decrypt_json', lambda path: (_ for _ in ()).throw(ValueError('no keys')))
         store.cleanup()
     # A marker may be the only thing refusing a result that could not be read.
     assert (store._dir('gone') / '.deleted').exists()

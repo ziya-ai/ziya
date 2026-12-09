@@ -612,7 +612,9 @@ def cut_text(continuation: Dict[str, Any], pressure: Optional[float],
 def _prepare(conversation_id: str, reason: str, progressed: bool,
              waiting_on: List[Dict[str, str]],
              evidence: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
-    """Write the continuation's record.  Sync; runs in a worker thread."""
+    """Build the continuation's record; hand_off writes it once the
+    source's retained tool results are inherited.  Sync; runs in a worker
+    thread."""
     from app.api.handoff import continuation_title
     from app.utils import chat_spawn
     from app.utils.conversation_selection import get_selection
@@ -662,7 +664,6 @@ def _prepare(conversation_id: str, reason: str, progressed: bool,
     # After the instruction: the request history folds a peer post into the
     # human message before it, so the continuation's first turn reads them.
     child["messages"].extend(carried)
-    chat_spawn._write_children(project_id, [child])
     _snapshot_ids[child["id"]] = known
     return project_id, child
 
@@ -749,6 +750,12 @@ async def hand_off(conversation_id: str, reason: str, *, progressed: bool = True
     except AutoHandoffRefused as e:
         logger.warning(f"⛓ AUTO_HANDOFF: {conversation_id[:8]} not handed off: {e}")
         return None
+    # The continuation reads its predecessor's transcript, which names tr-
+    # handles; without this snapshot none of them could be read from it.  On
+    # the store's pool, before the record is written, as chat_spawn does.
+    from app.utils.tool_result_store import run_on_store_pool
+    await run_on_store_pool(chat_spawn._inherit_retained, [child])
+    await asyncio.to_thread(chat_spawn._write_children, project_id, [child])
     known = _snapshot_ids.pop(child["id"], set())
     # Before the continuation's turn starts, so its first prompt carries the
     # applies the source's model was never shown; an Apply click in the
