@@ -110,6 +110,37 @@ class TestPollingAccessFilter:
         msg = '127.0.0.1:57037 - "POST /api/consent/grants HTTP/1.1" 200 OK'
         assert log_filter.filter(self._make_record(msg)) is True
 
+    def test_active_turns_poll_filtered(self, log_filter):
+        """The running-turns poll (also the event-loop probe) is routine on 2xx."""
+        msg = '127.0.0.1:52513 - "GET /api/chat/turns/active HTTP/1.1" 200 OK'
+        assert log_filter.filter(self._make_record(msg)) is False
+
+    def test_active_turns_poll_error_not_filtered(self, log_filter):
+        """A failing running-turns poll must stay visible."""
+        msg = '127.0.0.1:52513 - "GET /api/chat/turns/active HTTP/1.1" 500 Internal Server Error'
+        assert log_filter.filter(self._make_record(msg)) is True
+
+    def test_other_chat_turn_routes_not_filtered(self, log_filter):
+        """Only the exact poll path is quiet; sibling turn routes still log."""
+        msg = '127.0.0.1:52513 - "GET /api/chat/turns/active/abc/stream HTTP/1.1" 200 OK'
+        assert log_filter.filter(self._make_record(msg)) is True
+        msg = '127.0.0.1:52513 - "POST /api/chat/turns/active HTTP/1.1" 200 OK'
+        assert log_filter.filter(self._make_record(msg)) is True
+
+    def test_update_status_poll_filtered(self, log_filter):
+        """The update-status poll is routine on 2xx."""
+        msg = '127.0.0.1:52498 - "GET /api/update/status HTTP/1.1" 200 OK'
+        assert log_filter.filter(self._make_record(msg)) is False
+
+    def test_update_status_poll_error_and_siblings_not_filtered(self, log_filter):
+        """A failing poll, a write, or a sibling update route stays visible."""
+        for msg in (
+            '127.0.0.1:52498 - "GET /api/update/status HTTP/1.1" 500 Internal Server Error',
+            '127.0.0.1:52498 - "POST /api/update/status HTTP/1.1" 200 OK',
+            '127.0.0.1:52498 - "GET /api/update/status/apply HTTP/1.1" 200 OK',
+        ):
+            assert log_filter.filter(self._make_record(msg)) is True
+
     def test_install_is_idempotent(self):
         """Repeated install() must not stack duplicate filters on the logger."""
         from app.utils.access_log_filter import PollingAccessFilter, install

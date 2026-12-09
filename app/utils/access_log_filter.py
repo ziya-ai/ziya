@@ -35,6 +35,8 @@ QUIET_SUCCESS_GET_RE = re.compile(
     r'[^" ]*/chats/[0-9a-f]{8}-[0-9a-f]{4}-[^" ]*'
     r'|/api/shadow/attached(?:\?[^" ]*)?'
     r'|/api/consent/grants(?:\?[^" ]*)?'
+    r'|/api/chat/turns/active(?:\?[^" ]*)?'
+    r'|/api/update/status(?:\?[^" ]*)?'
     r') HTTP/[0-9.]+" [23]\d\d\b'
 )
 
