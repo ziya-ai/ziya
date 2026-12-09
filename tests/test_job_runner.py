@@ -357,6 +357,33 @@ def test_user_limit_is_set_from_the_environment(proj, monkeypatch):
         assert mgr_mod.max_jobs_per_user() == mgr_mod.MAX_JOBS_PER_USER
 
 
+def test_owner_limit_is_set_from_the_environment(proj, monkeypatch):
+    import app.jobs.manager as mgr_mod
+    from app.config.env_registry import ziya_env
+    monkeypatch.delenv("ZIYA_JOBS_MAX_PER_OWNER", raising=False)
+    assert mgr_mod.max_jobs_per_owner() == mgr_mod.MAX_JOBS_PER_OWNER == ziya_env("ZIYA_JOBS_MAX_PER_OWNER")
+    monkeypatch.setenv("ZIYA_JOBS_MAX_PER_OWNER", "1")
+    m = mgr_mod.get_job_manager()
+    mine, theirs = {"conversation_id": "conv-a"}, {"conversation_id": "conv-b"}
+    a = m.start("sleep 30", project_root=str(proj), owner=mine)
+    try:
+        with pytest.raises(mgr_mod.JobError) as refused:
+            m.start("echo x", project_root=str(proj), owner=mine)
+        assert refused.value.code == "limit"
+        assert str(refused.value).startswith("1 jobs already running for this owner")
+        assert "ZIYA_JOBS_MAX_PER_OWNER" in str(refused.value)
+        # Another owner is not counted against this one.
+        assert m.start("echo x", project_root=str(proj), owner=theirs)["job_id"]
+        # Read at each start, not at import.
+        monkeypatch.setenv("ZIYA_JOBS_MAX_PER_OWNER", "2")
+        assert m.start("echo x", project_root=str(proj), owner=mine)["job_id"]
+    finally:
+        m.kill(a["job_id"])
+    for bad in ("0", "-3", "many"):
+        monkeypatch.setenv("ZIYA_JOBS_MAX_PER_OWNER", bad)
+        assert mgr_mod.max_jobs_per_owner() == mgr_mod.MAX_JOBS_PER_OWNER
+
+
 # ── re-attach and pid reuse ───────────────────────────────────────────────
 
 def test_fresh_manager_reattaches_running_then_sees_exit(proj):

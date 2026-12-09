@@ -503,6 +503,22 @@ _VARS: List[EnvVar] = [
     EnvVar("ZIYA_SPAWN_MAX_RUNNING", int, None, EnvCategory.MCP,
            "Spawned child turns that may run at once under one lineage "
            "root. A positive integer replaces both built-in defaults."),
+    EnvVar("ZIYA_TOOL_RESULT_MAX_BYTES", int, 8 * 1024 * 1024, EnvCategory.MCP,
+           "Largest retained tool result, as UTF-8 bytes of its text. A "
+           "longer result keeps its head. 0 or less means no limit."),
+    EnvVar("ZIYA_TOOL_RESULTS_OWNER_MAX_BYTES", int, 256 * 1024 * 1024, EnvCategory.MCP,
+           "Retained tool results one conversation, run or CLI session may "
+           "hold; its oldest are evicted first. 0 or less means no limit."),
+    EnvVar("ZIYA_TOOL_RESULTS_STORE_MAX_BYTES", int, 2 * 1024 * 1024 * 1024, EnvCategory.MCP,
+           "Size of ~/.ziya/tool_results; the periodic sweep evicts the "
+           "oldest results first. 0 or less means no limit."),
+    EnvVar("ZIYA_JOBS_MAX_RUNNING", int, 64, EnvCategory.MCP,
+           "Managed jobs (job_start) that may run at once on this server, "
+           "over every project, conversation and Task Card run."),
+    EnvVar("ZIYA_JOBS_MAX_PER_OWNER", int, 8, EnvCategory.MCP,
+           "Managed jobs (job_start) one conversation, or one Task block of "
+           "a run, may have running at once. ZIYA_JOBS_MAX_RUNNING still "
+           "applies on top."),
     EnvVar("ZIYA_TASK_MAX_CONCURRENCY", int, None, EnvCategory.MCP,
            "Concurrency of a Repeat block that sets none. 0 or less means "
            "unbounded. Unset: the built-in default."),
@@ -608,6 +624,3 @@ def get_user_facing_vars() -> List[EnvVar]:
 def get_vars_by_category(category: EnvCategory) -> List[EnvVar]:
     """Return all vars in a given category."""
     return [v for v in _VARS if v.category == category]
-    EnvVar("ZIYA_JOBS_MAX_RUNNING", int, 32, EnvCategory.MCP,
-           "Managed jobs (job_start) that may run at once on this server, "
-           "over every project, conversation and Task Card run."),

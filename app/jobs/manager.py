@@ -38,7 +38,7 @@ from app.utils.logging_utils import logger
 DEFAULT_MAX_RUNTIME_S = 6 * 3600
 UNGRANTED_MAX_RUNTIME_S = 24 * 3600
 MAX_JOBS_PER_OWNER = 8
-MAX_JOBS_PER_USER = 32
+MAX_JOBS_PER_USER = 64
 KILL_GRACE_S = 10.0
 _KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 # A jobs directory's modification time is trusted by scan() only once it is
@@ -51,19 +51,32 @@ WAIT_CAP_S = 3600
 LOST_CHECK_S = 2.0
 
 
-def max_jobs_per_user() -> int:
-    """Jobs that may run at once on this server, over every project and
-    owner.  ``ZIYA_JOBS_MAX_RUNNING`` (a positive integer) replaces the
-    default; it is read at each ``job_start``."""
-    raw = (os.environ.get("ZIYA_JOBS_MAX_RUNNING") or "").strip()
+def _positive_int_env(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
     if raw:
         try:
             if int(raw) > 0:
                 return int(raw)
         except ValueError:
             pass
-        logger.warning(f"ZIYA_JOBS_MAX_RUNNING={raw!r} is not a positive integer - ignoring")
-    return MAX_JOBS_PER_USER
+        logger.warning(f"{name}={raw!r} is not a positive integer - ignoring")
+    return default
+
+
+def max_jobs_per_user() -> int:
+    """Jobs that may run at once on this server, over every project and
+    owner.  ``ZIYA_JOBS_MAX_RUNNING`` (a positive integer) replaces the
+    default; it is read at each ``job_start``."""
+    return _positive_int_env("ZIYA_JOBS_MAX_RUNNING", MAX_JOBS_PER_USER)
+
+
+def max_jobs_per_owner() -> int:
+    """Jobs one conversation, or one Task block of a run, may have running
+    at once.  ``ZIYA_JOBS_MAX_PER_OWNER`` (a positive integer) replaces the
+    default; it is read at each ``job_start``.  The per-user limit still
+    applies on top of it."""
+    return _positive_int_env("ZIYA_JOBS_MAX_PER_OWNER", MAX_JOBS_PER_OWNER)
+
 
 # A wait spends most of its lifetime sleeping, not doing work. Never park
 # the default executor (shared with interactive handlers) on these polls.
@@ -404,8 +417,10 @@ class JobManager:
                            + (f"\n\n⚠️ {decision.clamp_notice}" if decision.clamp_notice else ""))
 
         # 2. Limits.
-        if owner and self._running(lambda j: _owner_matches(j.meta.get("owner") or {}, owner)) >= MAX_JOBS_PER_OWNER:
-            raise JobError("limit", f"{MAX_JOBS_PER_OWNER} jobs already running for this owner")
+        owner_cap = max_jobs_per_owner()
+        if owner and self._running(lambda j: _owner_matches(j.meta.get("owner") or {}, owner)) >= owner_cap:
+            raise JobError("limit", f"{owner_cap} jobs already running for this owner. "
+                                    "ZIYA_JOBS_MAX_PER_OWNER sets the limit")
         running = self._running_jobs(lambda j: True)
         cap = max_jobs_per_user()
         if len(running) >= cap:

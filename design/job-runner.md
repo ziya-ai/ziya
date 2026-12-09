@@ -197,8 +197,8 @@ shell commands) plus:
 
 | Limit | Default | Override |
 |---|---|---|
-| Running jobs per conversation or run | 8 | project config |
-| Running jobs per user (all projects) | 32 | `ZIYA_JOBS_MAX_RUNNING` in the server's environment (a positive integer, read at each `job_start`) |
+| Running jobs per conversation or Task block | 8 | `ZIYA_JOBS_MAX_PER_OWNER` in the server's environment (a positive integer, read at each `job_start`) |
+| Running jobs per user (all projects) | 64 | `ZIYA_JOBS_MAX_RUNNING` in the server's environment (a positive integer, read at each `job_start`) |
 | `max_runtime_s` | 6 h | up to 24 h without a grant; longer needs a task-scope grant (`scope.job_max_runtime_s`), signed like other escalations |
 | Journal size | 200 MB per job | none; output beyond it is counted, not stored |
 | `job_wait` timeout | 3,600 s per call | none (call again) |
