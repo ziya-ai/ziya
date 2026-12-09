@@ -31,7 +31,7 @@ describe('activity under a conversation reaches the sidebar', () => {
   });
 
   it('the sort-only path recomputes the same fields on its clones', () => {
-    const clone = slice('const cloneNode = (node: any', 'const tree = lastTreeDataRef.current.map(cloneNode);');
+    const clone = slice('const cloneNode = (node: any', 'const tree = lastTreeDataRef.current.map((n: any) => cloneNode(n));');
     expect(clone).toContain('const t = childActivityTime(child);');
     expect(clone).toContain('childIsActive(c, activeConvIds)');
     expect(clone).toContain('conversationRollup(newChildren, activeConvIds).time');

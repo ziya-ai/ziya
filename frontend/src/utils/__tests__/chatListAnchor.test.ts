@@ -39,6 +39,21 @@ describe('anchoredScrollOffset', () => {
     expect(anchoredScrollOffset({ ...base, scrollOffset: 494 * H + 10, prevIndex: 494, newIndex: 10 }))
       .toBe(10 * H + 10);
   });
+
+  it('never returns an offset the list cannot scroll to', () => {
+    // A filtered list of 6 rows + footer fits the viewport: it cannot scroll.
+    const short = { prevIndex: 1, newIndex: 5, scrollOffset: 0, rowHeight: H, viewportHeight: VIEW };
+    expect(anchoredScrollOffset(short)).toBe(4 * H);                       // control: unbounded without a count
+    expect(anchoredScrollOffset({ ...short, itemCount: 7 })).toBe(0);
+    // A longer list is capped at its last full viewport.
+    expect(anchoredScrollOffset({
+      prevIndex: 2, newIndex: 38, scrollOffset: 0, rowHeight: H, viewportHeight: VIEW, itemCount: 40,
+    })).toBe(40 * H - VIEW);
+    // Within range the count changes nothing.
+    expect(anchoredScrollOffset({
+      prevIndex: 500, newIndex: 200, scrollOffset: 494 * H, rowHeight: H, viewportHeight: VIEW, itemCount: 1000,
+    })).toBe(194 * H);
+  });
 });
 
 describe('the trigger: sending reorders the selected conversation', () => {
@@ -66,6 +81,8 @@ describe('seam: MUIChatHistory applies the anchor', () => {
     expect(m![0]).toMatch(/virtualListRef\.current\.scrollTo\(offset\)/);
     // Expand/collapse and conversation switches are excluded.
     expect(m![0]).toMatch(/prev\.convId !== cid \|\| prev\.expanded !== expandedSet/);
+    // The row count goes in, so the offset is capped at the list's end.
+    expect(m![0]).toMatch(/itemCount: chatListItemCount\(flatNodesRef\.current\.length\)/);
   });
 
   it('keeps the scroll-offset ref current from onScroll', () => {

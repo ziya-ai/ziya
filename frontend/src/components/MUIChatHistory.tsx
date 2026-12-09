@@ -3546,7 +3546,10 @@ const MUIChatHistory = () => {
         }
         return copy;
       };
-      const tree = lastTreeDataRef.current.map(cloneNode);
+      // Not .map(cloneNode): map passes the index as the second argument,
+      // which cloneNode reads as _depth, so every top-level node past
+      // index 30 came back with its children emptied.
+      const tree = lastTreeDataRef.current.map((n: any) => cloneNode(n));
       try {
         localStorage.setItem('ZIYA_TREE_BUILD_CHECKPOINT', JSON.stringify({
           timestamp: new Date().toISOString(), phase: 'sort-only-cloned',
@@ -4207,6 +4210,7 @@ const MUIChatHistory = () => {
       prevIndex: prev.index, newIndex: index,
       scrollOffset: listScrollOffsetRef.current,
       rowHeight, viewportHeight: treeContainerHeight,
+      itemCount: chatListItemCount(flatNodesRef.current.length),
     });
     if (offset === null) return;
     virtualListRef.current.scrollTo(offset);
