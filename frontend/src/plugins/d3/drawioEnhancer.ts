@@ -364,6 +364,9 @@ export class DrawIOEnhancer {
                         const candidates = Array.from(
                             svgElement.querySelectorAll('rect, path')
                         ).filter(el => {
+                            // An edge line is also an unfilled path. maxGraph marks
+                            // it pointer-events="stroke"; a vertex shape is "all".
+                            if (el.getAttribute('pointer-events') === 'stroke') return false;
                             const fill = el.getAttribute('fill');
                             const dash = el.getAttribute('stroke-dasharray');
                             return fill === 'none' || !!dash;
