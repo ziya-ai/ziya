@@ -5,6 +5,7 @@ import {
   withBraceCollapse,
 } from '../../utils/d3SpecParser';
 import { classifyColor, namedColorToHex, contrastRatio, ensureReadableFill, isDarkBackground } from './chartTheme';
+import { normalizeNamedColorscales, linkGridSharedAxes } from './plotlyPyCompat';
 
 /**
  * Preprocessor for Plotly specs.
@@ -1759,6 +1760,11 @@ export function preprocessPlotlySpec(spec: PlotlySpec): PlotlySpec {
   // D-231b: promote layout keys emitted at the spec root into `layout` so the
   // title/axis coercion below sees them.
   spec = promoteRootLayoutKeys(spec);
+  // plotly.py idioms plotly.js ignores without an error: colorscale names
+  // only plotly.py defines (Inferno, Turbo, ...) or in the wrong case, and
+  // make_subplots' shared_xaxes / shared_yaxes written into layout.grid.
+  spec = normalizeNamedColorscales(spec);
+  spec = linkGridSharedAxes(spec);
   let layout = spec.layout;
   // D-231a: string-shorthand titles -> {text} (plotly v2 drops the string form).
   layout = coerceStringTitles(layout);
