@@ -65,10 +65,12 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
     }, [isEditing]);
 
     // Check vision support on mount
-    // Re-check whenever the model changes
+    // Re-check whenever the model changes.  The service drops its cached
+    // answer on 'modelChanged' itself; invalidating here made every human
+    // message of a conversation send its own request when the conversation
+    // opened (109 for a 216-message conversation).
     useEffect(() => {
         const checkVision = () => {
-            modelCapabilitiesService.invalidateCache();
             modelCapabilitiesService.getCapabilities()
                 .then(cap => setSupportsVision(cap.supports_vision || false))
                 .catch(() => setSupportsVision(false));

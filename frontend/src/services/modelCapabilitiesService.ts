@@ -31,6 +31,12 @@ class ModelCapabilitiesService {
                 }
                 this.cache = await response.json();
                 return this.cache!;
+            })
+            .catch((error) => {
+                // A failed request must not be the answer for good: callers
+                // no longer invalidate before asking.
+                this.fetchPromise = null;
+                throw error;
             });
 
         return this.fetchPromise;
@@ -44,3 +50,9 @@ class ModelCapabilitiesService {
 }
 
 export const modelCapabilitiesService = new ModelCapabilitiesService();
+
+// One invalidation per model change, registered before any component can
+// listen, so the components' own 'modelChanged' handlers share one request.
+if (typeof window !== 'undefined') {
+    window.addEventListener('modelChanged', () => modelCapabilitiesService.invalidateCache());
+}

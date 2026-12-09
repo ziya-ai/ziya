@@ -31,6 +31,8 @@ export interface AttachedShadowSession {
 }
 
 const POLL_MS = 5000;
+/** Under POLL_MS, so an unanswered poll is gone before the next one. */
+const POLL_TIMEOUT_MS = 4000;
 
 export function useAttachedShadowSessions(conversationId: string | null | undefined): AttachedShadowSession[] {
     const [sessions, setSessions] = useState<AttachedShadowSession[]>([]);
@@ -40,9 +42,24 @@ export function useAttachedShadowSessions(conversationId: string | null | undefi
             return;
         }
         let cancelled = false;
+        // One request at a time, each with a deadline.  This hook is mounted
+        // in every composer; while the server did not answer, each 5 s tick
+        // left one more request pending, and four of them plus a tab's two
+        // streams are the browser's six connections, behind which an Apply
+        // click waited until the server answered.
+        let inFlight = false;
         const tick = async () => {
+            if (inFlight) return;
+            inFlight = true;
+            // The deadline is set here and not through timedFetchJson: on a
+            // timeout that helper sends two probe requests, which are two
+            // more connections just when the server is not answering.
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
             try {
-                const r = await fetch(`/api/shadow/attached?conversation_id=${encodeURIComponent(conversationId)}`);
+                const r = await fetch(
+                    `/api/shadow/attached?conversation_id=${encodeURIComponent(conversationId)}`,
+                    { signal: controller.signal });
                 if (!r.ok) return;
                 const data = await r.json();
                 if (cancelled) return;
@@ -52,7 +69,10 @@ export function useAttachedShadowSessions(conversationId: string | null | undefi
                 // is in play; this poll is the "attached" half of that.
                 publishAttachedShadow(conversationId, list.length > 0);
             } catch {
-                /* backend unreachable: keep the last known state */
+                /* backend unreachable or slow: keep the last known state */
+            } finally {
+                window.clearTimeout(timer);
+                inFlight = false;
             }
         };
         tick();
