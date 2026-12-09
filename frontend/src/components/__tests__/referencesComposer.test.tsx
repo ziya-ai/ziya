@@ -8,7 +8,7 @@
  *   - MessageReferencesIcon fetches nothing until hovered, then names what
  *     the message's turn read / cited / picked up;
  *   - the seams in files this test cannot mount: SendChatContainer routes the
- *     paperclip to a two-item menu and records a bare pasted link;
+ *     "Add reference" button to the dialog and records a bare pasted link;
  *     MessageActions renders the icon for assistant messages.
  */
 import React from 'react';
@@ -96,15 +96,19 @@ describe('MessageReferencesIcon', () => {
 describe('seams', () => {
     const src = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
-    it('SendChatContainer: paperclip is a two-item menu and a bare pasted link is recorded', () => {
+    it('SendChatContainer: add reference is its own button and a bare pasted link is recorded', () => {
         const s = src('SendChatContainer.tsx');
         expect(s).toMatch(/AddReferenceModal/);
         expect(s).toMatch(/bareReferenceFromPaste\(plain\)/);
         expect(s).toMatch(/addReference\(/);
-        // Both menu items exist and the attach path is still the file picker.
-        expect(s).toMatch(/key: 'attach'/);
-        expect(s).toMatch(/key: 'reference'/);
-        expect(s).toMatch(/fileInputRef\.current\?\.click\(\)/);
+        // The reference button opens the dialog; the attach button is still
+        // the file picker.  (composerTooltips.test.ts covers their layout.)
+        const ref = s.indexOf('data-testid="composer-add-reference"');
+        expect(ref).toBeGreaterThan(-1);
+        expect(s.slice(ref - 400, ref)).toMatch(/onClick=\{\(\) => setAddReferenceOpen\(true\)\}/);
+        const attach = s.indexOf('data-testid="composer-attach"');
+        expect(attach).toBeGreaterThan(-1);
+        expect(s.slice(attach - 400, attach)).toMatch(/fileInputRef\.current\?\.click\(\)/);
     });
 
     it('MessageActions renders the icon for assistant messages only', () => {

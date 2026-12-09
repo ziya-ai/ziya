@@ -13,8 +13,8 @@ import { ResearchComposerReminder, researchBorder, type ResearchResetKey } from 
 import ResearchModeButton from './ResearchModeButton';
 import { TurnModeNote } from './TurnModeMark';
 import { composerNote, sendLabel } from '../utils/researchMode';
-import { Button, Dropdown, message, Tooltip } from 'antd';
-import { AudioOutlined, SendOutlined, PictureOutlined, PaperClipOutlined } from '@ant-design/icons';
+import { Button, message, Tooltip } from 'antd';
+import { AudioOutlined, LinkOutlined, SendOutlined, PictureOutlined, PaperClipOutlined } from '@ant-design/icons';
 import { ImageAttachment, DocumentAttachment } from '../utils/types';
 import { DocumentChip } from './FileChip';
 import { persistAttachments } from '../utils/attachmentStore';
@@ -1810,47 +1810,45 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
                 />
               </div>
             )}
-            {/* Paperclip: a two-item menu.  "Attach" inlines a file's contents
-                into this message (images need vision; documents always work);
-                "Add reference" records a URL / file / thread link that stays
-                with the conversation, link-only (design/conversation-
-                references.md §Surface 3). */}
+            {/* Attach: one click opens the file picker.  The file's contents
+                go into this message (images need vision; documents always
+                work). */}
             {!isCurrentlyStreaming && (
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    {
-                      key: 'attach',
-                      icon: supportsVision ? <PictureOutlined /> : <PaperClipOutlined />,
-                      label: supportsVision ? 'Attach image or document' : 'Attach document',
-                      extra: 'contents go into this message',
-                      disabled: attachedImages.length >= 5,
-                    },
-                    {
-                      key: 'reference',
-                      icon: <span aria-hidden>📎</span>,
-                      label: 'Add reference',
-                      extra: 'URL, file, ziya:// link; stays with the conversation',
-                      disabled: !currentConversationId || !currentProject,
-                    },
-                  ],
-                  onClick: ({ key }) => {
-                    if (key === 'attach') fileInputRef.current?.click();
-                    else if (key === 'reference') setAddReferenceOpen(true);
-                  },
-                }}
-              >
-                <Button
-                  icon={supportsVision ? <PictureOutlined /> : <PaperClipOutlined />}
-                  aria-label="Attach or add reference"
-                  data-testid="composer-attach-menu"
-                  style={{
-                    backgroundColor: 'transparent',
-                    borderColor: isDarkMode ? '#424242' : '#d9d9d9'
-                  }}
-                />
-              </Dropdown>
+              <Tooltip title={supportsVision ? 'Attach image or document' : 'Attach document'}>
+                <span style={{ display: 'inline-flex' }}>
+                  <Button
+                    icon={supportsVision ? <PictureOutlined /> : <PaperClipOutlined />}
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={attachedImages.length >= 5}
+                    aria-label={supportsVision ? 'Attach image or document' : 'Attach document'}
+                    data-testid="composer-attach"
+                    style={{
+                      backgroundColor: 'transparent',
+                      borderColor: isDarkMode ? '#424242' : '#d9d9d9'
+                    }}
+                  />
+                </span>
+              </Tooltip>
+            )}
+            {/* Add reference: a URL / file / thread link that stays with the
+                conversation, link-only (design/conversation-references.md
+                §Surface 3). */}
+            {!isCurrentlyStreaming && (
+              <Tooltip title="Add reference: a URL, file or ziya:// link that stays with the conversation">
+                <span style={{ display: 'inline-flex' }}>
+                  <Button
+                    icon={<LinkOutlined />}
+                    onClick={() => setAddReferenceOpen(true)}
+                    disabled={!currentConversationId || !currentProject}
+                    aria-label="Add reference"
+                    data-testid="composer-add-reference"
+                    style={{
+                      backgroundColor: 'transparent',
+                      borderColor: isDarkMode ? '#424242' : '#d9d9d9'
+                    }}
+                  />
+                </span>
+              </Tooltip>
             )}
             <AddReferenceModal open={addReferenceOpen} onClose={() => setAddReferenceOpen(false)}
               projectId={currentProject?.id} conversationId={currentConversationId} />

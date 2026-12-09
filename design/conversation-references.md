@@ -73,10 +73,13 @@ as "more in the way than out of the way".
    `▸ 5 picked up by tools · 2 look useful · pin both`. Expanding lists them
    dimmed with 📌 on hover. Faded items are not listed. A popover, not a
    pane; nothing is mounted until clicked.
-3. **Add** — the composer's existing paperclip (`SendChatContainer`,
-   `PaperClipOutlined`) becomes a two-item menu: *Attach image or document
-   — contents go into this message* (today's behaviour) and *Add reference —
-   URL, file, ziya:// link; stays with the conversation*. Also: a bare URL or
+3. **Add** — the composer has two one-click buttons (`SendChatContainer`):
+   the attach button opens the file picker (*Attach image or document*,
+   contents go into this message), and a link-icon button beside it opens
+   *Add reference* (URL, file, ziya:// link; stays with the conversation).
+   The two were first built as one two-item menu on the attach button; the
+   menu put a click between the user and the file picker and was replaced
+   on 2026-12-09. Also: a bare URL or
    `ziya://` link pasted into the composer is recorded as a reference with no
    menu (it is going to the model anyway), and a file or sidebar
    conversation dropped on the 📎 line is pinned.
