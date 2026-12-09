@@ -33,6 +33,7 @@ from pydantic import BaseModel, TypeAdapter
 from typing import Any, List, Optional
 from contextlib import ExitStack
 from datetime import timedelta
+import itertools
 import json
 import time
 import uuid
@@ -365,6 +366,11 @@ def list_chats(
     
     return _json_response(_SUMMARY_LIST, summaries)
 
+# Newest search number per browser page (the ``client`` query parameter).
+_search_seq = itertools.count(1)
+_latest_search: dict = {}
+
+
 @router.get("/api/v1/projects/{project_id}/chats/search")
 def search_chats_endpoint(
     project_id: str,
@@ -373,6 +379,9 @@ def search_chats_endpoint(
     case_sensitive: bool = Query(False),
     max_snippet_length: int = Query(150, ge=10, le=2000),
     sort: str = Query("relevance", pattern="^(relevance|newest|oldest)$"),
+    limit: int = Query(200, ge=1, le=1000),
+    max_matches: int = Query(20, ge=1, le=200),
+    client: Optional[str] = Query(None, max_length=64),
 ):
     """Search chat message/title text server-side.
 
@@ -384,19 +393,48 @@ def search_chats_endpoint(
 
     ``sort`` selects ordering: ``relevance`` (weighted match score),
     ``newest`` or ``oldest`` (by the conversation's last activity).
+
+    At most ``limit`` conversations are returned, each with at most
+    ``max_matches`` matching messages, so the response stays small whatever
+    the query.  The ``X-Ziya-Search-Total`` header carries the number of
+    matching conversations before ``limit``.
+
+    ``client`` identifies one browser page.  A search from a page ends that
+    page's earlier search if it is still scanning (409): the sidebar sends
+    one per typing pause, and each used to run to completion after the
+    browser had stopped waiting for it.
     """
     # Validate the project exists (consistent 404 with other endpoints).
     get_chat_storage(project_id)
-    from ..storage.chat_search import search_chats
-    return _plain_json_response(search_chats(
-        ziya_home=get_ziya_home(),
-        project_id=project_id,
-        query=q,
-        all_projects=all_projects,
-        case_sensitive=case_sensitive,
-        max_snippet_length=max_snippet_length,
-        sort=sort,
-    ))
+    from ..storage.chat_search import SearchCancelled, search_chats
+    should_stop = None
+    if client:
+        mine = next(_search_seq)
+        if len(_latest_search) > 256:
+            _latest_search.clear()
+        _latest_search[client] = mine
+        # A cleared registry reads as "not superseded".
+        should_stop = lambda: _latest_search.get(client, mine) != mine  # noqa: E731
+    stats: dict = {}
+    try:
+        results = search_chats(
+            ziya_home=get_ziya_home(),
+            project_id=project_id,
+            query=q,
+            all_projects=all_projects,
+            case_sensitive=case_sensitive,
+            max_snippet_length=max_snippet_length,
+            sort=sort,
+            limit=limit,
+            max_matches_per_chat=max_matches,
+            stats=stats,
+            should_stop=should_stop,
+        )
+    except SearchCancelled:
+        raise HTTPException(status_code=409, detail="superseded by a newer search")
+    response = _plain_json_response(results)
+    response.headers["X-Ziya-Search-Total"] = str(stats.get("total", 0))
+    return response
 
 @router.post("/api/v1/projects/{project_id}/chats", response_model=Chat)
 def create_chat(project_id: str, data: ChatCreate):

@@ -12,6 +12,8 @@ import { DocumentChip, ImageChip } from './FileChip';
 import ModelChangeNotification from './ModelChangeNotification';
 import ProjectChangeNotification from './ProjectChangeNotification';
 import PeerPostNotice from './PeerPostNotice';
+import { PeerPostGroupHeader, PeerPostRow } from './PeerPostFold';
+import { peerPostRuns, messageTime } from '../utils/peerPostRuns';
 import LineageBar from './LineageBar';
 import HandoffBanner from './HandoffBanner';
 import HandoffNotice, { isSupersededHandoffNotice } from './HandoffNotice';
@@ -756,6 +758,16 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
             return next;
         });
     }, []);
+    // Runs of posts from other conversations render folded to one line
+    // (PeerPostFold); a run's key lands here when the user opens it.
+    const [expandedPeerRuns, setExpandedPeerRuns] = useState<Set<string>>(new Set());
+    const togglePeerRun = useCallback((key: string) => {
+        setExpandedPeerRuns(prev => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key); else next.add(key);
+            return next;
+        });
+    }, []);
     const scrollToMessageIndexRef = useRef<number | null>(null);
     const windowConvRef = useRef(currentConversationId);
     const expandTimerRef = useRef<number | null>(null);
@@ -900,6 +912,13 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
     }, [currentMessages, effectiveWindow]);
 
     const displayMessages = isTopToBottom ? windowedMessages : [...windowedMessages].reverse();
+    const peerRuns = useMemo(() => {
+        const byId = new Map(conversations.map(c => [c.id, c]));
+        const spawner = (id: string): string | undefined => (byId.get(id) as any)?.spawnedBy;
+        const parentId = spawner(currentConversationId);
+        return peerPostRuns(currentMessages, currentConversationId, (id) =>
+            id === parentId ? 'parent' : spawner(id) ? 'child' : 'peer');
+    }, [currentMessages, currentConversationId, conversations]);
 
     // Diagnostic: log whenever the last human message is missing during streaming
     if (process.env.NODE_ENV === 'development' && streamingConversations.has(currentConversationId)) {
@@ -1128,12 +1147,23 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                     const anchorBindings = (explicitAnchored || unanchoredHere)
                         ? [...(explicitAnchored ?? []), ...(unanchoredHere ?? [])]
                         : undefined;
+                    // A post from another conversation: folded with its run.
+                    // The run's line goes above whichever member is displayed first.
+                    const peerRun = peerRuns.runAt[actualIndex];
+                    const peerGrouped = !!peerRun && peerRun.indices.length > 1;
+                    const prevShown = index > 0 ? actualIndex + (isTopToBottom ? -1 : 1) : -1;
+                    const peerLeader = peerGrouped && (prevShown < 0 || peerRuns.runAt[prevShown] !== peerRun);
+                    const peerFolded = peerGrouped && !expandedPeerRuns.has(peerRun!.key);
                     // Muted messages render collapsed until the user expands them.
-                    const mutedCollapsed = !!msg.muted && !!msg.id && !expandedMutedIds.has(msg.id);
-                    return <React.Fragment key={`msg-frag-${msg.id || actualIndex}`}><div
+                    const mutedCollapsed = !peerRun && !!msg.muted && !!msg.id && !expandedMutedIds.has(msg.id);
+                    return <React.Fragment key={`msg-frag-${msg.id || actualIndex}`}>{peerLeader && peerRun && (
+                        <PeerPostGroupHeader run={peerRun} open={!peerFolded}
+                            onToggle={() => togglePeerRun(peerRun.key)} />
+                    )}<div
                         // Use message ID as key instead of index
                         data-message-index={actualIndex}
-                        style={continuesHeldTurn(currentMessages, actualIndex) ? heldTurnSeam(isTopToBottom) : undefined}
+                        style={peerFolded ? { display: 'none' }
+                            : continuesHeldTurn(currentMessages, actualIndex) ? heldTurnSeam(isTopToBottom) : undefined}
                         className={`message ${msg.role || ''}${msg.muted ? ' muted' : ''}${mutedCollapsed ? ' muted-collapsed' : ''}${needsResponse
                             ? ' needs-response' : ''
                             }`}
@@ -1149,8 +1179,29 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                             // Server-authored: the conversation changed project or
                             // global scope here.  Its content is for the model.
                             <ProjectChangeNotification change={msg.projectChange} />
-                        ) : msg.role === 'peer' && msg.peerPost ? (
+                        ) : msg.role === 'peer' && msg.peerPost && peerRun ? (
                             // Server-authored: another conversation posted this.
+                            // One line until opened; nothing while its run is folded.
+                            peerFolded ? null : (
+                                <PeerPostRow
+                                    post={msg.peerPost}
+                                    kind={peerRuns.kindAt[actualIndex] || 'post'}
+                                    muted={!!msg.muted}
+                                    at={messageTime(msg)}
+                                    grouped={peerGrouped}
+                                    onNavigate={(id) => activeChat.loadConversation(id)}
+                                    actions={<MessageActions message={msg} actualIndex={actualIndex}
+                                        isEditing={false} needsResponse={false} />}
+                                    renderBody={(text) => isRawMode ? <RawMarkdownView content={text} /> : (
+                                        <MessageIdContext.Provider value={msg.id}>
+                                            <LazyMarkdownRenderer markdown={text} enableCodeApply={enableCodeApply}
+                                                onOpenShellConfig={onOpenShellConfig} isStreaming={false} role="assistant" />
+                                        </MessageIdContext.Provider>
+                                    )}
+                                />
+                            )
+                        ) : msg.role === 'peer' && msg.peerPost ? (
+                            // A notice with an action: never folded, its button stays in view.
                             <PeerPostNotice
                                 post={msg.peerPost}
                                 muted={!!msg.muted}

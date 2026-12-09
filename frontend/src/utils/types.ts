@@ -297,7 +297,11 @@ export interface MessageMatch {
     snippet: string; // Context around match with search term
     fullContent: string;
     timestamp: number;
-    highlightPositions: Array<{ start: number; length: number }>; // For highlighting
+    // The first few occurrences only (WIRE_HIGHLIGHTS in chat_search.py).
+    highlightPositions: Array<{ start: number; length: number }>;
+    // Occurrences in the message, counted up to MAX_OCCURRENCES_PER_MESSAGE.
+    // The relevance score reads this; absent on results from an older server.
+    occurrences?: number;
 }
 
 export interface SearchResult {
@@ -326,6 +330,9 @@ export interface SearchOptions {
     // Result ordering.  'relevance' = weighted match score; 'newest'/'oldest'
     // = by the conversation's last activity.  Defaults to 'relevance'.
     sort?: 'relevance' | 'newest' | 'oldest';
+    // Aborting it cancels the search; searchConversations then rejects with
+    // an AbortError and does not fall back to the local scan.
+    signal?: AbortSignal;
 }
 
 // D3 Visualization Types

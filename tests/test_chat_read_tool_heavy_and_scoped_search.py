@@ -128,7 +128,7 @@ class TestScopedSearchAcrossProjects:
         reads = []
         real = chat_search_mod._read_chat_data
         monkeypatch.setattr(chat_search_mod, "_read_chat_data",
-                            lambda p: reads.append(p.stem) or real(p))
+                            lambda p, *a: reads.append(p.stem) or real(p, *a))
         hits = search_chats(heavy["ziya_home"], heavy["pid_a"], "monotonic",
                             all_projects=True, conversation_ids=[heavy["heavy"]])
         assert [h["conversationId"] for h in hits] == [heavy["heavy"]]

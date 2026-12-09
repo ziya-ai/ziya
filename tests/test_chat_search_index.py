@@ -97,7 +97,7 @@ def test_second_search_reads_only_candidates(corpus, monkeypatch):
     reads = []
     real = chat_search_mod._read_chat_data
     monkeypatch.setattr(chat_search_mod, "_read_chat_data",
-                        lambda p: reads.append(p.stem) or real(p))
+                        lambda p, *a: reads.append(p.stem) or real(p, *a))
     hits = search_chats(corpus["ziya_home"], corpus["pid_a"], "monotonic",
                         all_projects=True)
     assert [h["conversationId"] for h in hits] == ["c_mono"]
@@ -183,7 +183,7 @@ def test_unreadable_file_is_cached_then_retried(corpus, monkeypatch):
     reads = []
     real = chat_search_mod._read_chat_data
     monkeypatch.setattr(chat_search_mod, "_read_chat_data",
-                        lambda p: reads.append(p.stem) or real(p))
+                        lambda p, *a: reads.append(p.stem) or real(p, *a))
     search_chats(home, pa, "quokka", all_projects=True)
     assert reads.count("c_bad") == 1
     reads.clear()

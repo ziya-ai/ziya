@@ -87,7 +87,7 @@ def test_the_warm_up_builds_the_search_index_so_a_search_reads_nothing(tmp_path,
     home = _home(tmp_path)
     assert sw.warm_search_index(home) == 2
     monkeypatch.setattr(chat_search, "_read_chat_data",
-                        lambda p: pytest.fail(f"read {p} again"))
+                        lambda p, *a: pytest.fail(f"read {p} again"))
     got = index.candidates(home, "p1", True, "zebrafish")
     assert sorted(pid for pid, _ in got) == ["p1", "p2"]
     assert index.candidates(home, "p1", True, "walrus") == []   # control: the filter filters

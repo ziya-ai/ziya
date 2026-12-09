@@ -15,6 +15,7 @@ import {
   BULK_TIMEOUT_MS,
   MUTATE_TIMEOUT_MS,
 } from './timedFetch';
+import { SEARCH_RESULT_LIMIT } from '../utils/titleSearch';
 
 export interface ServerChat {
   id: string;
@@ -63,7 +64,16 @@ export interface SearchChatsOpts {
   caseSensitive?: boolean;
   maxSnippetLength?: number;
   sort?: 'relevance' | 'newest' | 'oldest';
+  /** Most conversations to return (default SEARCH_RESULT_LIMIT). */
+  limit?: number;
+  /** Aborting it cancels the request; searchChats then rejects. */
+  signal?: AbortSignal;
 }
+
+// Names this page to the server, which ends a page's earlier search when
+// a newer one arrives from it.
+const SEARCH_CLIENT_ID =
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
  * Server-side conversation search. Scans chat files on the server one at a
@@ -72,6 +82,9 @@ export interface SearchChatsOpts {
  * allProjects=false searches strictly the given project.
  * sort selects ordering: weighted relevance score, or last activity asc/desc.
  * Returns null on transport failure so callers can fall back to a local scan.
+ * A search that was cancelled (opts.signal aborted, or the server ended it
+ * for a newer one from this page) rejects with an AbortError instead: there
+ * is nothing to fall back for.
  */
 export async function searchChats(
   projectId: string,
@@ -84,12 +97,19 @@ export async function searchChats(
     case_sensitive: String(!!opts.caseSensitive),
     max_snippet_length: String(opts.maxSnippetLength ?? 150),
     sort: opts.sort ?? 'relevance',
+    limit: String(opts.limit ?? SEARCH_RESULT_LIMIT),
+    client: SEARCH_CLIENT_ID,
   });
   try {
     const url = `${BASE}/${projectId}/chats/search?${params.toString()}`;
-    return await timedFetchJson<any[]>(url, { headers: projectHeaders() },
+    return await timedFetchJson<any[]>(url,
+      { headers: projectHeaders(), signal: opts.signal },
       LIST_TIMEOUT_MS, 'searchChats');
   } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    if (e instanceof SyncHttpError && e.status === 409) {
+      throw new DOMException('Search superseded by a newer one', 'AbortError');
+    }
     // Unchanged contract: every failure (status, transport, deadline)
     // degrades to the local scan.
     console.debug('Server search failed, will fall back to local:', e);

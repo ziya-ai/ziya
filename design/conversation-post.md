@@ -61,6 +61,11 @@ flowchart TD
 ```
 
 - `content` is what the model is sent; `peerPost` is what the transcript renders.
+- The transcript folds posts (2026-12-08, `utils/peerPostRuns.ts`,
+  `components/PeerPostFold.tsx`): a run of adjacent posts is one line with a
+  count, each post one line until opened. Kinds are derived at display time
+  (a child's first post is its report, later ones updates); the record has
+  no interim/final marker. A notice with an `action` is never folded.
 - `_serverAuthored` plus id-merge in bulk-sync: a browser copy can mute the
   message but cannot remove or rewrite it.
 - `fold_peer_posts` turns peer entries into human-role text for the model:

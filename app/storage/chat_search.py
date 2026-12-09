@@ -24,8 +24,9 @@ import math
 import json
 import re
 import time
+from itertools import islice
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from app.utils.logging_utils import logger
 
@@ -48,6 +49,38 @@ LENGTH_NORM_FREE_MESSAGES = 10
 
 SORT_MODES = ("relevance", "newest", "oldest")
 
+# Bounds on what one message contributes to a result.  A one- or two-letter
+# query matches almost every character run: "e" over a 486 MB project produced
+# 26.7 million highlight positions and a 730 MB response, which the browser
+# could not hold.  Occurrences are counted up to MAX_OCCURRENCES_PER_MESSAGE,
+# where the score has already saturated (50 hits score 2.15 against a limit
+# of 2.2), and only the first WIRE_HIGHLIGHTS positions are kept.  The local
+# fallback in frontend/src/utils/db.ts uses the same two values.
+MAX_OCCURRENCES_PER_MESSAGE = 50
+WIRE_HIGHLIGHTS = 5
+
+# Characters outside ASCII that re.IGNORECASE treats as equal to an ASCII
+# letter (KELVIN SIGN, LONG S, dotted and dotless I), keyed by that letter,
+# as UTF-8 and as lower-cased JSON escapes.  When the query has the letter,
+# a file holding one of its characters is never skipped by the raw-bytes
+# filter below.
+_FOLD_MARKERS = {
+    "k": (b"\xe2\x84\xaa", b"\\u212a"),
+    "s": (b"\xc5\xbf", b"\\u017f"),
+    "i": (b"\xc4\xb0", b"\xc4\xb1", b"\\u0130", b"\\u0131"),
+}
+_NEEDLE_RE = re.compile(r"[a-z0-9_]+")
+# How a whitespace run between two words can be written inside a JSON
+# string: bytes outside [a-z0-9_] (a space, UTF-8 of a Unicode space), a
+# two-character escape such as \n, or a \uXXXX escape.
+_RAW_GAP = rb"(?:[^a-z0-9_]|\\u[0-9a-f]{4}|\\[a-z])+"
+# The same, optional, and not running past the end of the string.
+_RAW_WS = rb'(?:[^a-z0-9_"\\]|\\u[0-9a-f]{4}|\\[a-z])*'
+
+
+class SearchCancelled(Exception):
+    """Raised by search_chats when its ``should_stop`` callback says so."""
+
 
 def _relevance_score(matches: List[dict], title_matches: bool,
                      total_messages: int) -> float:
@@ -63,7 +96,8 @@ def _relevance_score(matches: List[dict], title_matches: bool,
     """
     body = 0.0
     for m in matches:
-        occ = max(1, len(m.get("highlightPositions") or ()))
+        occ = max(1, m.get("occurrences")
+                  or len(m.get("highlightPositions") or ()))
         weight = occ * (TF_K1 + 1.0) / (occ + TF_K1)
         if m.get("messageIndex", 0) < OPENING_MESSAGE_COUNT:
             weight *= OPENING_MULTIPLIER
@@ -120,7 +154,8 @@ def _build_match(content_str: str, pattern: "re.Pattern[str]",
     """
     occurrences = [
         {"start": m.start(), "length": m.end() - m.start()}
-        for m in pattern.finditer(content_str)
+        for m in islice(pattern.finditer(content_str),
+                        MAX_OCCURRENCES_PER_MESSAGE)
         if m.end() > m.start()
     ]
 
@@ -147,12 +182,99 @@ def _build_match(content_str: str, pattern: "re.Pattern[str]",
         # window rather than the whole body to keep responses small.
         "fullContent": snippet,
         "timestamp": timestamp,
-        "highlightPositions": occurrences,
+        "highlightPositions": occurrences[:WIRE_HIGHLIGHTS],
+        # Capped count; the relevance score reads this, not the list above.
+        "occurrences": len(occurrences),
     }
 
 
-def _read_chat_data(chat_file: Path) -> Optional[dict]:
-    """Read + decrypt a chat file to a raw dict, or None on any failure."""
+def raw_needles(query: str) -> List[bytes]:
+    """Byte strings every matching chat file must contain.
+
+    One per query token: its longest run of ``[a-z0-9_]`` after case folding.
+    The pattern (compile_query) matches each token as contiguous text, and a
+    JSON encoder writes those characters as themselves, so the run appears
+    verbatim in the file's bytes once they are lower-cased.
+    """
+    from app.utils.chat_search_index import _fold
+    needles = []
+    for token in (query or "").split():
+        runs = _NEEDLE_RE.findall(_fold(token))
+        if runs:
+            needles.append(max(runs, key=len).encode("ascii"))
+    return needles
+
+
+def raw_pairs(query: str) -> list:
+    """For each pair of adjacent query words, what the file bytes must hold.
+
+    The pattern requires word A, a whitespace run, then word B.  Where A
+    ends and B starts with ``[a-z0-9_]`` characters, the file therefore
+    holds A's ending, an encoded whitespace run and B's beginning, in that
+    order (``adjacent``).  The one exception is a message whose content is a
+    list of text blocks, which are joined with a space before matching: A
+    can end one block and B start the next, so the bytes hold A's ending at
+    the end of a string and B's beginning at the start of one (``at_end``
+    and ``at_start``).
+    """
+    from app.utils.chat_search_index import _fold
+    tokens = [_fold(t) for t in (query or "").split()]
+    pairs = []
+    for a, b in zip(tokens, tokens[1:]):
+        tail = re.search(r"[a-z0-9_]+\Z", a)
+        head = re.match(r"[a-z0-9_]+", b)
+        if not tail or not head:
+            continue
+        s = re.escape(tail.group().encode("ascii"))
+        p = re.escape(head.group().encode("ascii"))
+        pairs.append((re.compile(s + _RAW_GAP + p),
+                      re.compile(s + _RAW_WS + b'"'),
+                      re.compile(b'"' + _RAW_WS + p)))
+    return pairs
+
+
+def raw_filter(query: str) -> tuple:
+    """(needles, pairs, markers) for _raw_may_match."""
+    from app.utils.chat_search_index import _fold
+    letters = set(_fold(query or ""))
+    markers = tuple(m for letter, forms in _FOLD_MARKERS.items()
+                    if letter in letters for m in forms)
+    return raw_needles(query), raw_pairs(query), markers
+
+
+def _raw_may_match(raw, flt: tuple) -> bool:
+    """False only when the decrypted file bytes cannot contain a match.
+
+    This runs before json.loads and the per-message regex, which together
+    cost about 120 MB/s; lower-casing the bytes and searching them runs at
+    over 2 GB/s.  It only ever skips work: anything it cannot rule out is
+    parsed and matched as before.
+    """
+    needles, pairs, markers = flt
+    if not needles or not isinstance(raw, (bytes, bytearray)):
+        return True
+    # UTF-8 JSON object only; json.loads also accepts UTF-16/32 bytes.
+    if raw[:1] != b"{" or raw[1:2] == b"\x00":
+        return True
+    low = raw.lower()
+    if all(n in low for n in needles) and all(
+            adjacent.search(low) or (at_end.search(low) and at_start.search(low))
+            for adjacent, at_end, at_start in pairs):
+        return True
+    if not markers:
+        return False
+    ascii_only = raw.isascii()
+    return any(m in low for m in markers
+               if not (ascii_only and m[0] >= 0x80))
+
+
+def _read_chat_data(chat_file: Path,
+                    flt: Optional[tuple] = None) -> Optional[dict]:
+    """Read + decrypt a chat file to a raw dict, or None on any failure.
+
+    With ``flt`` (see raw_filter), a file whose bytes cannot contain the
+    query is not parsed and None is returned.
+    """
     try:
         raw = chat_file.read_bytes()
         if not raw:
@@ -161,6 +283,8 @@ def _read_chat_data(chat_file: Path) -> Optional[dict]:
         from app.utils.background_pace import loads
         if is_encrypted(raw):
             raw = get_encryptor().decrypt(raw)
+        if flt and not _raw_may_match(raw, flt):
+            return None
         # Paced on the warm-up thread only (app/utils/background_pace.py).
         data = loads(raw)
         return data if isinstance(data, dict) else None
@@ -281,7 +405,11 @@ def search_chats(ziya_home: Path, project_id: str, query: str,
                  all_projects: bool = False, case_sensitive: bool = False,
                  max_snippet_length: int = 150,
                  sort: str = "relevance",
-                 conversation_ids: Optional[List[str]] = None) -> List[dict]:
+                 conversation_ids: Optional[List[str]] = None,
+                 limit: Optional[int] = None,
+                 max_matches_per_chat: Optional[int] = None,
+                 stats: Optional[dict] = None,
+                 should_stop: Optional[Callable[[], bool]] = None) -> List[dict]:
     """Scan chat files for *query* and return SearchResult dicts.
 
     Streams one file at a time so peak memory is a single chat record
@@ -298,6 +426,13 @@ def search_chats(ziya_home: Path, project_id: str, query: str,
     and ``all_projects`` / ``project_id`` do not apply.  This is what lets a
     caller ask "where in *this* thread did we decide X" — without it every
     search is project-wide.
+
+    ``limit`` keeps the first that many conversations after sorting and
+    ``max_matches_per_chat`` the first that many matching messages of each;
+    ``totalMatches`` and the score still describe all of them.  ``stats``,
+    when given, receives ``total``: the number of matching conversations
+    before ``limit``.  ``should_stop`` is called before each file is read;
+    when it returns true the scan ends with SearchCancelled.
     """
     if not query or not query.strip():
         return []
@@ -314,11 +449,14 @@ def search_chats(ziya_home: Path, project_id: str, query: str,
     results: List[dict] = []
     seen_ids = set()
     n_files = 0
+    flt = raw_filter(query)
 
     for proj_name, chat_file in _candidate_files(
             ziya_home, projects_dir, project_id, all_projects, id_filter,
             query):
-        data = _read_chat_data(chat_file)
+        if should_stop is not None and should_stop():
+            raise SearchCancelled(query)
+        data = _read_chat_data(chat_file, flt)
         if not data:
             continue
         chat_id = data.get("id")
@@ -343,9 +481,17 @@ def search_chats(ziya_home: Path, project_id: str, query: str,
     else:
         results.sort(key=lambda r: (r["relevanceScore"], r["lastActivityAt"]),
                      reverse=True)
+    total = len(results)
+    if limit is not None:
+        del results[max(0, limit):]
+    if max_matches_per_chat is not None:
+        for r in results:
+            del r["matches"][max(0, max_matches_per_chat):]
+    if stats is not None:
+        stats["total"] = total
     logger.debug(
         f"search_chats[{project_id[:8]}] q={query!r} all={all_projects} sort={sort}: "
-        f"{len(results)} hits over {n_files} files in "
+        f"{total} hits over {n_files} parsed files in "
         f"{(time.perf_counter()-t0)*1000:.0f}ms"
     )
     return results

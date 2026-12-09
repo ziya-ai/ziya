@@ -17,6 +17,9 @@ import { Conversation, ConversationFolder, SearchResult } from '../utils/types';
 import SwarmRecoveryPanel from './SwarmRecoveryPanel';
 import { db } from '../utils/db';
 import { buildSearchPattern, buildSearchSplitPattern } from '../utils/searchPattern';
+import {
+  titleSearchResults, mergeTitleHits, MIN_CONTENT_QUERY_LENGTH, SEARCH_RESULT_LIMIT,
+} from '../utils/titleSearch';
 import { useRecoveryHoldLookup } from '../utils/contextRecoveryHold';
 import { useConsentWaitLookup } from '../utils/consentWaitStore';
 import { useDiffWaitLookup } from '../utils/diffWaitStore';
@@ -1735,29 +1738,52 @@ const MUIChatHistory = () => {
   // Each search takes a sequence number and a response that is no longer the
   // latest is dropped, so a slow earlier query cannot overwrite newer results.
   const searchSeqRef = useRef(0);
+  // The request of the search in flight.  A newer search aborts it, so the
+  // browser stops waiting and the server stops scanning for it.
+  const searchAbortRef = useRef<AbortController | null>(null);
   const performSearch = useCallback(async (query: string) => {
     const seq = ++searchSeqRef.current;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
     if (!query || query.trim().length === 0) {
       setSearchResults([]);
       setIsSearching(false);
       return;
     }
 
+    // Enrich results with project names for display
+    const withProjectNames = (rs: SearchResult[]) => rs.map(r => ({
+      ...r,
+      projectName: r.projectId ? projects.find(p => p.id === r.projectId)?.name : undefined
+    }));
+
+    // Titles first, from the conversations already in memory: shown at
+    // once, then replaced by the server's results (which rank title
+    // matches highest) when the message search returns.
+    const titleHits = titleSearchResults(conversationsRef.current || [], query, {
+      projectId: searchAllProjects ? undefined : currentProject?.id,
+      sort: searchSort,
+    });
+    setSearchResults(withProjectNames(titleHits));
+    if (query.trim().length < MIN_CONTENT_QUERY_LENGTH) {
+      setIsSearching(false);
+      return;
+    }
+
     setIsSearching(true);
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
 
     try {
       const results = await db.searchConversations(query, {
         caseSensitive: false,
         maxSnippetLength: 150,
         sort: searchSort,
-        projectId: searchAllProjects ? undefined : currentProject?.id
+        projectId: searchAllProjects ? undefined : currentProject?.id,
+        signal: controller.signal
       });
       if (seq !== searchSeqRef.current) return;
-      // Enrich results with project names for display
-      const enriched = results.map(r => ({
-        ...r,
-        projectName: r.projectId ? projects.find(p => p.id === r.projectId)?.name : undefined
-      }));
+      const enriched = withProjectNames(mergeTitleHits(results, titleHits));
       setSearchResults(enriched);
       if (db.lastSearchSource === 'local') {
         message.warning({
@@ -1769,6 +1795,8 @@ const MUIChatHistory = () => {
       console.log(`🔍 Search for "${query}" found ${results.length} conversations`);
     } catch (error) {
       if (seq !== searchSeqRef.current) return;
+      // Cancelled, not failed; the title matches stay.
+      if ((error as any)?.name === 'AbortError') return;
       console.error('Search error:', error);
       message.error('Search failed');
       setSearchResults([]);
@@ -4747,11 +4775,13 @@ const MUIChatHistory = () => {
             {searchQuery && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                 <Box component="span" data-testid="chat-search-summary" sx={{ flex: 1 }}>
-                  {isSearching && searchResults.length === 0
-                    ? 'Searching…'
+                  {isSearching
+                    ? (searchResults.length === 0
+                      ? 'Searching…'
+                      : `${searchResults.length} title match${searchResults.length !== 1 ? 'es' : ''} · searching messages…`)
                     : hiddenSearchResults > 0
                       ? `${visibleSearchResults.length} of ${searchResults.length} results`
-                      : `${searchResults.length} result${searchResults.length !== 1 ? 's' : ''}`}
+                      : `${searchResults.length}${searchResults.length >= SEARCH_RESULT_LIMIT ? '+' : ''} result${searchResults.length !== 1 ? 's' : ''}`}
                 </Box>
                 <Tooltip title="Switch between this project and all projects">
                   <Box component="span" data-testid="chat-search-scope"

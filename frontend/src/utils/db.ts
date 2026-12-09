@@ -2070,6 +2070,7 @@ class ConversationDB implements DB {
                     caseSensitive: options.caseSensitive,
                     maxSnippetLength: options.maxSnippetLength,
                     sort: options.sort,
+                    signal: options.signal,
                 });
                 if (server !== null) {
                     this.lastSearchSource = 'server';
@@ -2077,6 +2078,8 @@ class ConversationDB implements DB {
                 }
             }
         } catch (e) {
+            // A cancelled search has no result to stand in for.
+            if ((e as any)?.name === 'AbortError' || options.signal?.aborted) throw e;
             console.debug('Server search unavailable, falling back to local IndexedDB scan:', e);
         }
 
@@ -2108,10 +2111,14 @@ class ConversationDB implements DB {
         const OPENING_MULTIPLIER = 2.0;
         const TF_K1 = 1.2;
         const LENGTH_NORM_FREE_MESSAGES = 10;
+        // Per-message bounds, as in chat_search.py: a one-letter query
+        // otherwise builds an object for every character it matches.
+        const MAX_OCCURRENCES_PER_MESSAGE = 50;
+        const WIRE_HIGHLIGHTS = 5;
         const scoreOf = (ms: MessageMatch[], titleHit: boolean, total: number): number => {
             let body = 0;
             for (const m of ms) {
-                const occ = Math.max(1, m.highlightPositions?.length ?? 0);
+                const occ = Math.max(1, m.occurrences ?? m.highlightPositions?.length ?? 0);
                 let w = occ * (TF_K1 + 1) / (occ + TF_K1);
                 if (m.messageIndex < OPENING_MESSAGE_COUNT) w *= OPENING_MULTIPLIER;
                 body += w;
@@ -2161,14 +2168,19 @@ class ConversationDB implements DB {
 
                     pattern.lastIndex = 0;
                     if (pattern.test(contentStr)) {
-                        // Find all occurrences in this message. Each carries
-                        // its own length: a whitespace-tolerant hit can span
-                        // more characters than the query.
+                        // Count occurrences up to the cap and keep the
+                        // first few. Each carries its own length: a
+                        // whitespace-tolerant hit can span more characters
+                        // than the query.
                         const occurrences: Array<{ start: number; length: number }> = [];
+                        let occurrenceCount = 0;
                         pattern.lastIndex = 0;
                         for (const m of contentStr.matchAll(pattern)) {
                             if (m[0].length === 0) continue;
-                            occurrences.push({ start: m.index ?? 0, length: m[0].length });
+                            if (occurrences.length < WIRE_HIGHLIGHTS) {
+                                occurrences.push({ start: m.index ?? 0, length: m[0].length });
+                            }
+                            if (++occurrenceCount >= MAX_OCCURRENCES_PER_MESSAGE) break;
                         }
 
                         if (occurrences.length > 0) {
@@ -2195,9 +2207,13 @@ class ConversationDB implements DB {
                                 messageIndex: index,
                                 messageRole: msg.role,
                                 snippet,
-                                fullContent: contentStr,
+                                // The snippet, as the server sends: holding
+                                // every matching message's body kept them all
+                                // alive for as long as the results were shown.
+                                fullContent: snippet,
                                 timestamp: msg._timestamp || conv.lastAccessedAt || Date.now(),
-                                highlightPositions: occurrences
+                                highlightPositions: occurrences,
+                                occurrences: occurrenceCount
                             });
                         }
                     }

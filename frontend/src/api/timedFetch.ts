@@ -78,6 +78,14 @@ export async function timedFetchJson<T>(
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    // A caller's own signal (init.signal) aborts the request as well; the
+    // deadline's controller is the one fetch sees.
+    const outer = init.signal;
+    const onOuterAbort = () => controller.abort();
+    if (outer) {
+        if (outer.aborted) controller.abort();
+        else outer.addEventListener('abort', onOuterAbort, { once: true });
+    }
     try {
         const res = await fetch(url, { ...init, signal: controller.signal });
         // Custom API error decoding stays inside the same body deadline.
@@ -94,6 +102,7 @@ export async function timedFetchJson<T>(
         throw e;
     } finally {
         clearTimeout(timer);
+        outer?.removeEventListener('abort', onOuterAbort);
     }
 }
 
