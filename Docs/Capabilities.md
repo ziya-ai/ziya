@@ -745,6 +745,13 @@ command for the packages that type needs, and the LaTeX source stays visible.
 Output is **SVG** when `dvisvgm` is installed — text stays selectable and is
 recoloured for dark mode — and **PNG** otherwise.
 
+**Fonts.** dvisvgm embeds the TeX fonts as SVG `<font>` elements, which browsers
+do not draw. The server re-embeds each one as a WOFF `@font-face` (a subset
+holding only the glyphs the diagram uses), so labels are set in Computer Modern
+with the metrics TeX positioned them for, and symbols such as the integral,
+summation and turnstile signs are drawn. Class and font-family names carry a
+per-diagram suffix so several diagrams in one page do not restyle each other.
+
 **Dark mode.** TeX draws black on transparent, which measures 1.27:1 against the
 dark diagram background — invisible. SVG output is recoloured on the client:
 TeX's default black becomes a light ink, and any colour you authored is lightened

@@ -73,6 +73,7 @@ from app.services.latex_profiles import (
     requires_position_marks,
 )
 from app.utils.latex_color import normalize_colors
+from app.utils.latex_svg_fonts import SVG_FONT_REV, embed_svg_fonts
 from app.utils.latex_unicode import transliterate
 
 logger = logging.getLogger(__name__)
@@ -1314,7 +1315,16 @@ class LatexRenderer:
                     ok=False, error_kind="compile",
                     error=f"rendered output too large ({size} bytes)",
                 )
-            return RenderResult(ok=True, content=out.read_bytes(), fmt=target)
+            content = out.read_bytes()
+            if target == "svg":
+                # dvisvgm embeds its fonts as SVG <font> elements, which no
+                # browser draws: the text fell back to the default serif and
+                # private-use glyphs (integral, sum, turnstile) were lost.
+                # Re-embed them as WOFF @font-face rules and scope the class
+                # and family names to this diagram.
+                content = embed_svg_fonts(
+                    content.decode("utf-8", "replace")).encode("utf-8")
+            return RenderResult(ok=True, content=content, fmt=target)
 
     def _run(self, argv: list[str], cwd: Path, cap: Capability) -> Optional[str]:
         """Run a toolchain step, sandboxed when possible.
@@ -1501,6 +1511,10 @@ class LatexRenderer:
             # different artifact; fold the request into the key so the size is
             # never served from a stale entry.
             return f"{digest}.{width or 0}x{height or 0}.{fmt}"
+        if fmt == "svg":
+            # The SVG is post-processed (font embedding); the revision retires
+            # entries cached before that processing changed.
+            return f"{digest}.{SVG_FONT_REV}.{fmt}"
         return f"{digest}.{fmt}"
 
     def _cache_get(self, key: str, fmt: str) -> Optional[bytes]:
