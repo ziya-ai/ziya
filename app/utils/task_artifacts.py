@@ -28,6 +28,7 @@ stamped/grouping fields ride along without a model migration.
 
 from __future__ import annotations
 
+import collections
 import contextvars
 import json
 import mimetypes
@@ -172,8 +173,51 @@ def finish_artifact_collection(token: contextvars.Token) -> List[dict]:
     """Drain and close the collector; returns the emitted parts in order."""
     state = _collector.get()
     parts = list(state["parts"]) if state else []
+    if state and parts:
+        _remember_live_parts(state.get("run_id"), state.get("block_id"), parts)
     _collector.reset(token)
     return parts
+
+
+# ── Live index (in-process, per run) ────────────────────────────────
+#
+# ``list_run_artifacts`` reads the persisted run record.  A headless
+# ``ziya task`` run has none (cli_card_runner passes storage=None), so
+# "self" answered "run not found" for a run whose earlier blocks had
+# emitted valid parts.  Sweep run cli-ab9df4d0d7fc refused its commit
+# plan on exactly that: the planner could not see the triage_verdicts
+# part the triage stage had emitted and took the tool error as absence.
+# This index holds what each finished task of a run emitted, without
+# payloads, so the current run can always be listed.
+
+_LIVE_RUNS_MAX = 32
+_LIVE_PARTS_PER_RUN_MAX = 5000
+_live_lock = threading.Lock()
+_live_parts: "collections.OrderedDict[str, List[dict]]" = collections.OrderedDict()
+
+
+def _remember_live_parts(run_id: Optional[str], block_id: Optional[str],
+                         parts: List[dict]) -> None:
+    if not run_id:
+        return
+    with _live_lock:
+        bucket = _live_parts.setdefault(run_id, [])
+        _live_parts.move_to_end(run_id)
+        for p in parts:
+            if len(bucket) >= _LIVE_PARTS_PER_RUN_MAX:
+                break
+            entry = {k: p.get(k) for k in (
+                "name", "part_type", "group", "label", "seq", "status",
+                "iteration", "file_uri", "media_type")}
+            entry["block_id"] = p.get("block_id") or block_id
+            bucket.append(entry)
+        while len(_live_parts) > _LIVE_RUNS_MAX:
+            _live_parts.popitem(last=False)
+
+
+def _live_parts_for(run_id: Optional[str]) -> List[dict]:
+    with _live_lock:
+        return list(_live_parts.get(run_id or "") or [])
 
 
 def collection_active() -> bool:
@@ -534,11 +578,20 @@ def list_run_artifacts(
         run = TaskRunStorage(runs_dir.parent).get(run_id)
     except Exception as e:  # noqa: BLE001
         return None, f"could not read run {run_id}: {e}"
-    if run is None:
+    # The current run is listed from the in-process index when its record
+    # is absent (a headless run is never persisted) or holds no outputs
+    # yet (the record is completed as blocks finish).
+    is_current = run_id == (_collector.get() or {}).get("run_id")
+    live = _live_parts_for(run_id) if is_current else []
+    if run is None and not live:
+        if is_current:
+            return [], None
         return None, f"run {run_id} not found"
 
     artifact = getattr(run, "artifact", None)
     raw = list(getattr(artifact, "outputs", None) or []) if artifact else []
+    if not raw:
+        raw = live
 
     entries: List[dict] = []
     for p in raw:
