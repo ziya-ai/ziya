@@ -173,9 +173,16 @@ def register(parent_id: str, started: List[Dict[str, Any]], *, watch: bool = Tru
     is pending adds to it."""
     if not parent_id or not started:
         return
-    join = _joins.get(parent_id)
+    # Under the conversation that holds the parent's role now.  A child's
+    # report is written to that conversation (chat_post._spawner_of) and
+    # counted for its join (note_report), and it is the one resumed.  Kept
+    # under a parent whose role had moved (automatic handoff, replace), the
+    # join never saw a report and the parent waited for ever (2026-12-08).
+    holder = _current(parent_id)
+    join = _joins.get(holder)
     if join is None:
-        join = _joins[parent_id] = _Join(parent_id, root_id=root_of(parent_id))
+        join = _joins[holder] = _Join(holder, root_id=root_of(holder))
+    # The mode of the turn that spawned, which ran in ``parent_id``.
     join.mode = turn_mode(parent_id) or join.mode
     for s in started:
         cid = s.get("conversationId")
