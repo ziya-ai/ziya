@@ -795,7 +795,7 @@ class BedrockProvider(LLMProvider):
                     pblocks = prev if isinstance(prev, list) else [{"type": "text", "text": prev}]
                     cblocks = cur if isinstance(cur, list) else [{"type": "text", "text": cur}]
                     merged[-1]["content"] = pblocks + cblocks
-                logger.info(
+                logger.debug(
                     "🧹 COALESCE: Merged consecutive '%s' turns before send.",
                     msg.get("role"),
                 )
@@ -960,7 +960,7 @@ class BedrockProvider(LLMProvider):
                 ((len(json.dumps(t)), t.get("name", "?")) for t in (body.get("tools") or [])),
                 reverse=True,
             )[:5]
-            logger.info(
+            logger.debug(
                 "🧮 BODY_CENSUS total_without_messages=%d parts=%s tools_n=%d biggest_tools=%s "
                 "thinking=%s output_config=%s max_tokens=%s",
                 sum(_sizes.values()), _sizes, _tools_n, _biggest,
@@ -1522,7 +1522,7 @@ class BedrockProvider(LLMProvider):
                             _ratio = f"{_est / _billed:.2f}"
                         elif _billed:
                             _ratio = "n/a(small)"
-                    logger.info(
+                    logger.debug(
                         "🧠 THINKING_CENSUS model=%s billed_thinking_tok=%s "
                         "streamed_deltas=%d streamed_chars=%d est_tok=%d "
                         "est/billed=%s out_tok=%s text_deltas=%d text_chars=%d "

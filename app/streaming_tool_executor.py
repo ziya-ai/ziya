@@ -5442,7 +5442,7 @@ Please retry the tool call with valid JSON. Ensure:
                             text_index=first_text_block_index, **_seg_kw, **_rc_kw)
                         # Attribution breadcrumb for any future "...cannot be
                         # modified" 400: the exact block layout that was sent.
-                        logger.info(
+                        logger.debug(
                             "🧠 THINKING_PASSBACK layout: [%s]%s",
                             ",".join(
                                 str(_b.get('type'))
@@ -5527,7 +5527,7 @@ Please retry the tool call with valid JSON. Ensure:
                     if _img_first is not None:
                         _n_think = strip_signed_thinking_after(conversation, _img_first)
                         if _n_think:
-                            logger.info(
+                            logger.debug(
                                 f"🧠 THINKING_PASSBACK: dropped {_n_think} thinking block(s) "
                                 f"signed after compacted image result at message {_img_first}")
                     _provider_takes_images = self.provider.supports_feature('image_tool_results')
@@ -5701,7 +5701,7 @@ Please retry the tool call with valid JSON. Ensure:
                 # iteration passes through here exactly once, so this cannot be
                 # bypassed by any downstream break/return — it pins which branch
                 # an iteration takes when the decider appears "never reached".
-                logger.info(
+                logger.debug(
                     f"🧭 ITER_BRANCH iteration={iteration} "
                     f"text_len={len(assistant_text.strip())} "
                     f"raw_text_len={len(assistant_text)} "
