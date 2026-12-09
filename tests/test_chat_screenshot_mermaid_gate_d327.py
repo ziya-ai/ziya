@@ -48,7 +48,11 @@ def test_expects_mermaid_false_without_embedded_fence(body):
 
 # -- the mermaid gate is emitted ONLY when a diagram is expected --------------
 
-MERMAID_VIZ_SELECTOR = '[data-visualization-type="mermaid"]'
+# The gate was generalised from mermaid-only to every diagram container
+# (tests/test_chat_screenshot_wait_gates.py): all D3Renderer plugins mount
+# asynchronously behind the same source panel, so the selector no longer
+# names one visualization type.
+MERMAID_VIZ_SELECTOR = "'[data-visualization-type]'"
 
 
 def test_rendered_predicate_requires_diagram_svg_only_when_mermaid_expected():
@@ -62,7 +66,8 @@ def test_rendered_predicate_requires_diagram_svg_only_when_mermaid_expected():
     # a mermaid diagram is expected -- statically inspectable, not a dead
     # runtime branch.
     assert MERMAID_VIZ_SELECTOR in with_mermaid
-    assert "querySelector('svg')" in with_mermaid
+    assert f"querySelector('{cs.DIAGRAM_DRAWN_SELECTOR}')" in with_mermaid
+    assert cs.DIAGRAM_DRAWN_SELECTOR.startswith("svg")
     assert MERMAID_VIZ_SELECTOR not in without
 
 

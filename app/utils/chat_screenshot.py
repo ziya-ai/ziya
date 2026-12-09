@@ -91,16 +91,106 @@ _INLINE_MATH_HINT = re.compile(r"\$(?=\S)[^$\n]{1,200}(?<=\S)\$")
 _MERMAID_HINT = re.compile(r"```+\s*mermaid\b", re.IGNORECASE)
 
 
+# Fence languages whose BODY the chat renderer typesets as math.  Every other
+# fence body is code or a diagram source and is never handed to KaTeX.
+_MATH_FENCE_LANGS = frozenset({"math", "latex"})
+_FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)(.*)$")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\1)[^\n]|\1`+)+?\1(?!`)")
+
+# Fence languages the chat UI replaces with a rendered diagram container
+# (``[data-visualization-type]``).  Generic aliases that double as ordinary
+# words (chart, bar, line, scatter, bubble, diagram) are left out on purpose:
+# expecting a container that never mounts costs a full wait timeout, while
+# not expecting one only weakens the wait.  The LaTeX family is added from
+# ``app.services.latex_profiles`` at call time.  ``d2`` is absent because the
+# chat renderer does not route a ``d2`` fence to a diagram: it shows as a code
+# block, so no container ever mounts.  Every entry must be a language
+# MarkdownRenderer routes; tests/test_chat_screenshot_wait_gates.py reads the
+# frontend source to hold that.
+DIAGRAM_FENCE_LANGS = frozenset({
+    "mermaid", "graphviz", "dot", "vega-lite", "vegalite", "vega", "plotly",
+    "drawio", "packet", "railroad", "wavedrom",
+    "flamegraph", "joint", "jointjs", "chord", "force-directed",
+    "forcedirected", "network", "orbit", "music", "d3",
+})
+
+
+def scan_fences(definition: str) -> tuple[str, list[str]]:
+    """Split a document into (text outside code, fence languages).
+
+    The first element is the document with every fenced block that is NOT a
+    math fence blanked out, and inline code spans removed; a ``math`` /
+    ``latex`` fence is kept whole.  The second is the lower-cased info-string
+    language of every fence, in order.
+
+    Follows the CommonMark rules the frontend's fenceScanner applies: a fence
+    opens with 3+ backticks or tildes indented at most three spaces, and
+    closes on a line of the same character, at least as long, with nothing
+    after it.  An unterminated fence runs to the end of the document.
+    """
+    kept: list[str] = []
+    langs: list[str] = []
+    fence: Optional[tuple[str, int]] = None
+    keep = False
+    for line in (definition or "").split("\n"):
+        m = _FENCE_LINE.match(line)
+        if fence is None:
+            if m:
+                lang = m.group(2).lower()
+                fence = (m.group(1)[0], len(m.group(1)))
+                keep = lang in _MATH_FENCE_LANGS
+                langs.append(lang)
+                kept.append(line if keep else "")
+            else:
+                kept.append(line)
+            continue
+        closes = (m is not None and m.group(1)[0] == fence[0]
+                  and len(m.group(1)) >= fence[1]
+                  and not (m.group(2) + m.group(3)).strip())
+        if closes:
+            fence = None
+        kept.append(line if keep else "")
+    return _CODE_SPAN.sub(" ", "\n".join(kept)), langs
+
+
 def expects_math(definition: str) -> bool:
     """True when the document plausibly contains math that must typeset.
 
     Drives the wait predicate only.  Deliberately generous: requiring a
     ``.katex`` node for a document with no math would hang every prose-only
     render, which is a worse failure than waiting a little less strictly.
+
+    Only text the chat renderer can typeset is searched.  The body of a
+    non-math fence and of an inline code span is excluded: MarkdownRenderer
+    protects both from its math passes, so a ``$x$`` in a ``tikz`` source or
+    a ``$$`` in a shell snippet never becomes a ``.katex`` node.  Counting
+    them made the wait demand math that correctly never appears, and the
+    render was reported unconfirmed after the full timeout.
     """
-    if _MATH_HINT.search(definition):
+    text, _langs = scan_fences(definition)
+    if _MATH_HINT.search(text):
         return True
-    return bool(_INLINE_MATH_HINT.search(definition))
+    return bool(_INLINE_MATH_HINT.search(text))
+
+
+def expects_diagram(definition: str) -> bool:
+    """True when the document embeds a fence the chat UI renders as a diagram.
+
+    Drives the wait predicate only: when true, the predicate requires a
+    diagram container to exist and every container to have settled before
+    the message reads as rendered.  Every plugin mounts asynchronously and
+    shows its source ("Specification") panel first, exactly as mermaid does
+    (D-327), so a capture taken on text alone photographs that panel.
+    """
+    _text, langs = scan_fences(definition)
+    if not langs:
+        return False
+    try:
+        from app.services.latex_profiles import LATEX_DIAGRAM_TYPES
+        latex = {str(t).lower() for t in LATEX_DIAGRAM_TYPES}
+    except Exception:  # pragma: no cover - defensive
+        latex = set()
+    return any(l in DIAGRAM_FENCE_LANGS or l in latex for l in langs)
 
 
 def expects_mermaid(definition: str) -> bool:
@@ -192,9 +282,92 @@ def build_presence_predicate(locators: list[str], role: str) -> str:
     }}"""
 
 
+#: What a settled diagram container holds once its plugin has drawn.
+DIAGRAM_DRAWN_SELECTOR = "svg, canvas, img, iframe"
+
+
+def build_wait_diagnosis(locators: list[str], role: str) -> str:
+    """JS reporting WHICH render gate is unmet, for a wait that timed out.
+
+    The timeout itself says nothing about the cause, and the caller's message
+    used to name math unconditionally.  Returns ``{placeholder, katex,
+    containers, pending}`` where ``pending`` lists the visualization type of
+    every diagram container that has neither drawn nor shown an error card.
+    """
+    return f"""() => {{
+        const el = {build_locator_js(locators, role)};
+        if (!el) return {{missing: true}};
+        const viz = [...el.querySelectorAll('[data-visualization-type]')];
+        return {{
+            placeholder: !!el.querySelector('.message-placeholder')
+                || (el.innerText || '').trim() === '\u2026',
+            katex: el.querySelectorAll('.katex').length,
+            containers: viz.length,
+            pending: viz.filter(v => !v.querySelector('{DIAGRAM_DRAWN_SELECTOR}')
+                    && !v.matches('[data-diagram-error]')
+                    && !v.querySelector('[data-diagram-error]'))
+                .map(v => v.getAttribute('data-visualization-type') || 'unknown'),
+        }};
+    }}"""
+
+
+def describe_unmet_gates(state: Optional[dict], require_math: bool,
+                         require_diagram: bool) -> list[str]:
+    """Plain-language reasons a render did not confirm, from the DOM state."""
+    state = state or {}
+    if state.get("missing"):
+        return ["the message element was no longer on the page"]
+    out: list[str] = []
+    if state.get("placeholder"):
+        out.append("the message was still a lazy-mount placeholder")
+    if require_math and not state.get("katex"):
+        out.append("no typeset math appeared")
+    if require_diagram:
+        pending = [str(t) for t in (state.get("pending") or [])]
+        if not state.get("containers"):
+            out.append("no diagram container mounted")
+        elif pending:
+            out.append("diagram(s) still showing their source: "
+                       + ", ".join(pending))
+    return out or ["the render predicate did not pass, cause not identified"]
+
+
+#: 404s the application itself provokes while it boots, before it restores
+#: the seeded conversation: it mints a client-side conversation id and asks
+#: the server for that id's handoff state, file selection and references.
+#: The id was never saved, so each read is a 404 the callers already treat as
+#: "no record".  They concern a conversation that is not ours and no asset.
+_BOOTSTRAP_404 = re.compile(
+    r"/api/v1/projects/[^/]+/chats/([^/?#]+)/(?:handoff|selection|references)"
+    r"(?:[?#].*)?$")
+
+_CONSOLE_HTTP_STATUS = "Failed to load resource: the server responded"
+
+
+def classify_http_errors(entries: list[tuple[int, str, str]],
+                         chat_id: str) -> tuple[list[str], int]:
+    """Split failed responses into (reportable lines, bootstrap-noise count).
+
+    ``entries`` are ``(status, method, url)``.  A 404 GET for another
+    conversation's handoff / selection / references is bootstrap noise; the
+    same request for OUR conversation, and anything else, is reported with
+    its URL, since the browser console line carries none.
+    """
+    report: list[str] = []
+    noise = 0
+    for status, method, url in entries:
+        m = _BOOTSTRAP_404.search(url or "")
+        if status == 404 and method == "GET" and m and m.group(1) != chat_id:
+            noise += 1
+            continue
+        path = re.sub(r"^https?://[^/]+", "", url or "")
+        report.append(f"{status} {method} {path}"[:300])
+    return report, noise
+
+
 def build_rendered_predicate(locators: list[str], role: str,
                              require_math: bool,
-                             require_mermaid: bool = False) -> str:
+                             require_diagram: bool = False) -> str:
     """The deferred mount completed and, when requested, math typeset and any
     embedded mermaid diagram rendered.
 
@@ -218,17 +391,25 @@ def build_rendered_predicate(locators: list[str], role: str,
         "        if (!el.querySelector('.katex')) return false;\n"
         if require_math else ""
     )
-    mermaid_gate = (
+    # Generalised from the mermaid-only gate: every D3Renderer container
+    # carries ``data-visualization-type`` whatever its plugin, and each one
+    # shows the source panel until its plugin has drawn.  "Drawn" is an svg,
+    # canvas (orbit, WebGL), img or iframe; an error card counts as settled.
+    # At least one container is required because the containers themselves
+    # mount after the message text is present.
+    diagram_gate = (
         "        {\n"
         "            const vizList = el.querySelectorAll("
-        "'[data-visualization-type=\"mermaid\"]');\n"
+        "'[data-visualization-type]');\n"
+        "            if (!vizList.length) return false;\n"
         "            for (const v of vizList) {\n"
-        "                if (v.querySelector('svg')) continue;\n"
-        "                if (v.querySelector('[data-diagram-error]')) continue;\n"
+        f"                if (v.querySelector('{DIAGRAM_DRAWN_SELECTOR}')) continue;\n"
+        "                if (v.matches('[data-diagram-error]')\n"
+        "                    || v.querySelector('[data-diagram-error]')) continue;\n"
         "                return false;\n"
         "            }\n"
         "        }\n"
-        if require_mermaid else ""
+        if require_diagram else ""
     )
     return f"""() => {{
         const el = {build_locator_js(locators, role)};
@@ -236,7 +417,7 @@ def build_rendered_predicate(locators: list[str], role: str,
         const t = (el.innerText || '').trim();
         if (!t || t === '\u2026') return false;
         if (el.querySelector('.message-placeholder')) return false;
-{math_gate}{mermaid_gate}        return true;
+{math_gate}{diagram_gate}        return true;
     }}"""
 
 
@@ -517,12 +698,14 @@ async def render_chat_message(
     locators = derive_locators(definition)
     require_math = expects_math(definition)
     require_mermaid = expects_mermaid(definition)
+    require_diagram = require_mermaid or expects_diagram(definition)
     diag: dict[str, Any] = {
         "project_id": project_id,
         "chat_id": chat_id,
         "locators": locators,
         "require_math": require_math,
         "require_mermaid": require_mermaid,
+        "require_diagram": require_diagram,
         "rendered_confirmed": False,
     }
     console: list[str] = []
@@ -534,6 +717,20 @@ async def render_chat_message(
     )
     page.on("console", lambda m: console.append(f"[{m.type}] {m.text}"[:300]))
     page.on("pageerror", lambda e: errors.append(str(e)[:300]))
+    # The console line for a failed request carries no URL, so five identical
+    # "404 (Not Found)" lines could not be told from a missing font or
+    # stylesheet.  Record the responses themselves.
+    http_failures: list[tuple[int, str, str]] = []
+
+    def _on_response(resp: Any) -> None:
+        try:
+            if resp.status >= 400:
+                http_failures.append(
+                    (resp.status, resp.request.method, resp.url))
+        except Exception:  # pragma: no cover - defensive
+            pass
+
+    page.on("response", _on_response)
 
     try:
         await page.add_init_script(
@@ -601,18 +798,25 @@ async def render_chat_message(
         try:
             await page.wait_for_function(
                 build_rendered_predicate(
-                    locators, role, require_math, require_mermaid
+                    locators, role, require_math, require_diagram
                 ),
                 timeout=timeout_ms,
             )
             diag["rendered_confirmed"] = True
         except Exception:
             diag["render_wait_timeout"] = True
+            try:
+                state = await page.evaluate(
+                    build_wait_diagnosis(locators, role))
+            except Exception:  # pragma: no cover - defensive
+                state = None
+            diag["wait_unmet"] = describe_unmet_gates(
+                state, require_math, require_diagram)
             logger.warning(
                 "chat-message render did not confirm (math expected=%s, "
-                "mermaid expected=%s); screenshotting anyway so the defect "
-                "is visible",
-                require_math, require_mermaid,
+                "diagram expected=%s; %s); screenshotting anyway so the "
+                "defect is visible",
+                require_math, require_diagram, "; ".join(diag["wait_unmet"]),
             )
 
         await page.wait_for_timeout(SETTLE_MS)
@@ -664,7 +868,14 @@ async def render_chat_message(
         except Exception as exc:  # pragma: no cover - defensive
             diag["dom_probe_error"] = repr(exc)
 
-        diag["console_errors"] = [c for c in console if "error" in c.lower()][:8]
+        diag["http_errors"], diag["bootstrap_404s"] = classify_http_errors(
+            http_failures, chat_id)
+        # A failed response is reported above with its URL; its URL-less
+        # console echo would only repeat it (or, for bootstrap noise, bring
+        # back what was just set aside).
+        diag["console_errors"] = [
+            c for c in console
+            if "error" in c.lower() and _CONSOLE_HTTP_STATUS not in c][:8]
         diag["pageerrors"] = errors[:5]
         return clamp_png_dimensions(png), diag
 
