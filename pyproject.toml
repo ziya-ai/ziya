@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ziya"
-version = "0.9.2.1"
+version = "0.9.5.0"
 description = "Self-hosted AI harness for technical work: chat UI and coding agent in one local tool. Bring any model (Bedrock, Anthropic, OpenAI, Gemini, Ollama), apply validated diffs to your real repo, and get diagrams rendered inline. Runs alongside your editor, not instead of it."
 authors = ["Dan Cohn <chroma@gmail.com>",
            "Vishnu Krishnaprasad <vishnukool@gmail.com>"]
@@ -25,8 +25,15 @@ packages = [
 
 [tool.poetry.dependencies]
 python = ">=3.10,<3.15"
-uvicorn = {extras = ["standard"], version = "^0.38.0"}
-fastapi = "^0.124.2"
+uvicorn = {extras = ["standard"], version = ">=0.38.0,<0.56.0"}
+fastapi = ">=0.124.2,<0.166.0"
+# FastAPI 0.142+ instruments every request with OpenTelemetry when it finds a
+# configured provider.  opentelemetry-api 1.46.0 moved opentelemetry._logs and
+# made get_logger keyword-only past the name; FastAPI 0.165.1 then mistakes the
+# default provider for a configured one, switches its instrumentation on, and
+# its positional call raises, so every request is a 500.  Lift once FastAPI
+# handles 1.46.
+opentelemetry-api = "<1.46"
 jinja2 = "^3.1.0"
 whatthepatch = "^1.0.6"
 packaging = ">=24.0,<27.0"
@@ -37,17 +44,17 @@ pydantic = "^2.10.0"
 jsonschema = "^4.18"
 tiktoken = {version = "^0.8.0", optional = true}
 boto3 = "^1.35.0"
-cryptography = "^46.0.0"
+cryptography = ">=46.0.0,<52.0.0"
 # New Google GenAI SDK for Gemini 3 support
-google-genai = "^1.7.0"
-langchain-google-genai = "^2.0.0"
-httpx = "^0.28.1"  # Required by google-genai, overrides older version needed by mcp-server-fetch
+google-genai = ">=1.7.0,<4.0.0"
+langchain-google-genai = ">=2.0.0,<5.0.0"
+httpx = ">=0.28.1,<0.30.0"  # Required by google-genai, overrides older version needed by mcp-server-fetch
 #langchain-core = "^0.4.0"
 langchain-aws = "^1.1.0"
 # Every OpenAI-compatible endpoint (openai, zai, meta, local) builds an
 # AsyncOpenAI client. It was never declared, so any install that did not
 # pull it transitively failed at first chat with "openai package is required".
-openai = "^1.50.0"
+openai = ">=1.50.0,<4.0.0"
 langchain = "^1.0.0"
 langchain-community = "^0.4.1"
 # sentence-transformers pulls torch itself.  torch was previously declared
@@ -56,7 +63,7 @@ langchain-community = "^0.4.1"
 sentence-transformers = {version = ">=3.0", optional = true}
 # Local analytics (design/local-analytics.md): `ziya[data]`, `ziya[stats]`.
 # Keep in step with PYTHON_EXTRAS in app/utils/install_extras.py.
-duckdb = {version = ">=1.1", optional = true}
+duckdb = {version = ">=1.4", optional = true}
 sqlglot = {version = ">=25", optional = true}
 pyarrow = {version = ">=15", optional = true}
 scipy = {version = ">=1.11", optional = true}
@@ -67,28 +74,28 @@ pyobjc-framework-Cocoa = {version = ">=10", optional = true, markers = "sys_plat
 setuptools = ">=75.8.0"
 cssutils = "^2.11.0"
 html5lib = "^1.1"
-tree-sitter = "^0.25.2"
+tree-sitter = ">=0.25.2,<0.28.0"
 tree-sitter-language-pack = ">=0.6.0"
 beautifulsoup4 = "^4.12.0"
-pypdf = "^6.0.0"
+pypdf = ">=6.0.0,<8.0.0"
 pdfplumber = "^0.11.0"
 python-docx = "^1.1.0"
 openpyxl = "^3.1.0"
-pandas = "^2.2.0"
+pandas = ">=2.2.0,<4.0.0"
 python-pptx = "^1.0.0"
 aiohttp = "^3.12.0"
-pillow = "^11.0.0"
+pillow = ">=11.0.0,<14.0.0"
 starlette = ">=0.49.1"
-watchdog = "^6.0.0"
+watchdog = ">=6.0.0,<8.0.0"
 urllib3 = "^2.5.0"
 transformers = {version = "^4.0.0", optional = true}
 fonttools = "^4.60.2"
 # 1.x and 2.x both supported (app/utils/mcp_sdk_compat.py); resolves to 2.x.
 mcp = ">=1.23.0,<3"
-uv = "^0.9.6"
+uv = ">=0.9.6,<0.14.0"
 filelock = ">=3.20.1"
 prompt-toolkit = "^3.0.48"
-rich = "^14.0.0"
+rich = ">=14.0.0,<16.0.0"
 croniter = ">=3.0.0,<7.0.0"
 # Hard deps, not extras: both are small pure-Python packages.  The heavy
 # parts pip cannot install -- the Chromium build, a TeX distribution -- are
