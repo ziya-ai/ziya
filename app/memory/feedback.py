@@ -33,9 +33,12 @@ Design:
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import json
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Set, TYPE_CHECKING
 
 import numpy as np
@@ -495,6 +498,15 @@ def _apply_feedback_sync(
     return {"loaded": len(loaded), "used": len(used_ids), "errors": 0}
 
 
+# Feedback embeds the response one window at a time: up to _MAX_WINDOWS
+# Bedrock calls in a row, after every answer.  On the default executor each
+# run held a worker that every asyncio.to_thread shares for all of them
+# (stall reports of 2026-12-08).  It is background work, so two threads of
+# its own; further runs queue here.
+_FEEDBACK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="ziya-memory-feedback")
+
+
 @_pause_guarded("feedback")
 async def apply_feedback(
     conversation_id: Optional[str],
@@ -504,12 +516,15 @@ async def apply_feedback(
     """Score loaded memories against the assistant's response and update
     lifecycle counters (see ``_apply_feedback_sync``).
 
-    Runs on a worker thread: the response embed is a Bedrock call and the
-    counter writes rewrite the memory store, all blocking.
+    Runs on the feedback pool: the response embed is a Bedrock call and the
+    counter writes rewrite the memory store, all blocking.  The request
+    context is carried over, as asyncio.to_thread does.
     tests/test_memory_embed_not_event_loop_blocking.py enforces this.
     """
-    return await asyncio.to_thread(
-        _apply_feedback_sync, conversation_id, response_text, use_threshold)
+    call = functools.partial(
+        contextvars.copy_context().run, _apply_feedback_sync,
+        conversation_id, response_text, use_threshold)
+    return await asyncio.get_running_loop().run_in_executor(_FEEDBACK_EXECUTOR, call)
 
 
 def _score_open_proposals(window_vecs: List[np.ndarray],
