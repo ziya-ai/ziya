@@ -633,8 +633,19 @@ def process_text_delta(
     # ``preceding`` lets the normaliser see an inline code span whose opener
     # arrived in an earlier chunk, so it does not split the span at a fence-
     # looking run inside it.
+    # The tracker lags by whatever the optimizer and the viz buffer hold, so
+    # an opener still buffered there reads as "outside a block" and a label
+    # quoting a fence inside it was split.  Normalise against a copy advanced
+    # over that held text.
+    _norm_tracker = state.code_block_tracker
+    if '`' in text:
+        _held = (getattr(getattr(executor, '_content_optimizer', None), 'buffer', '') or '') \
+            + (state.viz_buffer or '')
+        if _held:
+            _norm_tracker = copy.deepcopy(state.code_block_tracker)
+            executor._update_code_block_tracker(_held, _norm_tracker)
     text = executor._normalize_fence_spacing(
-        text, state.code_block_tracker, preceding=state.assistant_text)
+        text, _norm_tracker, preceding=state.assistant_text)
 
     # --- Strip stray bare fences before viz block openers ---
     # The model sometimes emits an empty bare ``` fence immediately before

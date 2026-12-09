@@ -95,7 +95,10 @@ def test_optimizer_flush_before_viz_block_reaches_tracker():
         orig = StreamingToolExecutor._update_code_block_tracker
 
         def spy(self, t, tr):
-            fed.append(t)
+            # Only the real tracker counts: the fence normaliser and the
+            # nested-viz pass advance throwaway copies over buffered text.
+            if tr is tracker:
+                fed.append(t)
             return orig(self, t, tr)
 
         StreamingToolExecutor._update_code_block_tracker = spy
