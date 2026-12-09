@@ -27,6 +27,9 @@ A child's state, as its parent sees it:
             reminds it
   failed    the supervisor gave up on it (stopped by a person, out of
             context, or over its budget); the reason is kept
+  paused    held by "pause all children" (spawn_supervisor.pause_children):
+            not started, restarted, reminded or resumed until the pause is
+            lifted; its parent goes on waiting for it
 
 ``reported`` and ``failed`` are settled.  A child that has reported and is
 still ``running`` (or ``waiting``) does not hold its parent either
@@ -58,6 +61,10 @@ JOIN_PREFIX = "[Ziya: child conversations"
 REPORT_TARGET = "parent"
 
 _SETTLED = ("reported", "failed")
+# How the reason of a child stopped on purpose begins ("stopped by the
+# user", "stopped by the conversation 1a2b3c4d").  The parent's notice
+# tells it not to bring such a child back.
+STOPPED_PREFIX = "stopped by "
 
 
 @dataclass
@@ -91,6 +98,11 @@ class _Child:
     # (spawn_supervisor.note_shutdown).  After the restart that turn is
     # resumed at once, with no restart counted.
     halted: str = ""
+    # Held by "pause all children" (spawn_supervisor.pause_children).
+    paused: bool = False
+    # The pause cancelled its running turn.  When the pause is lifted that
+    # turn is carried on at once, with no restart counted.
+    pause_cut: bool = False
 
 
 def owes_nothing(state: str, child: "_Child") -> bool:
@@ -297,6 +309,8 @@ def note_started(child_id: str, error: str = "") -> None:
 # ── state ─────────────────────────────────────────────────────────────────
 
 def child_state(child_id: str, child: _Child, active: Any) -> str:
+    if child.paused and not child.failed:
+        return "paused"
     if child.queued:
         return "queued"
     if child.started and child_id in active:
@@ -319,6 +333,7 @@ _STATE_TEXT = {
     "running": "still running",
     "waiting": "waiting on its own children",
     "queued": "created; waiting for a free slot to start",
+    "paused": "paused; carries on when its pause is lifted",
 }
 
 
@@ -328,12 +343,16 @@ def notice_text(join: _Join, st: Dict[str, str], final: bool = True) -> str:
     from app.utils.ziya_links import chat_link
     total = len(st)
     reported = sum(1 for c in join.children.values() if c.reported)
-    failed = sum(1 for s in st.values() if s == "failed")
+    stopped = sum(1 for cid, s in st.items() if s == "failed"
+                  and (join.children[cid].reason or "").startswith(STOPPED_PREFIX))
+    failed = sum(1 for s in st.values() if s == "failed") - stopped
     working = 0
     lines = []
     for cid, child in join.children.items():
         why = _STATE_TEXT[st[cid]]
-        if st[cid] == "failed":
+        if st[cid] == "failed" and (child.reason or "").startswith(STOPPED_PREFIX):
+            why = f"did not deliver ({child.reason}); it is not restarted"
+        elif st[cid] == "failed":
             why = f"did not deliver ({child.reason or 'no report'}); read it with chat_read"
         elif still_working(st[cid], child):
             working += 1
@@ -361,6 +380,11 @@ def notice_text(join: _Join, st: Dict[str, str], final: bool = True) -> str:
                  "avenue as blocked with the reason given. A reason that names a closed "
                  "connection or expired credentials is an outage, not a fault of the work: "
                  "retry it.")
+    if stopped:
+        tail += (f" {stopped} {'was' if stopped == 1 else 'were'} stopped on purpose. Do not "
+                 "restart, retry or replace a stopped child, and do not do its part yourself "
+                 "unless the user asks for that. Say in your answer which parts were stopped "
+                 "and are missing.")
     return head + "\n" + "\n".join(lines) + "\n" + tail
 
 

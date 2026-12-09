@@ -1081,14 +1081,18 @@ def get_retention_policy():
     }
 
 @router.delete("/api/v1/projects/{project_id}/chats/{chat_id}")
-def delete_chat(project_id: str, chat_id: str):
-    """Delete a chat."""
+async def delete_chat(project_id: str, chat_id: str):
+    """Delete a chat and every conversation spawned under it, at any depth
+    (``spawn_supervisor.delete_tree``).  Forks and handoff continuations
+    are kept."""
+    from ..utils import spawn_supervisor
     storage = get_chat_storage(project_id)
-    
-    if not storage.delete(chat_id):
+
+    deleted = await spawn_supervisor.delete_tree(chat_id, storage)
+    if chat_id not in deleted:
         raise HTTPException(status_code=404, detail="Chat not found")
-    
-    return {"deleted": True}
+
+    return {"deleted": True, "deletedIds": deleted}
 
 
 class ChatMoveBody(BaseModel):
@@ -1190,6 +1194,43 @@ async def resume_outage_endpoint(chat_id: str):
         return await spawn_supervisor.resume_outage(chat_id, caller="user")
     except spawn_supervisor.ResumeError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/api/v1/chats/{chat_id}/supervisor/children/{action}")
+async def children_action_endpoint(chat_id: str, action: str):
+    """The Pause all / Resume all / Stop all controls on the composer's
+    wait line: hold, release or stop every conversation under ``chat_id``
+    (design/spawn-supervisor.md, "Pause, stop and delete")."""
+    from ..utils import spawn_supervisor
+    fn = {"pause": spawn_supervisor.pause_children,
+          "resume": spawn_supervisor.resume_children,
+          "stop": spawn_supervisor.stop_children}.get(action)
+    if fn is None:
+        raise HTTPException(status_code=404, detail="action must be pause, resume or stop")
+    try:
+        return await fn(chat_id, caller="user")
+    except spawn_supervisor.ChildrenError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post("/api/v1/chats/{chat_id}/supervisor/branch/{action}")
+async def branch_action_endpoint(chat_id: str, action: str):
+    """Pause / Resume / Stop / Delete on a row of the wait line's tree:
+    ``chat_id`` is that row's conversation, and the action reaches it and
+    every conversation under it."""
+    from ..utils import spawn_supervisor
+    try:
+        if action == "delete":
+            return await spawn_supervisor.delete_branch(chat_id, caller="user")
+        fn = {"pause": spawn_supervisor.pause_children,
+              "resume": spawn_supervisor.resume_children,
+              "stop": spawn_supervisor.stop_children}.get(action)
+        if fn is None:
+            raise HTTPException(status_code=404,
+                                detail="action must be pause, resume, stop or delete")
+        return await fn(chat_id, caller="user", include_self=True)
+    except spawn_supervisor.ChildrenError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 # ── Message-level operations ───────────────────────────────────────

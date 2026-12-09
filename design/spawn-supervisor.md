@@ -211,6 +211,84 @@ report is incomplete, names the retry, and says that a closed connection
 or expired credentials is an outage to retry rather than a fault of the
 work.
 
+## Pause, stop and delete
+
+A person can hold, release, stop or delete parts of a running tree from the
+composer's wait line (decided 2026-12-07). Before this the only control was
+`retire`, one child at a time, which left that child's own children running
+and unfollowed.
+
+- **The wait line** has Pause all, Resume all and Stop all: every
+  conversation under the current one, at any depth (`POST
+  /api/v1/chats/{id}/supervisor/children/{pause|resume|stop}`). The
+  conversation itself is not touched.
+- **Each row of the tree** has Pause, Resume, Stop and Delete as text links:
+  that conversation and everything under it (`POST
+  /api/v1/chats/{row id}/supervisor/branch/{pause|resume|stop|delete}`).
+  A row also says how many conversations are under it and how many of
+  those are running or paused; the wait line gives the same totals.
+- **The sidebar row menu** (⋮) of a conversation with children has Pause
+  children, Resume children and Stop children: the same three operations
+  for that conversation, without opening it. The answer, or the reason
+  nothing was done, is shown as a toast.
+- A model has `chat_supervise` actions `pause_children`, `resume_children`
+  and `stop_children` (children of a node only, when the user asks), and
+  must be the node or in its tree. No tool deletes.
+- Stop all, Stop on a row with conversations under it, and Delete ask
+  first, with the count. Pause does not.
+
+Code: `pause_children`, `resume_children`, `stop_children(include_self=)`
+and `delete_branch` in `app/utils/spawn_supervisor.py`.
+
+| | Pause | Stop |
+|---|---|---|
+| Running turn | cancelled (`supervisor_paused`), recorded `interrupted` | cancelled (`supervisor_stopped`), recorded `stopped` |
+| Queued child | keeps its place, not started | removed from the queue, never started |
+| Restarts, reminders, wakes | none while paused | none, ever |
+| State | `paused`; its parent keeps waiting for it | `failed`, reason "stopped by …" |
+| Its parent | not resumed | resumed, once nothing else is owed, with a notice |
+| Children nobody waits on (`report=false`) | not paused; listed in `notPaused` | stopped |
+| Undo | Resume, from that row or any level above | `retry` re-arms a stopped child |
+
+- **Resume** clears the hold. A turn the pause cut off is carried on by the
+  next pass at once (cause `paused`), from its record, with a notice saying
+  so; no restart is counted (`_UNCOUNTED`). A child whose turn had already
+  ended is handled as it would have been. A paused conversation that is
+  waiting on children of its own is resumed by their reports, as any parent
+  is, not restarted beside them.
+- A paused child is not resumed by its own children's reports, and its
+  addendum batch waits.
+- The pause is saved with the tree (`paused`, `pauseCut`) and survives a
+  restart.
+- **Stop** drops each stopped conversation's own join, after-report
+  following and addendum batch. The parent's notice lists the stopped
+  children apart from failed ones and says not to restart, retry or replace
+  them. The same wording now covers a child a person stopped by hand.
+- **Delete** stops the row and everything under it (reason "stopped by …
+  and deleted"), waits up to 5 s for the cancelled turns to unwind, then
+  deletes the records. A report already posted stays in the parent's
+  transcript; its link no longer opens anything. A browser drops the
+  deleted conversations on its next sync. The records deleted are the ones
+  stopped plus every conversation whose record says it was spawned under
+  the row (`spawnedBy`, any depth), so a child that finished and is in no
+  tree here goes too (2026-12-08; before, it was left with a `branchedFrom`
+  that pointed at nothing and drawn at the top of the sidebar).
+- **Deleting a conversation from the sidebar** does the same for any
+  conversation (`delete_tree`, behind `DELETE
+  /api/v1/projects/{p}/chats/{id}`): it and everything spawned under it.
+  A child of a tree is stopped as above and its parent resumed without it;
+  a conversation nobody waits on is dropped from supervision so nothing
+  resumes it. Forks and handoff continuations are not spawned by it and
+  are kept. A conversation that was handed off to one that still exists is
+  deleted alone: its children report to the continuation. Only the
+  conversation's own project is searched.
+- Not covered: background jobs and Task Card runs a child started are left
+  running under pause, stop and delete (stop names them in `leftRunning`);
+  only trees held by the server answering the request; children spawned
+  without `report` are known only since that server started; a browser
+  holding an unsynced copy of a deleted conversation can write it back, as
+  with any delete made elsewhere.
+
 ## The running cap and the start queue
 
 At most 32 spawned turns run at once under one lineage root (64 for a

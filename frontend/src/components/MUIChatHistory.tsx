@@ -37,6 +37,8 @@ import {
   expandAllDescendants, hiddenSummaryParts, latestActivity, loadChildFolds, saveChildFolds,
   splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../utils/chatTreeChildren';
+import { postTreeAction, stopChildrenQuestion } from '../utils/childTreeActions';
+import { spawnedDescendantIds } from '../utils/spawnedDescendants';
 import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary, LatestActivity } from '../utils/chatTreeChildren';
 import {
   childActivityTime, childIsActive, conversationRollup, rollUpConversationChildren,
@@ -994,6 +996,21 @@ const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, 
         items.push({ key: 'children-expand-all', label: 'Expand all descendants',
           onClick: (e: any) => { e.domEvent.stopPropagation(); onExpandDescendants(nodeId); } });
       }
+      // Hold, release or stop every conversation under this one, as the
+      // composer's wait line does (app/utils/spawn_supervisor.py).  The
+      // server says so when there is nothing running under it.
+      const treeAction = (e: any, action: 'pause' | 'resume' | 'stop') => {
+        e.domEvent.stopPropagation();
+        if (action === 'stop' && !window.confirm(stopChildrenQuestion(childSummary.total))) return;
+        void postTreeAction(nodeId, 'children', action)
+          .then(r => (r.ok ? message.success(r.message) : message.info(r.message)));
+      };
+      items.push(
+        { type: 'divider' as const },
+        { key: 'children-pause', label: 'Pause children', onClick: (e: any) => treeAction(e, 'pause') },
+        { key: 'children-resume', label: 'Resume children', onClick: (e: any) => treeAction(e, 'resume') },
+        { key: 'children-stop', label: 'Stop children', danger: true, onClick: (e: any) => treeAction(e, 'stop') },
+      );
       items.push({ type: 'divider' as const });
     }
 
@@ -2798,6 +2815,10 @@ const MUIChatHistory = () => {
               const projectId = conversationsRef.current.find(c => c.id === conversationId)?.projectId;
               // Track the folder this conversation belonged to so we can touch its timestamp
               const parentFolderId = conversationsRef.current.find(c => c.id === conversationId)?.folderId;
+              // Everything this conversation spawned goes with it; the server
+              // cascades the same way (spawn_supervisor.delete_tree).
+              const removed = new Set<string>([
+                conversationId, ...spawnedDescendantIds(conversationsRef.current, conversationId)]);
 
               if (projectId) {
                 const { deleteChat } = await import('../api/conversationSyncApi');
@@ -2806,9 +2827,9 @@ const MUIChatHistory = () => {
               }
 
               // Remove from IndexedDB entirely so no sync path re-pushes it
-              await db.deleteConversation(conversationId);
+              await Promise.all(Array.from(removed).map(id => db.deleteConversation(id)));
               const updatedConversations = conversationsRef.current.filter(
-                (conv: any) => conv.id !== conversationId
+                (conv: any) => !removed.has(conv.id)
               );
               // Apply the filter to React state — without this the sidebar
               // keeps showing the deleted entry until the next sync cycle.
@@ -2817,7 +2838,7 @@ const MUIChatHistory = () => {
               // one rather than creating a new one. Do NOT call startNewChat here —
               // its stale conversations closure would write the deleted conversation
               // back to IDB before the deletion save can land.
-              if (conversationId === currentConversationId) {
+              if (currentConversationId && removed.has(currentConversationId)) {
                 const next = updatedConversations
                   .filter((c: any) => c.isActive !== false)
                   .sort((a: any, b: any) => (b.lastAccessedAt || 0) - (a.lastAccessedAt || 0));
@@ -2828,7 +2849,7 @@ const MUIChatHistory = () => {
                 }
               }
 
-              message.success('Conversation deleted');
+              message.success(removed.size > 1 ? `Conversation and ${removed.size - 1} child conversation(s) deleted` : 'Conversation deleted');
 
               // Update the parent folder's updatedAt so it sorts correctly
               if (parentFolderId) {
@@ -2851,13 +2872,14 @@ const MUIChatHistory = () => {
         // the empty-folder fast path below.
         const targetConversation = conversationsRef.current.find(c => c.id === conversationId);
         const isEmptyConversation = !targetConversation?.messages || targetConversation.messages.length === 0;
+        const cascadeCount = spawnedDescendantIds(conversationsRef.current, conversationId).length;
 
-        if (isEmptyConversation) {
+        if (isEmptyConversation && cascadeCount === 0) {
           performDelete();
         } else {
           Modal.confirm({
             title: 'Delete Conversation',
-            content: 'Are you sure you want to delete this conversation?',
+            content: cascadeCount > 0 ? `Delete this conversation and the ${cascadeCount} conversation(s) it spawned? This cannot be undone.` : 'Are you sure you want to delete this conversation?',
             onOk: performDelete
           });
         }

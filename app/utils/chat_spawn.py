@@ -138,6 +138,12 @@ _starting: set = set()
 _root_cap: Dict[str, int] = {}
 # child id -> {"root", "parent", "start"}: created, waiting for a slot.
 _queue: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+# Queued children held by a pause (spawn_supervisor.pause_children): each
+# keeps its place and is not started while it is held.
+_held: set = set()
+# child id -> the conversation whose chat_spawn created it.  In memory.
+# "Stop all children" uses it to reach children nobody is waiting on.
+_spawned_parent: "OrderedDict[str, str]" = OrderedDict()
 _admit_lock = threading.Lock()
 _drain_lock: Optional[asyncio.Lock] = None
 _drain_tasks: set = set()
@@ -176,6 +182,30 @@ def queued_count() -> int:
     return len(_queue)
 
 
+def hold(child_ids: Any) -> None:
+    """Queued children among ``child_ids`` are not started until released."""
+    _held.update(child_ids)
+
+
+def release(child_ids: Any) -> None:
+    _held.difference_update(child_ids)
+
+
+def dequeue(child_ids: Any) -> List[str]:
+    """Take ``child_ids`` out of the start queue for good; returns the ones
+    that were waiting in it."""
+    with _admit_lock:
+        gone = [cid for cid in child_ids if _queue.pop(cid, None) is not None]
+    _held.difference_update(child_ids)
+    return gone
+
+
+def spawned_children(parent_id: Optional[str]) -> List[str]:
+    """The conversations chat_spawn created under ``parent_id`` since this
+    server started, whether or not anyone waits on them."""
+    return [cid for cid, pid in list(_spawned_parent.items()) if pid == parent_id]
+
+
 def has_slot(conversation_id: Optional[str], active_ids: Optional[List[str]] = None) -> bool:
     """Whether a turn may be started in ``conversation_id`` now.  Always
     true for a conversation that was not spawned (a lineage root)."""
@@ -193,6 +223,8 @@ def _reset_for_tests() -> None:
     _starting.clear()
     _root_cap.clear()
     _queue.clear()
+    _held.clear()
+    _spawned_parent.clear()
     _drain_lock = None
     from app.utils import spawn_join
     spawn_join._reset_for_tests()
@@ -252,6 +284,8 @@ async def drain_queue(active_ids: Optional[Callable[[], List[str]]] = None) -> L
             # within a priority.
             for cid, entry in sorted(_queue.items(),
                                      key=lambda kv: kv[1].get("rank", _PRIORITY_RANK["normal"])):
+                if cid in _held:               # paused: keeps its place
+                    continue
                 root = entry["root"]
                 if root not in counts:
                     counts[root] = running_for_root(root, live)
@@ -665,6 +699,10 @@ async def spawn_children(
         # none here, so the queue keeps its order; the drain below starts
         # the first by priority, then age, if a slot is free.
         with _admit_lock:
+            for child in children:
+                _spawned_parent[child["id"]] = parent_id
+            while len(_spawned_parent) > _SPAWNED_ROOT_MAX:
+                _spawned_parent.popitem(last=False)
             _root_cap[root] = max(_root_cap.get(root, 0), max_running)
             waiting = any(q["root"] == root for q in _queue.values())
             running = running_for_root(root, active_ids() if active_ids else None)

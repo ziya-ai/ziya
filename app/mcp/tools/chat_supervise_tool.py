@@ -44,6 +44,16 @@ class ChatSuperviseInput(BaseModel):
         "settle it as not delivering, so its parent is resumed without "
         "it and it is never restarted.  Use it for a duplicate or a "
         "child whose work is no longer wanted.  "
+        "'stop_children': stop EVERY conversation under chat_id, at any "
+        "depth, for good: running turns are cancelled, queued children are "
+        "never started, and none is restarted.  chat_id is then resumed "
+        "with a notice of what was stopped.  "
+        "'pause_children': hold every conversation under chat_id, at any "
+        "depth: running turns are cut off, queued children are not "
+        "started, and nothing is restarted or reminded until "
+        "'resume_children' lifts the hold; each turn that was cut off is "
+        "then carried on from its record with no restart counted.  chat_id "
+        "itself keeps waiting.  Use these three only when the user asks.  "
         "'resume': the user says an outage is over (credentials renewed).  "
         "The credentials are checked; if valid, every conversation of the "
         "tree waiting on an outage probe is restarted by the next pass "
@@ -53,7 +63,9 @@ class ChatSuperviseInput(BaseModel):
         "Any conversation in the tree; 'current' or omitted for this one.  "
         "With action='status' and no chat_id, every tree is listed.  With "
         "action='replace', the conversation being replaced.  With "
-        "action='retire', the child to stop."))
+        "action='retire', the child to stop.  With 'stop_children', "
+        "'pause_children' and 'resume_children', the conversation whose "
+        "children are meant (the parent, not a child)."))
     replacement_id: Optional[str] = Field(None, description=(
         "With action='replace': the conversation that takes over, in the "
         "same project; 'current' for this one (then chat_id names the "
@@ -81,7 +93,9 @@ class ChatSuperviseTool(BaseMCPTool):
         "reminded, reporting to its parent) to another conversation.  "
         "action='retry' re-arms nodes the supervisor gave up on; "
         "action='retire' stops a child and settles it so its parent "
-        "goes on without it; action='resume' restarts the nodes waiting "
+        "goes on without it; action='stop_children' stops every child "
+        "under a conversation, and 'pause_children' / 'resume_children' "
+        "hold and release them; action='resume' restarts the nodes waiting "
         "out an outage once the credentials check as valid."
     )
     InputSchema = ChatSuperviseInput
@@ -122,6 +136,13 @@ class ChatSuperviseTool(BaseMCPTool):
                 return await spawn_supervisor.retire(chat_id, caller=current or None)
             except spawn_supervisor.RetireError as e:
                 return {"error": True, "message": str(e)}
+        if action in ("stop_children", "pause_children", "resume_children"):
+            if not chat_id:
+                return {"error": True, "message": f"action='{action}' needs a chat_id."}
+            try:
+                return await getattr(spawn_supervisor, action)(chat_id, caller=current or None)
+            except spawn_supervisor.ChildrenError as e:
+                return {"error": True, "message": str(e)}
         if action == "resume":
             try:
                 return await spawn_supervisor.resume_outage(
@@ -130,8 +151,8 @@ class ChatSuperviseTool(BaseMCPTool):
                 return {"error": True, "message": str(e)}
         if action != "adopt":
             return {"error": True, "message": (
-                "action must be 'status', 'adopt', 'replace', 'retry', 'retire' or "
-                "'resume'.")}
+                "action must be 'status', 'adopt', 'replace', 'retry', 'retire', "
+                "'resume', 'stop_children', 'pause_children' or 'resume_children'.")}
         if not chat_id:
             return {"error": True, "message": "No conversation to adopt."}
         try:

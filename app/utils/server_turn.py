@@ -651,7 +651,8 @@ class ServerTurnWriter:
             return "superseded"
         # Cancelled by the server, not by a person: the turn did not finish,
         # and the spawn supervisor restarts an interrupted node.
-        if st.get("end_reason") in ("server_shutdown", "supervisor_hung"):
+        if st.get("end_reason") in ("server_shutdown", "supervisor_hung",
+                                    "supervisor_paused"):
             return "interrupted"
         return "stopped"
 

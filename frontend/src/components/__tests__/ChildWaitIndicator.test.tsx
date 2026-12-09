@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -123,7 +123,8 @@ test('the line says when anything under the parent last moved, and the tree list
     render(<ChildWaitIndicator conversationId="parent" />);
     await flush();
     const line = screen.getByRole('status');
-    expect(line).toHaveTextContent('Waiting for 2 children · You can keep chatting');
+    expect(line).toHaveTextContent(
+        'Waiting for 2 children · 3 conversations under this one, 1 running · You can keep chatting');
     expect(line).toHaveTextContent('latest activity 4m ago in “Deep one”');
     const toggle = screen.getByRole('button', { name: 'Show tree' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -165,4 +166,95 @@ test('a malformed tree is ignored and the count still shows', async () => {
     await flush();
     expect(screen.getByRole('status')).toHaveTextContent('Waiting for 2 children');
     expect(screen.queryByRole('button')).toBeNull();
+});
+
+// ── pause / resume / stop / delete (2026-12-07) ──────────────────────────
+// The only control over a running tree was the model's `retire`, one child
+// at a time.  The wait line acts on everything under this conversation; a
+// row acts on that conversation and everything under it.
+
+const posted = () => (fetch as jest.Mock).mock.calls
+    .filter(c => c[1]?.method === 'POST').map(c => c[0]);
+const COUNTED = {
+    ...TREE,
+    nodes: TREE.nodes.map(n => (n.id === 'a' ? { ...n, under: 1, underRunning: 1 } : n)),
+};
+const names = (row: HTMLElement) => within(row).getAllByRole('button').map(b => b.textContent);
+
+test('Pause all and Stop all post for this conversation; Stop asks first', async () => {
+    (fetch as jest.Mock).mockResolvedValue(withTree(2, TREE));
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<ChildWaitIndicator conversationId="parent" />);
+    await flush();
+    expect(screen.queryByRole('button', { name: 'Resume all' })).toBeNull();     // nothing paused
+    const polls = (fetch as jest.Mock).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Pause all' }));
+    await flush();
+    await flush();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(posted()).toEqual(['/api/v1/chats/parent/supervisor/children/pause']);
+    expect((fetch as jest.Mock).mock.calls.length).toBeGreaterThan(polls + 1);    // and polled again
+    fireEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+    await flush();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Stop the 3 conversations under this one?'));
+    expect(posted()).toHaveLength(1);                                             // declined: not sent
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+    await flush();
+    expect(posted()[1]).toBe('/api/v1/chats/parent/supervisor/children/stop');
+    confirm.mockRestore();
+});
+
+test('each row says how many are under it and acts on that conversation', async () => {
+    (fetch as jest.Mock).mockResolvedValue(withTree(2, COUNTED));
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<ChildWaitIndicator conversationId="parent" />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Show tree' }));
+    const rows = screen.getAllByTestId('child-tree-node');
+    expect(rows[0]).toHaveTextContent('Avenue A · waiting on its children · 1 under it, 1 running ·');
+    expect(rows[1]).not.toHaveTextContent('under it');                            // a leaf
+    expect(names(rows[0])).toEqual(['Pause', 'Stop', 'Delete']);
+    expect(names(rows[2])).toEqual(['Delete']);                                   // did not deliver
+
+    fireEvent.click(within(rows[1]).getByRole('button', { name: 'Pause' }));
+    await flush();
+    await flush();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(posted()).toEqual(['/api/v1/chats/g1/supervisor/branch/pause']);
+    fireEvent.click(within(screen.getAllByTestId('child-tree-node')[0]).getByRole('button', { name: 'Stop' }));
+    await flush();
+    await flush();
+    expect(confirm).toHaveBeenLastCalledWith(
+        expect.stringContaining('Stop “Avenue A” and the 1 conversation under it?'));
+    fireEvent.click(within(screen.getAllByTestId('child-tree-node')[2]).getByRole('button', { name: 'Delete' }));
+    await flush();
+    await flush();
+    expect(confirm).toHaveBeenLastCalledWith('Delete “Avenue B”? This cannot be undone.');
+    expect(posted().slice(1)).toEqual([
+        '/api/v1/chats/a/supervisor/branch/stop', '/api/v1/chats/b/supervisor/branch/delete']);
+    confirm.mockRestore();
+});
+
+test('a paused tree says so, offers Resume, and shows a refusal', async () => {
+    const paused = { ...COUNTED, nodes: COUNTED.nodes.map(n => (
+        n.state === 'failed' ? n : { ...n, state: 'paused', underRunning: 0, underPaused: n.under ?? 0 })) };
+    (fetch as jest.Mock).mockImplementation((url: string, init?: any) => Promise.resolve(
+        init?.method === 'POST'
+            ? { ok: false, json: async () => ({ detail: 'No child conversation under that one is paused.' }) }
+            : withTree(2, paused)));
+    render(<ChildWaitIndicator conversationId="parent" />);
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent(
+        'Waiting for 2 children · 3 conversations under this one, 2 paused · You can keep chatting');
+    expect(screen.queryByRole('button', { name: 'Pause all' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show tree' }));
+    const rows = screen.getAllByTestId('child-tree-node');
+    expect(rows[0]).toHaveTextContent('Avenue A · paused · 1 under it, 1 paused ·');
+    expect(names(rows[0])).toEqual(['Resume', 'Stop', 'Delete']);
+    fireEvent.click(screen.getByRole('button', { name: 'Resume all' }));
+    await flush();
+    await flush();
+    expect(posted()).toEqual(['/api/v1/chats/parent/supervisor/children/resume']);
+    expect(screen.getByRole('alert')).toHaveTextContent('No child conversation under that one is paused.');
 });

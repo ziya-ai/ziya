@@ -122,6 +122,11 @@ RELEASE_S = 600.0
 # failed here before that, so it is never restarted.
 RETIRE_REASON = "supervisor_retired"
 HUNG_REASON = "supervisor_hung"
+# Cancel reasons for "pause all children" and "stop all children".  The
+# turn writer records a paused turn as "interrupted" (it is carried on
+# when the pause is lifted) and a stopped one as "stopped".
+PAUSE_REASON = "supervisor_paused"
+STOP_REASON = "supervisor_stopped"
 NOTICE_PREFIX = "[Ziya supervisor"
 NOTICE_TITLE = "Ziya supervisor"
 NOTICE_FLAG = "supervisor"
@@ -129,7 +134,7 @@ LOG_RETENTION_S = 30 * 86400.0
 _TERMINAL = ("gone", "stopped", "overflow")
 # Causes whose restart is not counted against MAX_POKES or in the run's
 # retried total: the model service was down, or the server was stopped.
-_UNCOUNTED = ("infra", "shutdown")
+_UNCOUNTED = ("infra", "shutdown", "paused")
 # What a turn cut off by a server stop leaves as the record's last word:
 # the writer's closing save, its last checkpoint, or nothing at all.
 _HALTED_STATUSES = ("interrupted", "streaming", "unanswered")
@@ -276,6 +281,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
                 "failed": c.failed, "reason": c.reason,
                 "busy": list(c.busy), "resumes": c.resumes,
                 "after": c.after, "halted": c.halted,
+                "paused": c.paused, "pauseCut": c.pause_cut,
             } for cid, c in join.children.items()],
         })
     return {
@@ -293,6 +299,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
                 "id": cid, "title": c.title, "pokes": c.pokes, "probes": c.probes,
                 "since": c.since, "lastCause": c.last_cause, "busy": list(c.busy),
                 "resumes": c.resumes, "after": c.after, "halted": c.halted,
+                "paused": c.paused, "pauseCut": c.pause_cut,
             } for cid, c in root.aftercare.items()],
         },
         "joins": joins,
@@ -359,7 +366,8 @@ def _restore(state: Dict[str, Any]) -> None:
                 since=c.get("since"), last_cause=str(c.get("lastCause") or ""),
                 busy=[str(b) for b in (c.get("busy") or [])],
                 resumes=int(c.get("resumes") or 0), after=str(c.get("after") or "open"),
-                halted=str(c.get("halted") or ""))
+                halted=str(c.get("halted") or ""),
+                paused=bool(c.get("paused")), pause_cut=bool(c.get("pauseCut")))
     for old, new in (state.get("aliases") or {}).items():
         sj._aliases.setdefault(str(old), str(new))
     for j in state.get("joins") or []:
@@ -381,7 +389,8 @@ def _restore(state: Dict[str, Any]) -> None:
                 # A file from before ``after`` existed: a child that had
                 # reported then is not looked at again.
                 after=str(c.get("after", "done" if c.get("reported") else "")),
-                halted=str(c.get("halted") or ""))
+                halted=str(c.get("halted") or ""),
+                paused=bool(c.get("paused")), pause_cut=bool(c.get("pauseCut")))
         sj._joins[parent] = sj._Join(
             parent, children, root_id=root_id, wakes=int(j.get("wakes") or 0),
             next_wake_at=float(j.get("nextWakeAt") or 0.0),
@@ -768,6 +777,15 @@ def _poke_text(cause: str, outcome: Dict[str, Any], attempt: int, report: str) -
                 "do not redo what is finished. A tool call that was still running when the "
                 "server stopped is not shown above and may or may not have taken effect: "
                 f"check before repeating anything that changes something. Then {report}.")
+    if cause == "paused":
+        return (f"{NOTICE_PREFIX}: this conversation was paused while your last turn was "
+                "running, and the pause has been lifted. The user did not type this.]\n"
+                "The pause cut that turn off. Nothing was wrong with the work, and no restart "
+                "was counted against this conversation. Carry on from where it stopped: "
+                "re-read your last messages and any status file you kept under .ziya/, and "
+                "do not redo what is finished. A tool call that was still running when the "
+                "turn was cut off is not shown above and may or may not have taken effect: "
+                f"check before repeating anything that changes something. Then {report}.")
     if cause == "infra":
         return (f"{NOTICE_PREFIX}: your last turn {_how(outcome)}. The model service was "
                 f"unreachable: an outage, not a fault of the work, so no restart was counted "
@@ -1011,6 +1029,13 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
                     and oc.get("turnId", "") in ("", node.halted)):
                 return "due", "shutdown", oc
             node.halted = ""               # a later turn has ended since
+        if getattr(node, "pause_cut", False):
+            # A pause cancelled its turn and has been lifted.  If that turn
+            # is still the record's last word, carry it on.
+            if (on and cause == "died" and not oc.get("error")
+                    and oc.get("status") in _HALTED_STATUSES):
+                return "due", "paused", oc
+            node.pause_cut = False         # a later turn has ended since
         if on:
             cause, reason = read_in_outage(root, now, cause, reason, oc, conversation_id)
         if cause in _TERMINAL:
@@ -1074,8 +1099,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         node.since, node.last_cause = now, detail
     if node.last_cause == "infra":
         delay = 0.0 if released else probe_wait_s(node.probes)
-    elif node.last_cause == "shutdown":
-        delay = 0.0                        # the server is back: carry on now
+    elif node.last_cause in ("shutdown", "paused"):
+        delay = 0.0                        # the server is back, or the pause is lifted
     else:
         delays = NUDGE_DELAYS if node.last_cause == "unreported" else DIED_DELAYS
         delay = delays[min(node.pokes, len(delays) - 1)]
@@ -1104,6 +1129,8 @@ async def _follow_up(conversation_id: str, node: Any, now: float, *, has_parent:
         # Spent whether or not the turn starts: a resume that cannot be made
         # is an ordinary restart from then on, with its delays and budget.
         node.halted, attempt = "", 0
+    elif node.last_cause == "paused":
+        node.pause_cut, attempt = False, 0
     else:
         node.pokes += 1
         node.probes = 0
@@ -1357,6 +1384,10 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
         root = _roots.get(join.root_id)
         dirty = False
         for cid, child in list(join.children.items()):
+            if child.paused:
+                # Held (pause_children): nothing is restarted, reminded or
+                # followed until the pause is lifted.
+                continue
             state = sj.child_state(cid, child, active)
             if (state not in ("running", "waiting", "queued") and root is not None
                     and (root.addenda.get(cid) or {}).get("posts")):
@@ -1411,7 +1442,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
 
         st = sj.states(join, active)
         if (all(sj.owes_nothing(s, join.children[c]) for c, s in st.items())
-                and parent_id not in active
+                and parent_id not in active and not _is_paused(parent_id)
                 and now >= join.next_wake_at and slot(parent_id)
                 and not (await outcome(parent_id)).get("elsewhere")):
             # Removed first: the resumed turn may spawn and register again.
@@ -1485,7 +1516,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
         active = set(active_ids())
         changed = False
         for cid, node in list(root.aftercare.items()):
-            if (cid in active or sj.pending(cid)
+            if (cid in active or sj.pending(cid) or node.paused
                     or (root.addenda.get(cid) or {}).get("posts")):
                 if node.since is not None:
                     node.since, changed = None, True
@@ -1518,7 +1549,7 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 save(root_id)
                 continue
             if (parent_id in active or sj.pending(parent_id) or not slot(parent_id)
-                    or now < batch["nextWakeAt"]):
+                    or now < batch["nextWakeAt"] or _is_paused(parent_id)):
                 continue
             oc = await outcome(parent_id)
             if oc.get("elsewhere"):
@@ -2090,6 +2121,479 @@ async def retire(conversation_id: str, *, caller: Optional[str] = None,
                            "longer followed." if own else ""))}
 
 
+# ── pausing, resuming and stopping every child of a node ──────────────────
+
+class ChildrenError(RuntimeError):
+    """Nothing was paused, resumed or stopped."""
+
+
+def _is_paused(conversation_id: str) -> bool:
+    node, _root = _node_for(conversation_id)
+    return bool(getattr(node, "paused", False))
+
+
+def _under(node_id: str) -> List[Tuple[str, Any, Any]]:
+    """Every conversation under ``node_id`` that this process knows of, at
+    any depth, parents before their children: ``(id, join, node)``.
+
+    ``join`` is the join that waits on it and ``node`` its entry there.  A
+    child followed after its report has a node and no join.  A child nobody
+    waits on (spawned without ``report``) has neither: it is known from
+    ``chat_spawn.spawned_children`` and can be stopped, not paused."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    out: List[Tuple[str, Any, Any]] = []
+    seen, todo = {node_id}, [node_id]
+    while todo:
+        pid = todo.pop(0)
+        found: List[Tuple[str, Any, Any]] = []
+        join = sj._joins.get(pid)
+        if join is not None:
+            found += [(cid, join, child) for cid, child in join.children.items()]
+        for root in _roots.values():
+            for cid in (root.addenda.get(pid) or {}).get("children") or []:
+                if cid in root.aftercare:
+                    found.append((cid, None, root.aftercare[cid]))
+        for cid in chat_spawn.spawned_children(pid):
+            node, _root = _node_for(cid)
+            found.append((cid, None, node if isinstance(node, sj._Child) else None))
+        for cid, j, node in found:
+            if cid not in seen:
+                seen.add(cid)
+                out.append((cid, j, node))
+                todo.append(cid)
+    return out
+
+
+def _branch(node_id: str, include_self: bool) -> List[Tuple[str, Any, Any]]:
+    """``_under(node_id)``, with ``node_id`` itself in front when
+    ``include_self``: a row of the tree and everything under it.  The node
+    must then be a child some conversation spawned.  Raises
+    ``ChildrenError`` when it is not."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    under = _under(node_id)
+    if not include_self:
+        return under
+    join = next((j for j in sj._joins.values() if node_id in j.children), None)
+    node = join.children[node_id] if join is not None else None
+    if node is None:
+        held, _root = _node_for(node_id)
+        node = held if isinstance(held, sj._Child) else None
+    if node is None and node_id not in chat_spawn._spawned_parent:
+        raise ChildrenError("That conversation is not a child conversation of a tree this "
+                            "server is running.")
+    return [(node_id, join, node)] + under
+
+
+def _control_id(conversation_id: Optional[str]) -> str:
+    """The conversation a pause, resume or stop acts on.
+
+    The one named, when it has children of its own: the wait line that
+    carries the buttons is built from the join under that id.  Otherwise
+    the conversation that took over its role.  A conversation whose role
+    moved (automatic handoff, replace) and that spawned afterwards has a
+    join under its own id; following the alias first found no children and
+    every control answered 409 (reported 2026-12-08)."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    raw = (conversation_id or "").strip()
+    if raw in sj._joins or chat_spawn.spawned_children(raw):
+        return raw
+    return sj._current(raw)
+
+
+def _check_caller(caller: Optional[str], node_id: str) -> None:
+    if not caller or caller in ("user", node_id):
+        return
+    nodes = _nodes()
+    if caller in nodes and node_id in nodes and _root_for(caller) == _root_for(node_id):
+        return
+    raise ChildrenError("Only that conversation, or one in its supervised tree, may pause, "
+                        "resume or stop its children.")
+
+
+def _by(caller: Optional[str]) -> str:
+    return "the user" if not caller or caller == "user" else f"the conversation {caller[:8]}"
+
+
+def _saved_roots(node_id: str, under: List[Tuple[str, Any, Any]]) -> List[str]:
+    roots = {_root_for(node_id)} | {j.root_id for _c, j, _n in under if j is not None}
+    for cid, _j, _n in under:
+        roots.add(_root_for(cid))
+    roots = sorted(r for r in roots if r in _roots)
+    for root_id in roots:
+        save(root_id)
+    return roots
+
+
+def _record_descendants(node_id: str, storage: Any = None) -> List[str]:
+    """Every conversation whose record says it was spawned under
+    ``node_id``, at any depth, parents first.  ``storage`` is the project's
+    ChatStorage when the caller holds it; otherwise the project is found
+    from the record.  Sync; run off the loop."""
+    from app.storage.chats import ChatStorage
+    from app.utils import chat_spawn
+    from app.utils.paths import get_project_dir
+    if storage is None:
+        loaded = chat_spawn._load(node_id)
+        if loaded is None:
+            return []
+        storage = ChatStorage(get_project_dir(loaded[0]))
+    by_parent: Dict[str, List[str]] = {}
+    for s in storage.list_summaries():
+        parent = getattr(s, "spawnedBy", None)
+        if parent:
+            by_parent.setdefault(parent, []).append(s.id)
+    out: List[str] = []
+    seen, todo = {node_id}, [node_id]
+    while todo:
+        for cid in sorted(by_parent.get(todo.pop(0)) or []):
+            if cid not in seen:
+                seen.add(cid)
+                out.append(cid)
+                todo.append(cid)
+    return out
+
+
+async def _recorded_live(node_id: str, under: List[Tuple[str, Any, Any]]
+                         ) -> List[Tuple[str, Any, Any]]:
+    """Conversations under ``node_id`` that ``under`` does not list and
+    that have a turn running or queued, found from the records.
+
+    What this process holds is in memory: after a restart it knows no
+    child spawned without ``report``, and a child whose turn the restart
+    cut off is resumed outside any tree.  Stop on its parent then answered
+    409 "nothing to stop" while it ran (reported 2026-12-08)."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    try:
+        recorded = await asyncio.to_thread(_record_descendants, node_id)
+    except Exception as exc:  # noqa: BLE001 -- what memory holds is still stopped
+        logger.debug(f"🧭 SUPERVISOR: could not read the children of {node_id[:8]}: {exc!r}")
+        return []
+    known = {node_id} | {nid for nid, _j, _n in under}
+    live = set(sj._default_active()) | set(chat_spawn._queue)
+    out: List[Tuple[str, Any, Any]] = []
+    for nid in recorded:
+        if nid in known or nid not in live:
+            continue
+        node, _root = _node_for(nid)
+        out.append((nid, None, node if isinstance(node, sj._Child) else None))
+    return out
+
+
+async def _default_pause_cancel(conversation_id: str) -> bool:
+    from app.agents import chat_turn_relay
+    return await chat_turn_relay.cancel_turn(conversation_id, PAUSE_REASON)
+
+
+async def _default_stop_cancel(conversation_id: str) -> bool:
+    from app.agents import chat_turn_relay
+    return await chat_turn_relay.cancel_turn(conversation_id, STOP_REASON)
+
+
+async def pause_children(conversation_id: str, *, caller: Optional[str] = None,
+                         cancel: Optional[Callable[[str], Awaitable[bool]]] = None,
+                         include_self: bool = False) -> Dict[str, Any]:
+    """Hold every conversation under ``conversation_id``, at any depth;
+    with ``include_self`` that conversation too (a row of the tree and what
+    is under it).
+
+    A running turn is cancelled (recorded "interrupted"); a queued child
+    keeps its place and is not started; nothing held is restarted, reminded
+    or resumed with its children's reports.  The conversation itself goes on
+    waiting for them.  ``resume_children`` lifts the hold: each turn that
+    was cut off is carried on at once from its record, with no restart
+    counted.  Background jobs and Task Card runs a child started are left
+    running.  Only supervised children can be held; one nobody waits on is
+    listed in ``notPaused``.  Raises ``ChildrenError``."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    cid = _control_id(conversation_id)
+    _check_caller(caller, cid)
+    under = _branch(cid, include_self)
+    can = [(nid, node) for nid, _j, node in under
+           if node is not None and not node.failed and node.after != "done"]
+    if not can:
+        raise ChildrenError("That conversation has no supervised child conversations still "
+                            "working; there is nothing to pause.")
+    stop = cancel or _default_pause_cancel
+    paused: List[str] = []
+    cut: List[str] = []
+    for nid, node in can:
+        if node.paused:
+            continue
+        node.paused = True
+        chat_spawn.hold([nid])
+        paused.append(nid)
+        if await stop(nid):
+            node.pause_cut = True
+            cut.append(nid)
+    active = set(sj._default_active())
+    not_paused = [nid for nid, _j, node in under if node is None and nid in active]
+    for root_id in _saved_roots(cid, under):
+        _log(root_id, "branch_paused" if include_self else "children_paused", node=cid,
+             caller=caller or "", paused=len(paused),
+             turns_cut=len(cut))
+    return {"node": cid, "paused": paused, "turnsCut": cut, "notPaused": not_paused,
+            "message": (f"{len(paused)} child conversation(s) paused; {len(cut)} running "
+                        "turn(s) were cut off and are carried on when the pause is lifted "
+                        "(action 'resume_children'). Background jobs and Task Card runs they "
+                        "started are left running."
+                        + (f" {len(not_paused)} running child(ren) nobody is waiting on "
+                           "cannot be paused; stop them instead." if not_paused else ""))}
+
+
+async def resume_children(conversation_id: str, *, caller: Optional[str] = None,
+                          include_self: bool = False) -> Dict[str, Any]:
+    """Lift ``pause_children`` for every conversation under
+    ``conversation_id`` (and for it, with ``include_self``).  The next pass
+    carries on each turn the pause cut off and the start queue takes up the
+    held children again."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    cid = _control_id(conversation_id)
+    _check_caller(caller, cid)
+    under = _branch(cid, include_self)
+    resumed: List[str] = []
+    for nid, _j, node in under:
+        if node is not None and node.paused:
+            node.paused, node.since = False, None
+            resumed.append(nid)
+    chat_spawn.release([nid for nid, _j, _n in under])
+    if not resumed:
+        raise ChildrenError("No child conversation under that one is paused.")
+    for root_id in _saved_roots(cid, under):
+        _log(root_id, "branch_resumed" if include_self else "children_resumed", node=cid,
+             caller=caller or "", resumed=len(resumed))
+    if _auto:
+        request_pass()
+    return {"node": cid, "resumed": resumed,
+            "message": (f"{len(resumed)} child conversation(s) are no longer paused; each "
+                        "carries on from where it stopped on the next pass, within the "
+                        "running cap.")}
+
+
+async def stop_children(conversation_id: str, *, caller: Optional[str] = None,
+                        cancel: Optional[Callable[[str], Awaitable[bool]]] = None,
+                        include_self: bool = False, reason: Optional[str] = None
+                        ) -> Dict[str, Any]:
+    """Stop every conversation under ``conversation_id``, at any depth, for
+    good: running turns are cancelled, queued children are never started,
+    and each child that had not reported is settled as "stopped by …", so
+    nothing restarts it.  ``conversation_id`` itself is then resumed with a
+    notice that says which children were stopped and that they are not to
+    be replaced.  With ``include_self`` that conversation is stopped too,
+    and it is its parent that is resumed with the notice.  Children nobody waits on are stopped too.  Background jobs
+    and Task Card runs a child started are left running (``leftRunning``).
+    ``retry`` re-arms a stopped child.  Raises ``ChildrenError``."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    cid = _control_id(conversation_id)
+    _check_caller(caller, cid)
+    under = _branch(cid, include_self)
+    under = under + await _recorded_live(cid, under)
+    if not under:
+        raise ChildrenError("That conversation has no child conversations running, queued "
+                            "or waited on in this server; there is nothing to stop.")
+    ids = [nid for nid, _j, _n in under]
+    dequeued = chat_spawn.dequeue(ids)
+    stop = cancel or _default_stop_cancel
+    stopped: List[str] = []
+    settled: List[str] = []
+    left: Dict[str, List[str]] = {}
+    reason = reason or f"stopped by {_by(caller)}"
+    for nid, join, node in under:
+        if await stop(nid):
+            stopped.append(nid)
+        if node is None:
+            continue
+        node.paused = node.pause_cut = node.queued = False
+        if node.busy:
+            left[nid] = list(node.busy)
+        if node.reported:
+            node.after, node.since = "done", None
+        elif join is not None and not node.failed:
+            _fail_child(join, nid, node, reason)
+            settled.append(nid)
+    # Nothing under a stopped child is waited on or followed any more.
+    roots = _saved_roots(cid, under)
+    for nid in ids:
+        sj._joins.pop(nid, None)
+        for root in _roots.values():
+            root.aftercare.pop(nid, None)
+            root.addenda.pop(nid, None)
+    for root_id in roots:
+        save(root_id)
+        _log(root_id, "branch_stopped" if include_self else "children_stopped", node=cid,
+             caller=caller or "", children=len(ids),
+             turns_stopped=len(stopped), dequeued=len(dequeued))
+    if _auto:
+        request_pass()
+    return {"node": cid, "children": ids, "stopped": stopped, "dequeued": dequeued,
+            "settled": settled, "leftRunning": left,
+            "message": (f"{len(ids)} child conversation(s) stopped: {len(stopped)} running "
+                        f"turn(s) cancelled, {len(dequeued)} queued start(s) dropped. None is "
+                        "restarted."
+                        + (" The conversation is resumed with a notice of what was stopped."
+                           if settled else "")
+                        + (f" Background work left running: "
+                           f"{', '.join(w for ws in left.values() for w in ws)}."
+                           if left else ""))}
+
+
+# ── deleting a branch ─────────────────────────────────────────────────────
+
+# How long delete_branch waits for the turns it cancelled to unwind before
+# it deletes their records.  A turn that saves afterwards finds no record
+# and writes nothing (ServerTurnWriter never creates one).
+DELETE_WAIT_S = 5.0
+
+
+def _delete_records(ids: List[str]) -> List[str]:
+    """Delete the conversation records; returns the ids that existed.
+    Sync; run off the loop."""
+    from app.storage.chats import ChatStorage
+    from app.utils import chat_spawn
+    from app.utils.paths import get_project_dir
+    gone: List[str] = []
+    for cid in ids:
+        loaded = chat_spawn._load(cid)
+        if loaded is None:
+            continue
+        try:
+            if ChatStorage(get_project_dir(loaded[0])).delete(cid):
+                gone.append(cid)
+        except Exception as exc:  # noqa: BLE001 -- the others are still deleted
+            logger.warning(f"🧭 SUPERVISOR: could not delete {cid[:8]}: {exc!r}")
+    return gone
+
+
+async def delete_branch(conversation_id: str, *, caller: Optional[str] = None,
+                        cancel: Optional[Callable[[str], Awaitable[bool]]] = None
+                        ) -> Dict[str, Any]:
+    """Stop a child conversation and everything under it
+    (``stop_children(include_self=True)``), then delete their records.  Its
+    parent is resumed without it.  A report it had already posted stays in
+    its parent's transcript.  For a person only: no tool reaches this.
+    Raises ``ChildrenError``."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    res = await stop_children(conversation_id, caller=caller, cancel=cancel, include_self=True,
+                              reason=f"stopped by {_by(caller)} and deleted")
+    ids = list(res["children"])
+    # What was stopped is what this process holds plus what is running.  A
+    # child that finished and is in no tree here (spawned without report,
+    # or before a restart) is in neither, and was left behind with a
+    # branchedFrom that points at nothing (reported 2026-12-08).
+    try:
+        recorded = await asyncio.to_thread(_record_descendants, res["node"])
+    except Exception as exc:  # noqa: BLE001 -- what was stopped is still deleted
+        logger.warning(f"🧭 SUPERVISOR: could not list the records under "
+                       f"{res['node'][:8]}: {exc!r}")
+        recorded = []
+    ids += [nid for nid in recorded if nid not in ids]
+    deadline = time.monotonic() + DELETE_WAIT_S
+    while time.monotonic() < deadline and set(ids) & set(sj._default_active()):
+        await asyncio.sleep(0.05)
+    deleted = await asyncio.to_thread(_delete_records, ids)
+    for nid in ids:
+        chat_spawn._spawned_parent.pop(nid, None)
+        chat_spawn._spawned_root.pop(nid, None)
+    for root_id in sorted({_root_for(res["node"])} & set(_roots)):
+        _log(root_id, "branch_deleted", node=res["node"], caller=caller or "",
+             deleted=len(deleted))
+    return {**res, "deleted": deleted,
+            "message": (f"{len(deleted)} conversation(s) stopped and deleted. A report one of "
+                        "them had already posted stays in its parent's transcript.")}
+
+
+def _cascade_ids(node_id: str, storage: Any) -> Optional[List[str]]:
+    """The records deleted with ``node_id``: every conversation spawned
+    under it, at any depth.  None when nothing is to be cascaded: there is
+    no such record, or ``node_id`` was handed off to a conversation that
+    still exists (its children report to the continuation now, and deleting
+    a superseded segment must not take them).  Sync; run off the loop."""
+    raw = storage._read_json(storage._chat_file(node_id))
+    if not raw:
+        return None                     # no such record: nothing is cascaded
+    nxt = raw.get("handedOffTo")
+    if isinstance(nxt, str) and nxt and nxt != node_id and storage._chat_file(nxt).exists():
+        return None
+    return _record_descendants(node_id, storage)
+
+
+def _delete_from(storage: Any, ids: List[str]) -> List[str]:
+    """Delete ``ids`` from one project; returns those that existed.  Sync."""
+    gone: List[str] = []
+    for cid in ids:
+        try:
+            if storage.delete(cid):
+                gone.append(cid)
+        except Exception as exc:  # noqa: BLE001 -- the others are still deleted
+            logger.warning(f"🧭 SUPERVISOR: could not delete {cid[:8]}: {exc!r}")
+    return gone
+
+
+async def delete_tree(conversation_id: str, storage: Any, *,
+                      cancel: Optional[Callable[[str], Awaitable[bool]]] = None
+                      ) -> List[str]:
+    """Delete a conversation and every conversation spawned under it, at
+    any depth: what the conversation delete endpoint does.  Returns the ids
+    deleted, ``conversation_id`` first when its record existed.
+
+    The descendants come from the records (``spawnedBy``), so a child that
+    finished long ago, or that this server never held in a tree, goes too.
+    Before this only the named record was deleted and its children were
+    drawn at the top of the sidebar, their ``branchedFrom`` pointing at
+    nothing (reported 2026-12-08).  Forks and handoff continuations of the
+    conversation are not spawned by it and are kept.
+
+    Anything under it that is running or queued is stopped first.  A child
+    in a tree is stopped as ``delete_branch`` does, so its parent is resumed
+    without it; a conversation nobody waits on is dropped from supervision
+    so nothing resumes it.  A conversation that was handed off, or whose
+    role another one took over, is deleted alone."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    cid = (conversation_id or "").strip()
+    recorded = await asyncio.to_thread(_cascade_ids, cid, storage)
+    ids: List[str] = list(recorded or [])
+    if recorded is not None and _control_id(cid) == cid:
+        reason = "stopped by the user and deleted"
+        res: Optional[Dict[str, Any]] = None
+        try:
+            res = await stop_children(cid, caller="user", cancel=cancel,
+                                      include_self=True, reason=reason)
+        except ChildrenError:
+            # Not a child of a tree here: nobody is resumed without it.
+            try:
+                res = await stop_children(cid, caller="user", cancel=cancel, reason=reason)
+            except ChildrenError:
+                pass
+            sj._joins.pop(cid, None)
+            if _roots.pop(cid, None) is not None:
+                for parent_id in [p for p, j in sj._joins.items() if j.root_id == cid]:
+                    sj._joins.pop(parent_id, None)
+                try:
+                    _state_path(cid).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if res is not None:
+            ids += [nid for nid in res["children"] if nid != cid and nid not in ids]
+        deadline = time.monotonic() + DELETE_WAIT_S
+        while time.monotonic() < deadline and set(ids + [cid]) & set(sj._default_active()):
+            await asyncio.sleep(0.05)
+    deleted = await asyncio.to_thread(_delete_from, storage, [cid] + ids)
+    for nid in [cid] + ids:
+        chat_spawn._spawned_parent.pop(nid, None)
+        chat_spawn._spawned_root.pop(nid, None)
+    for root_id in sorted({_root_for(cid)} & set(_roots)):
+        _log(root_id, "tree_deleted", node=cid, deleted=len(deleted))
+    return deleted
+
+
 def _handed_off_to(conversation_id: str) -> str:
     """The conversation ``conversation_id`` was handed off to, or "".
     Sync; run off the loop."""
@@ -2409,7 +2913,7 @@ def status(conversation_id: Optional[str] = None, compact: bool = False) -> List
                  "pokes": c.pokes, "probes": c.probes, "lastCause": c.last_cause,
                  "reason": c.reason, "waitingOn": list(c.busy),
                  "reported": c.reported, "afterReport": c.after,
-                 "halted": bool(c.halted)}
+                 "halted": bool(c.halted), "paused": c.paused}
                 for cid, c in join.children.items()]})
         out.append({"root": root_id, "running": root_id in active, "resumed": root.resumed,
                     "lone": root.lone, "halted": bool(root.halted),

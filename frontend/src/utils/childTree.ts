@@ -18,6 +18,11 @@ export interface ChildTreeNode {
   waitingOn: string[];
   pokes: number;
   reason: string;
+  /** Conversations under this one, at any depth, and how many of them are
+   *  running or paused. */
+  under: number;
+  underRunning: number;
+  underPaused: number;
 }
 
 export interface ChildTreeRecent {
@@ -41,10 +46,11 @@ export const STATE_LABEL: Record<string, string> = {
   queued: 'queued for a free slot',
   silent: 'ended without reporting; being restarted or reminded',
   failed: 'did not deliver',
+  paused: 'paused',
 };
 
 /** States in which a conversation still has work ahead of it. */
-export const WORKING_STATES: ReadonlySet<string> = new Set(['running', 'waiting', 'queued', 'silent']);
+export const WORKING_STATES: ReadonlySet<string> = new Set(['running', 'waiting', 'queued', 'silent', 'paused']);
 
 const ACTION_LABEL: Record<string, string> = {
   poked: 'restarted or reminded',
@@ -61,6 +67,13 @@ const ACTION_LABEL: Record<string, string> = {
   wake_failed: 'could not resume',
   followed_handoff: 'followed a handoff of',
   closed: 'tree finished',
+  children_paused: 'paused everything under',
+  children_resumed: 'resumed everything under',
+  children_stopped: 'stopped everything under',
+  branch_paused: 'paused',
+  branch_resumed: 'resumed',
+  branch_stopped: 'stopped',
+  branch_deleted: 'deleted',
 };
 
 /** "4m ago", "now", "Dec 3"; "no activity seen" when unknown. */
@@ -76,6 +89,7 @@ export function parseTree(raw: unknown): ChildTree | null {
   if (!raw || typeof raw !== 'object' || !Array.isArray((raw as any).nodes)) return null;
   const t = raw as any;
   const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  const count = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : 0);
   const nodes: ChildTreeNode[] = t.nodes
     .filter((n: any) => n && typeof n.id === 'string' && Number.isInteger(n.depth))
     .map((n: any) => ({
@@ -84,6 +98,7 @@ export function parseTree(raw: unknown): ChildTree | null {
       activityAt: typeof n.activityAt === 'number' ? n.activityAt : null,
       held: strings(n.held), waitingOn: strings(n.waitingOn),
       pokes: Number.isInteger(n.pokes) ? n.pokes : 0, reason: String(n.reason ?? ''),
+      under: count(n.under), underRunning: count(n.underRunning), underPaused: count(n.underPaused),
     }));
   const latest = t.latest && typeof t.latest.at === 'number'
     ? { id: String(t.latest.id ?? ''), title: String(t.latest.title ?? ''), at: t.latest.at } : null;
@@ -105,6 +120,31 @@ export function nodeDetails(n: ChildTreeNode): string[] {
   if (n.waitingOn.length) out.push(`waiting on ${n.waitingOn.join(', ')}`);
   if (n.pokes > 0) out.push(`restarted ${n.pokes}×`);
   if (n.state === 'failed' && n.reason) out.push(n.reason);
+  return out;
+}
+
+/** "5 under it, 4 running, 1 paused"; '' for a conversation with none. */
+export function underText(n: ChildTreeNode): string {
+  if (!n.under) return '';
+  return [`${n.under} under it`,
+    n.underRunning ? `${n.underRunning} running` : '',
+    n.underPaused ? `${n.underPaused} paused` : ''].filter(Boolean).join(', ');
+}
+
+export type RowAction = 'pause' | 'resume' | 'stop' | 'delete';
+
+export const ROW_ACTION_LABEL: Record<RowAction, string> = {
+  pause: 'Pause', resume: 'Resume', stop: 'Stop', delete: 'Delete',
+};
+
+/** What a row offers.  Each acts on that conversation and everything
+ *  under it (app/utils/spawn_supervisor.py). */
+export function rowActions(n: ChildTreeNode): RowAction[] {
+  const out: RowAction[] = [];
+  if (WORKING_STATES.has(n.state) && n.state !== 'paused') out.push('pause');
+  if (n.state === 'paused' || n.underPaused > 0) out.push('resume');
+  if (WORKING_STATES.has(n.state) || n.underRunning + n.underPaused > 0) out.push('stop');
+  out.push('delete');
   return out;
 }
 

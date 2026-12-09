@@ -179,6 +179,17 @@ def digest(conversation_id: Optional[str], *, active: Optional[List[str]] = None
             visit(child_id, depth + 1)
 
     visit(cid, 1)
+    # How many conversations are under each one, at any depth.  The list is
+    # depth first, so a node's descendants are the deeper nodes that follow.
+    for i, n in enumerate(nodes):
+        below: List[str] = []
+        for m in nodes[i + 1:]:
+            if m["depth"] <= n["depth"]:
+                break
+            below.append(m["state"])
+        n["under"] = len(below)
+        n["underRunning"] = below.count("running")
+        n["underPaused"] = below.count("paused")
     counts: Dict[str, int] = {}
     for n in nodes:
         counts[n["state"]] = counts.get(n["state"], 0) + 1
