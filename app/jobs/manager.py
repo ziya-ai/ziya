@@ -41,6 +41,9 @@ MAX_JOBS_PER_OWNER = 8
 MAX_JOBS_PER_USER = 32
 KILL_GRACE_S = 10.0
 _KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
+# A jobs directory's modification time is trusted by scan() only once it is
+# this old: some filesystems stamp to the second.
+SCAN_STAMP_SETTLE_NS = 2_000_000_000
 WAIT_CAP_S = 3600
 # How often a waiter checks whether the job's wrapper died without writing
 # an exit.  A normal exit is seen at once, from the journal; this only
@@ -254,16 +257,33 @@ class JobManager:
         self._lock = threading.Lock()
         self._jobs: Dict[str, Job] = {}
         self._scanned_roots: set = set()
+        # project root -> mtime of its jobs directory at the last scan that
+        # attached everything in it.
+        self._scan_stamp: Dict[str, int] = {}
 
     # -- discovery / re-attach ------------------------------------------------
 
     def scan(self, project_root: str) -> int:
         """Re-attach every job directory under a project (startup, or first use)."""
         root = _jobs_root(project_root)
+        real = os.path.realpath(project_root)
         n = 0
         if not root.is_dir():
-            self._scanned_roots.add(os.path.realpath(project_root))
+            self._scanned_roots.add(real)
             return 0
+        # A job directory is added to or removed from ``root`` only by
+        # creating or deleting an entry, which changes its modification
+        # time.  Unchanged since a complete scan: nothing new to attach.
+        # The spawn supervisor scans for every conversation it watches on
+        # every pass, and listing 1,000+ entries each time kept a
+        # default-executor worker busy (stall reports of 2026-12-08).
+        try:
+            stamp = root.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        if stamp is not None and self._scan_stamp.get(real) == stamp:
+            return 0
+        complete = True
         # Unsorted: each directory is looked up by name, so order does not
         # matter, and this runs per watched conversation per supervisor pass.
         for d in root.iterdir():
@@ -275,14 +295,24 @@ class JobManager:
             with self._lock:
                 if d.name in self._jobs:
                     continue
-            meta = _read_json(d / "job.json") if d.is_dir() else None
+            if not d.is_dir():
+                continue
+            meta = _read_json(d / "job.json")
             if not meta or not meta.get("job_id"):
+                # Being created by another server: its record is written
+                # after the directory, which does not change root's mtime.
+                complete = False
                 continue
             with self._lock:
                 if meta["job_id"] not in self._jobs:
                     self._jobs[meta["job_id"]] = Job(d, meta)
                     n += 1
-        self._scanned_roots.add(os.path.realpath(project_root))
+        if (complete and stamp is not None
+                and time.time_ns() - stamp > SCAN_STAMP_SETTLE_NS):
+            self._scan_stamp[real] = stamp
+        else:
+            self._scan_stamp.pop(real, None)
+        self._scanned_roots.add(real)
         return n
 
     def _ensure_scanned(self, project_root: str) -> None:
