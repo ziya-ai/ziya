@@ -23,14 +23,20 @@ const setup = (record = fileHeavy(), unresolved: number[] = []) => {
 const pct = (id: string) => screen.getByTestId(id).textContent;
 
 describe('ContextRecoveryCardView', () => {
-    it('shows what was tried, in order, ending in the refusal', () => {
+    it('shows what was refused, what was tried, and the size after those steps', () => {
         setup();
         const nodes = within(screen.getByTestId('recovery-tried')).getAllByTestId('recovery-node');
         expect(nodes.map(n => n.getAttribute('data-kind'))).toEqual(
             ['sent', 'fold', 'tools_within_reach', 'resent']);
+        // The request that was sent is the one that was refused.
         expect(nodes[0]).toHaveTextContent('1,090k');
+        expect(nodes[0]).toHaveTextContent('refused');
+        // The last node is a projection: the size once the steps are taken.
+        // A resume takes them; nothing was re-sent or refused at that size.
+        expect(nodes[3]).toHaveTextContent('After these');
         expect(nodes[3]).toHaveTextContent('1,020k');
-        expect(nodes[3]).toHaveTextContent('refused');
+        expect(nodes[3]).not.toHaveTextContent('refused');
+        expect(nodes[3]).not.toHaveTextContent('Re-sent');
     });
 
     it('prices both destinations from the preselected boxes and marks the recommended one', () => {

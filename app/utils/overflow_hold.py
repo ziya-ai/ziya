@@ -230,6 +230,39 @@ def apply(conversation: List[Any], system_content: Any,
                             "savedChars": muted_chars + file_chars}
 
 
+def apply_automatic(conversation_id: Optional[str], conversation: List[Any],
+                    record: Dict[str, Any], *, project_root: Optional[str] = None,
+                    all_tools: Optional[Sequence[Any]] = None,
+                    tools: Optional[Sequence[Any]] = None) -> Tuple[List[str], bool]:
+    """Take the record's automatic steps (fold, tools within reach) on the
+    live turn: ``(kinds taken, tools moved)``.
+
+    The card's projection and its pre-selected turns count these as taken,
+    but the executor's recovery takes them only when they are enough by
+    themselves.  A resume that skipped them sent more than the person chose
+    against and was refused again."""
+    kinds = {s.get("kind") for s in (record.get("steps") or []) if isinstance(s, dict)}
+    taken: List[str] = []
+    retool = False
+    if "fold" in kinds and conversation_id:
+        from app.utils import overflow_resend
+        n, _chars = overflow_resend.fold_all(conversation_id, conversation)
+        if n:
+            taken.append("fold")
+    if "tools_within_reach" in kinds and conversation_id and all_tools and tools:
+        from app.utils import overflow_tool_move
+        from app.utils.auto_handoff import _append_notice
+        from app.utils.mcp_ondemand import is_native_search_request
+        moved = overflow_tool_move.apply(project_root, conversation_id, overflow_tool_move.plan_for(
+            project_root, conversation_id, conversation, all_tools, tools))
+        if moved:
+            _append_notice(conversation, overflow_tool_move.notice(
+                moved, is_native_search_request(tools)))
+            taken.append("tools")
+            retool = True
+    return taken, retool
+
+
 def _what(muted: Sequence[int], files: Sequence[str]) -> str:
     parts = []
     if muted:
@@ -249,6 +282,10 @@ def holds_this_turn(conversation_id: Optional[str]) -> int:
 
 def _line(summary: Dict[str, Any], saved_tokens: int) -> str:
     did = []
+    if "fold" in summary.get("automatic", ()):
+        did.append("folded older tool hunts")
+    if "tools" in summary.get("automatic", ()):
+        did.append("moved unused tools within reach")
     if summary["mutedTurns"]:
         n = len(summary["mutedTurns"])
         did.append(f"muted {n} earlier turn{'s' if n != 1 else ''}")
@@ -265,12 +302,15 @@ def _line(summary: Dict[str, Any], saved_tokens: int) -> str:
 async def hold_turn(conversation_id: Optional[str], conversation: List[Any],
                     system_content: Any, chunk: Dict[str, Any], *,
                     cancel_requested: Optional[Callable[[], bool]] = None,
-                    ttl_s: float = TTL_S) -> AsyncGenerator[Dict[str, Any], None]:
+                    ttl_s: float = TTL_S, project_root: Optional[str] = None,
+                    all_tools: Optional[Sequence[Any]] = None,
+                    tools: Optional[Sequence[Any]] = None) -> AsyncGenerator[Dict[str, Any], None]:
     """Yield stream events while a person decides, ending with a
     ``DECISION`` item: ``{"resume": bool, "quiet": bool, "outcome",
-    "system_content", "line"}``.  ``resume``: the choices were applied, send
-    again.  ``quiet``: end the turn without the error (hand off).  Never
-    raises; a failure is a decision not to resume."""
+    "system_content", "line", "retool"}``.  ``resume``: the choices and the
+    record's automatic steps were applied, send again; ``retool``: tools were
+    moved, rebuild the tool list first.  ``quiet``: end the turn without the
+    error (hand off).  Never raises; a failure is a decision not to resume."""
     record = chunk.get("recovery") if isinstance(chunk, dict) else None
     if not conversation_id or not isinstance(record, dict):
         yield {"type": DECISION, "resume": False, "quiet": False, "outcome": "no_record"}
@@ -316,7 +356,11 @@ async def hold_turn(conversation_id: Optional[str], conversation: List[Any],
     if outcome == "resume":
         try:
             new_system, summary = apply(conversation, system_content, hold.choices or {})
-            if summary["mutedTurns"] or summary["removedFiles"]:
+            taken, retool = apply_automatic(conversation_id, conversation, record,
+                                            project_root=project_root,
+                                            all_tools=all_tools, tools=tools)
+            summary["automatic"] = taken
+            if summary["mutedTurns"] or summary["removedFiles"] or taken:
                 from app.utils.handoff_prelude import pop_context_overflow
                 pop_context_overflow(conversation_id)
                 from app.utils import overflow_resend
@@ -324,9 +368,10 @@ async def hold_turn(conversation_id: Optional[str], conversation: List[Any],
                 overflow_resend.record_attempt(
                     conversation_id, int(last.get("iteration") or 0), int(last.get("tokens") or 0),
                     HOLD_RECOVERY + ":" + "+".join(
-                        k for k, v in (("mute", summary["mutedTurns"]),
-                                       ("files", summary["removedFiles"])) if v))
+                        [k for k, v in (("mute", summary["mutedTurns"]),
+                                        ("files", summary["removedFiles"])) if v] + taken))
                 decision.update(resume=True, system_content=new_system, summary=summary,
+                                retool=retool,
                                 line=_line(summary, int((hold.choices or {}).get("savedTokens") or 0)))
             else:
                 decision["outcome"] = outcome = "nothing_applied"

@@ -180,7 +180,7 @@ export const ContextRecoveryCardView: React.FC<Props> = (
                 {record.steps.length > 0 && (
                     <>
                         <Arrow />
-                        <Node kind="resent" title="Re-sent" detail={fmtTokens(baseTokens(record))} refused />
+                        <Node kind="resent" title="After these" detail={fmtTokens(baseTokens(record))} />
                     </>
                 )}
             </div>

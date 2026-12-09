@@ -4429,25 +4429,38 @@ class StreamingToolExecutor:
                                     # Mid-turn, on a turn a person sent: keep
                                     # the turn open while they choose on the
                                     # card, then apply the choice and re-send.
-                                    _ov_resume = _ov_quiet = False
+                                    _ov_resume = _ov_quiet = _ov_retool = False
                                     if (_ov_chunk and iteration > 0 and not unattended
                                             and not is_delegate and not self._background_turn):
                                         from app.utils import overflow_hold
                                         async for _hev in overflow_hold.hold_turn(
                                                 conversation_id, conversation, system_content, _ov_chunk,
                                                 cancel_requested=lambda: bool(_pending_feedback) or (
-                                                    cancel_event is not None and cancel_event.is_set())):
+                                                    cancel_event is not None and cancel_event.is_set()),
+                                                project_root=project_root,
+                                                all_tools=all_tools, tools=bedrock_tools):
                                             if _hev.get('type') == overflow_hold.DECISION:
                                                 _ov_resume = _hev['resume']
                                                 _ov_quiet = _hev['quiet']
                                                 if _ov_resume:
                                                     system_content = _hev['system_content']
+                                                    _ov_retool = bool(_hev.get('retool'))
                                                     yield track_yield({'type': 'text', 'content': _hev['line']})
                                             else:
                                                 yield _hev
                                     if _ov_resume:
                                         non_retryable_error_surfaced = False
                                         thinking_signature_retry_pending = True
+                                        if _ov_retool:
+                                            # The resume moved unused tools within reach.
+                                            (all_tools, bedrock_tools, builtin_tool_names,
+                                             internal_tool_names, optional_only_tools) = await self._load_and_prepare_tools(
+                                                extra_tools, tool_allowlist=tool_allowlist,
+                                                messages=messages, project_root=project_root,
+                                                conversation_id=conversation_id,
+                                                tool_denylist=tool_denylist,
+                                                unattended=unattended,
+                                            )
                                     elif not _ov_quiet:
                                         yield _ov_chunk or build_provider_error_chunk(
                                             stream_event.message,
