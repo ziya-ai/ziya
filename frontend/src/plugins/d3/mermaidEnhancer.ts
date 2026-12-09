@@ -14,6 +14,7 @@ import { withUnzoomedMeasureHost } from '../../utils/uiScale';
 import { flattenNestedClassGenerics } from './mermaidClassGenerics';
 import { escapeClassDiagramLabelSemicolons } from './mermaidClassSemicolons';
 import { collapseClassDiagramDoubleBraces, collapseErDiagramDoubleBraces } from './mermaidClassDoubleBraces';
+import { quoteRequirementReservedWords } from './mermaidRequirementReservedWords';
 import { escapeGanttTaskNameColons } from './mermaidGanttTaskColons';
 import { escapeStateLabelText } from './mermaidStateLabelText';
 import { quoteXychartAxisLabels } from './mermaidXychartAxisLabels';
@@ -2053,6 +2054,20 @@ export function initMermaidEnhancer(): void {
     priority: 500,
     diagramTypes: ['requirementDiagram']
   });
+
+  // Quote requirement-diagram names and free-text values that the grammar
+  // would lex as keywords (`type: test`, `id: high`, `element test {`).
+  // Runs after every other pass: requirement-master-fix (650) strips quotes
+  // from `id:` values, so the quoting has to be applied to the final text.
+  // The function checks the diagram header itself, hence '*'.
+  registerPreprocessor(
+    (definition: string): string => quoteRequirementReservedWords(definition),
+    {
+      name: 'requirement-reserved-word-quote',
+      priority: 2,
+      diagramTypes: ['*'],
+    }
+  );
 
   // Add preprocessor for journey diagrams
   registerPreprocessor(
