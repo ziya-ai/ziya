@@ -881,6 +881,48 @@ export function clampMermaidNodeLabels(definition: string): string {
     });
 }
 
+// Mermaid 12 lays graph diagrams out with ELK by default.  The layout is
+// chosen per diagram type from the dagre/ELK comparison
+// (scripts/mermaid_layout_eval.py): ELK won or tied on every state, flowchart
+// and ER spec; class diagrams gained nothing and grew taller.
+export const MERMAID_LAYOUT_BY_TYPE: Record<string, 'dagre' | 'elk'> = {
+    flowchart: 'elk',
+    graph: 'elk',
+    statediagram: 'elk',
+    classdiagram: 'dagre',
+    erdiagram: 'elk',
+    requirementdiagram: 'dagre',
+};
+
+/**
+ * The layout mermaid will actually use: a `%%{init: {"layout": ...}}%%`
+ * directive or a frontmatter `layout:` overrides the per-type default.
+ */
+export function effectiveMermaidLayout(definition: string, diagramType: string): string {
+    const init = definition.match(/%%\{\s*init\s*:[\s\S]*?["']?layout["']?\s*:\s*["']([\w.-]+)["']/i);
+    if (init) return init[1].toLowerCase();
+    const fm = definition.match(/^\s*---\s*\n([\s\S]*?)\n\s*---/);
+    const fmLayout = fm && fm[1].match(/^\s*layout\s*:\s*["']?([\w.-]+)/m);
+    if (fmLayout) return fmLayout[1].toLowerCase();
+    return MERMAID_LAYOUT_BY_TYPE[diagramType] ?? 'dagre';
+}
+
+/**
+ * Resolve once `el` is in the document, or after `maxFrames` animation frames.
+ *
+ * The D3 renderer can hand the plugin a container that is not attached yet
+ * (the headless /render page renders twice and re-parents).  Post-render
+ * steps that measure (viewBox trim, getComputedStyle font sizing, contrast)
+ * then see nothing.
+ */
+export async function waitUntilConnected(el: Element, maxFrames = 30): Promise<boolean> {
+    if (typeof requestAnimationFrame !== 'function') return el.isConnected;
+    for (let i = 0; i < maxFrames && !el.isConnected; i++) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+    return el.isConnected;
+}
+
 const SCALE_CONFIG = {
     TARGET_FONT_SIZE: 14,   // Target font size in pixels
     MIN_FONT_SIZE: 12,      // Minimum font size in pixels
@@ -1225,19 +1267,8 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
 
         // Mermaid 12 lays graph diagrams out with ELK and draws them in the
         // `neo` look by default.  Our post-render passes and goldens assume
-        // the classic look.  The layout is chosen per diagram type from the
-        // dagre/ELK comparison (scripts/mermaid_layout_eval.py): ELK won or
-        // tied on every state, flowchart and ER spec; class diagrams gained
-        // nothing and grew taller.  A per-diagram
-        // `%%{init: {"layout": ...}}%%` still overrides this.
-        const LAYOUT_BY_TYPE: Record<string, 'dagre' | 'elk'> = {
-            flowchart: 'elk',
-            graph: 'elk',
-            statediagram: 'elk',
-            classdiagram: 'dagre',
-            erdiagram: 'elk',
-            requirementdiagram: 'dagre',
-        };
+        // the classic look.  The layout comes from MERMAID_LAYOUT_BY_TYPE; a
+        // per-diagram `%%{init: {"layout": ...}}%%` still overrides it.
 
         // Create a guaranteed unique ID that won't conflict with other diagrams
         const containerId = container.id || container.className || 'mermaid';
@@ -1247,7 +1278,7 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
             startOnLoad: false,
             theme: isDarkMode ? 'dark' : 'default',
             look: 'classic',
-            layout: LAYOUT_BY_TYPE[diagramType] ?? 'dagre',
+            layout: MERMAID_LAYOUT_BY_TYPE[diagramType] ?? 'dagre',
             securityLevel: 'loose',
             // G-961e2c / D-425 (edge-count-over-500-refused-empty-svg): mermaid's
             // stock maxEdges=500 security cap makes any graph with more edges
@@ -1450,6 +1481,12 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
         const svgElement = wrapper.querySelector('svg');
         if (!svgElement) {
             throw new Error('Failed to get SVG element after rendering');
+        }
+
+        // Everything below measures the live SVG; see waitUntilConnected.
+        if (!svgElement.isConnected) {
+            const attached = await waitUntilConnected(svgElement);
+            console.info(`🔗 MERMAID-ATTACH: container was detached; attached=${attached}`);
         }
 
         // Trim the viewBox to the actual content bounding box.
@@ -1703,11 +1740,13 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
             setTimeout(fixGantt, 450);
         }
 
-        // POST-RENDER: Reroute skip edges that cut through intermediate nodes
-        // Mermaid/dagre draws feedback loops as straight lines through nodes;
-        // this replaces those paths with arced bezier curves.
+        // POST-RENDER: Reroute skip edges that cut through intermediate nodes.
+        // dagre draws feedback loops as straight lines through nodes; this
+        // replaces those paths with arced bezier curves.  ELK routes around
+        // nodes itself, and arcing its edges would strand their labels.
+        const rerouteApplies = effectiveMermaidLayout(rawDefinition, diagramType) === 'dagre';
         setTimeout(() => {
-            if (shouldRerouteEdges(svgElement)) {
+            if (rerouteApplies && shouldRerouteEdges(svgElement)) {
                 console.log('🔀 EDGE-REROUTE: Diagram qualifies for skip-edge rerouting');
                 const rerouteResult = rerouteSkipEdges(svgElement);
                 console.log('🔀 EDGE-REROUTE: Complete', {
