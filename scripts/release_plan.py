@@ -330,7 +330,8 @@ def triaged_paths(triage_dir, untracked=None, rejected=None,
     them as "verdict points at an already-committed entry", and every rerun
     stopped at the release gate with the same deferrals (runs
     cli-600cd44c2821 and cli-97476739fd29, 2026-11-18: 9 paths).  They go
-    to ``stale`` as well.
+    to ``stale`` as well.  So does an 'assign' or 'new_entry' on a path
+    whose working file was modified after the batch file was written.
 
     With ``root``, an 'exclude' on an untracked file that tracked code names
     (``referenced_by_tracked``) is rejected like an exclude on a tracked
@@ -353,6 +354,20 @@ def triaged_paths(triage_dir, untracked=None, rejected=None,
             last_commit[path] = int(out) if out.isdigit() else None
         t = last_commit[path]
         return t is not None and t > when
+
+    def edited_since(path, when):
+        # The working file is newer than the verdict: what is dirty now is
+        # not what the verdict judged.  The commit plan defers such a path
+        # as "stale verdict", so counting it as triaged left it deferred on
+        # every rerun (runs cli-ab9df4d0d7fc and cli-468cd2389e18,
+        # 2026-12-09: two test files edited after their batch).  A deleted
+        # path has no mtime and keeps its verdict.
+        if root is None:
+            return False
+        try:
+            return os.path.getmtime(os.path.join(root, path)) > when
+        except OSError:
+            return False
 
     def is_referenced(path):
         if root is None:
@@ -393,7 +408,8 @@ def triaged_paths(triage_dir, untracked=None, rejected=None,
                     continue
                 if v["disposition"] in ("assign", "new_entry") and (
                         (v["disposition"] == "assign" and v.get("entry_id") in committed_ids)
-                        or committed_since(v["path"], written)):
+                        or committed_since(v["path"], written)
+                        or edited_since(v["path"], written)):
                     old.add(v["path"])
                     continue
                 done.add(v["path"])

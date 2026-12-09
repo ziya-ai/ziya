@@ -158,6 +158,9 @@ def _commit(root, path, text, when):
     _git(root, "add", path)
     env = {**os.environ, "GIT_AUTHOR_DATE": f"@{when} +0000", "GIT_COMMITTER_DATE": f"@{when} +0000"}
     subprocess.run(["git", "commit", "-q", "-m", path], cwd=root, check=True, capture_output=True, env=env)
+    # The working file is as old as its commit: a verdict is also stale when
+    # the file was edited after it, and these tests date verdicts by hand.
+    os.utime(p, (when, when))
 
 
 def _verdicts(root, name, vs, mtime):
@@ -284,3 +287,33 @@ def test_a_committed_entrys_citation_no_longer_claims_a_dirty_path(tmp_path):
     assert "src/plot.ts" in ix["unclaimed"] and "src/plot.ts" not in ix["claimed"]
     assert ix["claimed"].get("src/open.ts") == "open-thing"      # an open entry still claims
     assert rp.build_index(str(root))["claimed"].get("src/plot.ts") == "shipped-thing"
+
+
+def test_a_verdict_older_than_an_uncommitted_edit_is_rebatched(tmp_path, capsys):
+    """Runs cli-ab9df4d0d7fc and cli-468cd2389e18 (2026-12-09): two test files
+    were edited after their batch and never committed.  The commit plan
+    deferred them as stale on every rerun while this command called them
+    triaged, so the release gate could not pass."""
+    root = _repo(tmp_path)
+    _commit(root, "t/edited.test.ts", "v1", 500)
+    _commit(root, "t/untouched.test.ts", "v1", 500)          # control
+    (root / "t/edited.test.ts").write_text("v2")
+    os.utime(root / "t/edited.test.ts", (2_000, 2_000))       # edited after the verdict
+    (root / "t/new.test.ts").write_text("v2")                 # untracked, same case
+    os.utime(root / "t/new.test.ts", (2_000, 2_000))
+    paths = ["t/edited.test.ts", "t/new.test.ts", "t/untouched.test.ts", "t/deleted.test.ts"]
+    (root / "ledger.json").write_text(json.dumps({"entry_index": {
+        "unclaimed": paths, "untracked": ["t/new.test.ts"], "entries": []}}))
+    _verdicts(root, "batch-1.json", [
+        {"path": p, "disposition": "new_entry", "draft_entry": "x"} for p in paths], 1_000)
+    out = _run(root, capsys)
+    assert [p for b in out["batches"] for p in b["paths"]] == ["t/edited.test.ts", "t/new.test.ts"]
+    assert out["stale_assigns"] == ["t/edited.test.ts", "t/new.test.ts"]
+    assert out["triaged"] == 2          # the untouched file and the deleted one keep theirs
+
+    # A verdict written after the edit counts again.
+    _verdicts(root, "batch-2.json", [
+        {"path": p, "disposition": "new_entry", "draft_entry": "x"}
+        for p in ("t/edited.test.ts", "t/new.test.ts")], 3_000)
+    out = _run(root, capsys)
+    assert out["batches"] == [] and out["triaged"] == 4
