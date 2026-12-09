@@ -1087,6 +1087,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from app.config.shell_config import get_default_shell_config
 from app.config.write_policy import WritePolicyManager
 from app.utils.process_utils import resolve_executable
+from app.utils.logging_utils import logger
 from app.config.scope_canonical import (
     is_env_scope_authorized, strip_escalations,
     SIG_ENV_KEY, SESSION_GRANT_ENV_KEY, SESSION_NONCE_ENV_KEY,
@@ -1367,19 +1368,22 @@ class ShellServer:
             _missing_commands(self.allowed_commands)
             if _IS_WINDOWS and _git_usr_bin() else frozenset())
 
-        print(f"Shell server starting with {len(self.safe_command_patterns)} allowed command patterns", file=sys.stderr)
+        # Start-up and per-verdict narration is DEBUG, through the logging
+        # system: this class is also built in-process (app/jobs/policy.py,
+        # app/shadow/policy.py), where a bare print lands on a terminal.
+        logger.debug("Shell server starting with %d allowed command patterns", len(self.safe_command_patterns))
         available_commands = ', '.join(sorted(set([p.split('_')[0] if '_' in p else p for p in self.safe_command_patterns.keys()])))
-        print(f"Available commands: {available_commands}", file=sys.stderr)
-        print(f"YOLO mode: {self.yolo_mode}", file=sys.stderr)
-        print(f"Git operations enabled: {self.git_operations_enabled}", file=sys.stderr)
-        print(f"Safe write paths: {self.wp_manager.policy.get('safe_write_paths', [])}", file=sys.stderr)
-        print(f"Write patterns: {self.wp_manager.policy.get('allowed_write_patterns', [])}", file=sys.stderr)
-        print(f"Interpreters: {self.wp_manager.policy.get('allowed_interpreters', [])}", file=sys.stderr)
+        logger.debug("Available commands: %s", available_commands)
+        logger.debug("YOLO mode: %s", self.yolo_mode)
+        logger.debug("Git operations enabled: %s", self.git_operations_enabled)
+        logger.debug("Safe write paths: %s", self.wp_manager.policy.get('safe_write_paths', []))
+        logger.debug("Write patterns: %s", self.wp_manager.policy.get('allowed_write_patterns', []))
+        logger.debug("Interpreters: %s", self.wp_manager.policy.get('allowed_interpreters', []))
         if _IS_WINDOWS:
-            print(f"Git for Windows tools: {_git_usr_bin() or 'not found'}", file=sys.stderr)
+            logger.debug("Git for Windows tools: %s", _git_usr_bin() or 'not found')
             if self._unavailable:
-                print("Allowed but not installed (left out of the tool description): "
-                      f"{', '.join(sorted(self._unavailable))}", file=sys.stderr)
+                logger.debug("Allowed but not installed (left out of the tool description): %s",
+                             ', '.join(sorted(self._unavailable)))
         
     def _timeout_bounds(self, task_scope: Any) -> tuple:
         """Return ``(default, ceiling)`` seconds for one shell call.
@@ -1447,7 +1451,7 @@ class ShellServer:
             tokens = shlex.split(expanded)
         except ValueError as e:
             # Malformed quoting — fall back to naive whitespace split
-            print(f"shlex.split failed ({e}), falling back to split()", file=sys.stderr)
+            logger.debug("shlex.split failed (%s), falling back to split()", e)
             tokens = expanded.split()
         tokens = [_restore_escaped_expansions(t) for t in tokens]
 
@@ -2602,26 +2606,26 @@ class ShellServer:
                 import os as _os
                 first_basename = _os.path.basename(first_word) if first_word else ''
                 if first_word in always_blocked or first_basename in always_blocked:
-                    print(f"YOLO mode: '{first_word}' is in always_blocked list", file=sys.stderr)
+                    logger.debug("YOLO mode: '%s' is in always_blocked list", first_word)
                     return False, f"'{first_word}' is in the always-blocked list"
-            print(f"YOLO mode: allowing '{command[:80]}'", file=sys.stderr)
+            logger.debug("YOLO mode: allowing '%s'", command[:80])
             return True, ""
         
         # Split by shell operators and validate each segment
         segments = self._split_by_shell_operators(command)
         
         if not segments:
-            print(f"Command parsing resulted in no segments", file=sys.stderr)
+            logger.debug("Command parsing resulted in no segments")
             return False, "Command parsing produced no segments"
         
-        print(f"Command split into {len(segments)} segment(s)", file=sys.stderr)
+        logger.debug("Command split into %d segment(s)", len(segments))
         
         # Validate each segment
         for i, (operator, cmd_segment) in enumerate(segments):
             if i > 0:
-                print(f"Validating segment {i} after operator '{operator}': '{cmd_segment}'", file=sys.stderr)
+                logger.debug("Validating segment %d after operator '%s': '%s'", i, operator, cmd_segment)
             else:
-                print(f"Validating segment {i}: '{cmd_segment}'", file=sys.stderr)
+                logger.debug("Validating segment %d: '%s'", i, cmd_segment)
 
             # Peel leading ``VAR=value`` assignments so the underlying
             # command is what gets matched against the allowlist.  Reject
@@ -2637,7 +2641,7 @@ class ShellServer:
             if path_reason:
                 return False, path_reason
             if peeled_segment != cmd_segment:
-                print(f"Peeled env prefix; validating: '{peeled_segment}'", file=sys.stderr)
+                logger.debug("Peeled env prefix; validating: '%s'", peeled_segment)
                 cmd_segment = peeled_segment
 
             # Unquote / PATH-resolve the command word BEFORE the guards
@@ -2646,7 +2650,7 @@ class ShellServer:
             normalized_segment, shown_word = _normalize_command_word(
                 cmd_segment, self._model_writable)
             if normalized_segment != cmd_segment:
-                print(f"Normalized command word; validating: '{normalized_segment}'", file=sys.stderr)
+                logger.debug("Normalized command word; validating: '%s'", normalized_segment)
                 cmd_segment = normalized_segment
 
             # Block high-risk AWS CLI subcommands (IAM/STS role escalation,
@@ -2692,10 +2696,10 @@ class ShellServer:
                 # before the backtick findall, so backtick substitutions
                 # were never actually validated here.
                 for sub_cmd in _extract_command_substitutions(cmd_segment):
-                    print(f"Validating command substitution: '{sub_cmd}'", file=sys.stderr)
+                    logger.debug("Validating command substitution: '%s'", sub_cmd)
                     sub_ok, _sub_reason = self.is_command_allowed(sub_cmd, _cmd_vars)
                     if not sub_ok:
-                        print(f"Command substitution '{sub_cmd}' is not allowed", file=sys.stderr)
+                        logger.debug("Command substitution '%s' is not allowed", sub_cmd)
                         first_word = sub_cmd.strip().split()[0] if sub_cmd.strip() else sub_cmd
                         return False, f"'{first_word}' (in command substitution) is not allowed"
             
@@ -2706,7 +2710,7 @@ class ShellServer:
             for pattern_name, pattern in self.safe_command_patterns.items():
                 try:
                     if re.match(pattern, cmd_segment, re.IGNORECASE | re.DOTALL):
-                        print(f"Segment '{cmd_segment}' matched pattern '{pattern_name}'", file=sys.stderr)
+                        logger.debug("Segment '%s' matched pattern '%s'", cmd_segment, pattern_name)
                         segment_allowed = True
                         break
                 except re.error as e:
@@ -2714,7 +2718,7 @@ class ShellServer:
                     continue
             
             if not segment_allowed:
-                print(f"Segment '{cmd_segment}' did not match any allowed patterns", file=sys.stderr)
+                logger.debug("Segment '%s' did not match any allowed patterns", cmd_segment)
                 first_word = shown_word or (
                     cmd_segment.strip().split()[0] if cmd_segment.strip() else cmd_segment)
                 # Slice B: a per-task ``shell_commands`` grant is additive over
@@ -2730,7 +2734,7 @@ class ShellServer:
                 if (first_word not in always_blocked
                         and first_basename not in always_blocked
                         and self.write_checker._task_scope_grants_command(cmd_segment)):
-                    print(f"Segment '{cmd_segment}' allowed by task-scope grant", file=sys.stderr)
+                    logger.debug("Segment '%s' allowed by task-scope grant", cmd_segment)
                     continue
                 # Defense-in-depth: never surface a meta-pattern key as if
                 # it were a command name.  If the model somehow sent the
@@ -2753,7 +2757,7 @@ class ShellServer:
                 return False, f"'{first_word}' is not allowed"
         
         # All segments are valid
-        print(f"All {len(segments)} segments validated successfully", file=sys.stderr)
+        logger.debug("All %d segments validated successfully", len(segments))
         return True, ""
         
     
