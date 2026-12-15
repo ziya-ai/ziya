@@ -873,8 +873,24 @@ class RetryingChatBedrock(Runnable):
                 break  # Success, exit retry loop
                 
             except Exception as e:  # Intentionally broad: retry loop triages multiple error types
-                # ClientError, throttling, validation, token limits all handled below
-                # ClientError has its own handler below — re-raise so it's caught there
+                # This clause catches every exception, so the ClientError and
+                # generic handlers after it never run: nothing was retried here,
+                # and a throttled request failed on its first try.  Retry what
+                # sending the request again can cure (throttling, timeouts,
+                # dropped connections, 5xx; app/utils/infra_errors.retryable_kind),
+                # and only before anything has streamed, so no chunk is sent twice.
+                from app.utils.infra_errors import retryable_kind
+                kind = retryable_kind(e)
+                if (kind and attempt < max_retries - 1
+                        and not processing_context.get("streaming_started")):
+                    retry_delay = (throttling_base_delay * (2 ** attempt) if kind == "throttling"
+                                   else 1.0 * (2 ** attempt))
+                    logger.info(f"{kind}: retrying astream in {retry_delay} s "
+                                f"(attempt {attempt + 1}/{max_retries})")
+                    await asyncio.sleep(retry_delay)
+                    continue
+                # A ClientError that is not retried propagates to the caller,
+                # as it did before.
                 if isinstance(e, ClientError):
                     raise
 

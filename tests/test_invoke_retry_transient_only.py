@@ -210,6 +210,150 @@ def test_judge_raises_a_permanent_model_error_at_once(judge):
     assert state["calls"] == 1
 
 
+# -- RetryingChatBedrock.astream ------------------------------------------------
+# The LangChain stream path (reached only by an endpoint the provider factory
+# cannot build; every configured endpoint streams directly).  Its first
+# ``except Exception`` catches everything, so the throttling and "retrying in"
+# branches below it never run: one model call per turn, whatever the error.
+# Pinned so that reordering those handlers cannot start retrying a rejected
+# request.
+
+class _StreamModel:
+    def __init__(self, *errors):
+        self.errors = list(errors)
+        self.calls = 0
+
+    async def astream(self, *a, **k):
+        from langchain_core.messages import AIMessageChunk
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        yield AIMessageChunk(content="ok")
+
+
+def _astream(model, monkeypatch):
+    import asyncio
+    import app.agents.agent as agent
+    from langchain_core.messages import HumanMessage
+    slept = []
+
+    async def no_sleep(s):
+        slept.append(s)
+
+    async def run():
+        out = []
+        async for chunk in agent.RetryingChatBedrock(model).astream([HumanMessage(content="hi")]):
+            out.append(str(getattr(chunk, "content", chunk)))
+        return out
+
+    real = asyncio.sleep
+    monkeypatch.setattr(agent.asyncio, "sleep", no_sleep)
+    try:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(run()), slept
+        finally:
+            loop.close()
+    finally:
+        monkeypatch.setattr(agent.asyncio, "sleep", real)
+
+
+def test_astream_streams_a_clean_answer(monkeypatch):
+    model = _StreamModel()
+    out, slept = _astream(model, monkeypatch)
+    assert out == ["ok"] and model.calls == 1 and slept == []
+
+
+@pytest.mark.parametrize("error", [
+    _client_error("ValidationException", 400),
+    _client_error("AccessDeniedException", 403),
+])
+def test_astream_sends_a_rejected_request_once(monkeypatch, error):
+    model = _StreamModel(error)
+    with pytest.raises(type(error)):
+        _astream(model, monkeypatch)
+    assert model.calls == 1
+
+
+def test_astream_reports_a_wrapped_error_as_a_chunk_without_a_second_call(monkeypatch):
+    model = _StreamModel(ValueError("Error raised by bedrock service: ValidationException: bad"))
+    out, slept = _astream(model, monkeypatch)
+    assert model.calls == 1 and slept == []
+    assert len(out) == 1 and '"error"' in out[0]
+
+
+# -- RetryingChatBedrock.astream -----------------------------------------------
+# Its first ``except Exception`` caught everything, so the throttling and
+# retry branches after it never ran: a throttled request failed on its first
+# try, and nothing was retried.
+
+class _ScriptedStream:
+    def __init__(self, *errors, fail_after_chunk=None):
+        self.errors = list(errors)
+        self.calls = 0
+        self.fail_after_chunk = fail_after_chunk
+
+    async def astream(self, *a, **k):
+        from langchain_core.messages import AIMessageChunk
+        self.calls += 1
+        if self.fail_after_chunk is not None and self.calls == 1:
+            yield AIMessageChunk(content="partial")
+            raise self.fail_after_chunk
+        if self.errors:
+            raise self.errors.pop(0)
+        yield AIMessageChunk(content="answer")
+
+
+@pytest.fixture
+def async_sleeps(monkeypatch):
+    import app.agents.agent as agent
+    seen = []
+
+    async def fake(s):
+        seen.append(s)
+    monkeypatch.setattr(agent.asyncio, "sleep", fake)
+    return seen
+
+
+def _run_astream(model):
+    import asyncio
+    from langchain_core.messages import HumanMessage
+    from app.agents.agent import RetryingChatBedrock
+
+    async def go():
+        out = []
+        async for c in RetryingChatBedrock(model).astream([HumanMessage(content="hi")]):
+            out.append(str(getattr(c, "content", c)))
+        return out
+    return asyncio.run(go())
+
+
+def test_astream_retries_throttling_with_its_backoff(async_sleeps):
+    m = _ScriptedStream(_client_error("ThrottlingException", 429), _client_error("ThrottlingException", 429))
+    assert _run_astream(m) == ["answer"]
+    assert m.calls == 3 and async_sleeps == [5, 10]
+
+
+def test_astream_retries_a_dropped_connection(async_sleeps):
+    m = _ScriptedStream(ConnectionError("Connection reset by peer"))
+    assert _run_astream(m) == ["answer"]
+    assert m.calls == 2 and async_sleeps == [1.0]
+
+
+def test_astream_raises_a_validation_error_at_once(async_sleeps):
+    from botocore.exceptions import ClientError
+    m = _ScriptedStream(_client_error("ValidationException", 400))
+    with pytest.raises(ClientError):
+        _run_astream(m)
+    assert m.calls == 1 and async_sleeps == []
+
+
+def test_astream_does_not_retry_after_something_streamed(async_sleeps):
+    m = _ScriptedStream(fail_after_chunk=ConnectionError("Connection reset by peer"))
+    out = _run_astream(m)
+    assert out[0] == "partial" and m.calls == 1 and async_sleeps == []
+
+
 # -- the lint that found them ----------------------------------------------------
 
 @pytest.mark.parametrize("path", ["app/agents/agent.py", "scripts/memory_quality_score.py"])
