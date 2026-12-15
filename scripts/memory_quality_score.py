@@ -445,7 +445,9 @@ async def judge_conversation(
     Returns (judgment, covering_map) where judgment has the boolean lists
     consumed by compute_conversation_dims (minus 'retrievable', added later)
     and covering_map maps golden index -> covering produced index.
-    Raises RuntimeError if the judge cannot be parsed after retries.
+    Raises RuntimeError if the judge call fails permanently, fails
+    transiently on every attempt, or returns JSON that does not parse;
+    re-raises a non-transient ServiceInfraError.
     """
     from app.services.model_resolver import call_service_model
 
@@ -470,7 +472,13 @@ async def judge_conversation(
         "anything in the transcript above."
     )
 
-    last_err: Optional[str] = None
+    # Only the model call is retried, and only for a transient failure
+    # (throttling, timeout, connection, 5xx).  An answer that does not parse
+    # is not: at temperature 0 the same request returns the same text.  A
+    # ServiceInfraError (an outage; a BaseException) that is not transient,
+    # such as an expired credential, is re-raised as it is so the caller
+    # does not take it for a bad judgment.
+    from app.utils.infra_errors import ServiceInfraError, retryable_kind
     for attempt in range(max_retries + 1):
         try:
             raw = await call_service_model(
@@ -480,13 +488,22 @@ async def judge_conversation(
                 max_tokens=2048,
                 temperature=0.0,
             )
+        except BaseException as e:  # noqa: BLE001 -- ServiceInfraError is a BaseException
+            if not isinstance(e, (Exception, ServiceInfraError)):
+                raise                                # cancellation, KeyboardInterrupt
+            if not retryable_kind(e) or attempt >= max_retries:
+                if isinstance(e, ServiceInfraError):
+                    raise
+                raise RuntimeError(f"judge call failed after {attempt + 1} attempt(s): "
+                                   f"{type(e).__name__}: {str(e)[:160]}") from e
+            await asyncio.sleep(1.0 * (2 ** attempt))
+            continue
+        try:
             parsed = json.loads(_strip_fences(raw))
-            return _parse_judgment(parsed, g, p)
-        except Exception as e:  # noqa: BLE001
-            last_err = f"{type(e).__name__}: {str(e)[:160]}"
-            if attempt < max_retries:
-                await asyncio.sleep(1.0)
-    raise RuntimeError(f"judge failed after {max_retries + 1} attempts: {last_err}")
+        except ValueError as e:
+            raise RuntimeError(f"judge returned unparseable JSON: {e}") from e
+        return _parse_judgment(parsed, g, p)
+    raise RuntimeError("judge failed: no attempt was made")  # max_retries < 0
 
 
 def _parse_judgment(parsed: Dict[str, Any], g: int, p: int

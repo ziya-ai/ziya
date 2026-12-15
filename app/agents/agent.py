@@ -1318,9 +1318,7 @@ class RetryingChatBedrock(Runnable):
                 
                 return response
                 
-            except Exception as e:  # Intentionally broad: provider invoke retry with error classification
-                # Handles retries and errors — throttling, validation, auth all triaged below
-                # Handle retries and errors
+            except Exception as e:  # noqa: BLE001 -- classified below; only a transient failure is retried
                 error_str = str(e)
                 logger.error(f"Error in invoke (attempt {attempt+1}/{max_retries}): {error_str}")
                 
@@ -1355,39 +1353,26 @@ class RetryingChatBedrock(Runnable):
                     else:
                         logger.error(f"Input (non-list): {formatted_input}")
                 
-                # Handle throttling with proper backoff
-                if "ThrottlingException" in error_str or "Too many requests" in error_str or "Too many tokens" in error_str:
-                    if attempt < max_retries - 1:
-                        # Throttling-specific backoff: 5s, 10s, 20s, 40s
-                        if attempt == 0:
-                            retry_delay = 5.0
-                        elif attempt == 1:
-                            retry_delay = 10.0
-                        elif attempt == 2:
-                            retry_delay = 20.0
-                        else:
-                            retry_delay = 40.0
-                        
-                        logger.info(f"Throttling detected, retrying in {retry_delay} seconds (attempt {attempt + 1}/{max_retries})")
-                        time.sleep(retry_delay)
-                        continue
-                    else:
-                        # Simple error response for frontend
-                        error_message = {
-                            "error": "⚠️ AWS rate limit exceeded. Please wait a moment and try again.",
-                            "type": "throttling"
-                        }
-                        # Let this fall through to the final error handling
-
-                if attempt < max_retries - 1:
-                    # For non-throttling errors, use shorter backoff
-                    retry_delay = 1.0 * (2 ** attempt)  # 1s, 2s, 4s for other errors
-                    logger.info(f"Retrying in {retry_delay} seconds...")
-                    time.sleep(retry_delay)
-                else:
-                    # Last attempt failed, raise the exception
+                # Retry only what sending the same request again can cure
+                # (app/utils/infra_errors.retryable_kind, built on infra_kind):
+                # throttling, timeouts, dropped connections, 5xx.  A rejected
+                # request (validation, access denied, context too long, an
+                # expired credential) is raised at once; it used to be sent
+                # four times, 1 s / 2 s / 4 s apart, before it was raised.
+                from app.utils.infra_errors import retryable_kind
+                kind = retryable_kind(e)
+                if not kind:
+                    logger.error(f"Not retrying {type(e).__name__}: the request was rejected")
+                    raise
+                if attempt >= max_retries - 1:
                     logger.error(f"All {max_retries} attempts failed")
                     raise
+                if kind == "throttling":
+                    retry_delay = throttling_base_delay * (2 ** attempt)  # 5s, 10s, 20s
+                else:
+                    retry_delay = 1.0 * (2 ** attempt)  # 1s, 2s, 4s
+                logger.info(f"{kind}: retrying in {retry_delay} seconds (attempt {attempt + 1}/{max_retries})")
+                time.sleep(retry_delay)
 
 class LazyLoadedModel:
     def __init__(self):

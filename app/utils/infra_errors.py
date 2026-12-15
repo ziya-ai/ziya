@@ -337,6 +337,91 @@ def infra_kind_text(text: Optional[str]) -> str:
     return "connection_error"
 
 
+# -- retrying one provider call -----------------------------------------------
+# ``retryable_kind`` is for a loop that sends the SAME request again.  It is
+# ``infra_kind`` (the one outage classifier) minus the outage a retry cannot
+# fix (an expired or refused credential), plus server errors, which
+# ``infra_kind`` does not name because botocore reports them as a plain
+# ``ClientError``.  A request the provider rejected (validation, access
+# denied, context too long, any other 4xx) is permanent: sending it again
+# gets the same answer, after the backoff.
+RETRYABLE_KINDS = frozenset({"throttling", "timeout", "connection_error",
+                             "transient_service_error"})
+# ClientError codes.  The server-error ones match the streaming path's
+# ``is_transient`` list (StreamingToolExecutor._classify_and_handle_error).
+_SERVER_ERROR_CODES = frozenset({
+    "InternalServerException", "InternalServerError", "InternalFailure",
+    "ServiceUnavailableException", "ServiceUnavailable", "ModelNotReadyException",
+    "ModelStreamErrorException",
+})
+_THROTTLE_CODES = frozenset({"ThrottlingException", "Throttling", "TooManyRequestsException"})
+_PERMANENT_CODES = frozenset({
+    "ValidationException", "AccessDeniedException", "ResourceNotFoundException",
+    "UnrecognizedClientException", "ExpiredTokenException", "ExpiredToken",
+    "InvalidSignatureException", "BadRequestException",
+})
+# The same, when the error has been reduced to text (LangChain wraps the
+# ClientError in a ValueError; a provider SDK may not carry a code).
+_PERMANENT_TEXT = re.compile(
+    r"ValidationException|AccessDeniedException|ResourceNotFoundException|"
+    r"\bbad request\b|input is too long|prompt is too long|too many input tokens|"
+    r"context length|maximum context|context window", re.I)
+_SERVER_ERROR_TEXT = re.compile(
+    r"internalServerException|ServiceUnavailableException|"
+    r"The system encountered an unexpected error|Bedrock returned an empty response|"
+    r"modelStreamErrorException|Model produced invalid sequence", re.I)
+
+
+def _status_and_code(exc: BaseException):
+    resp = getattr(exc, "response", None)
+    code = status = None
+    if isinstance(resp, dict):
+        code = (resp.get("Error") or {}).get("Code")
+        status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return code, (status if isinstance(status, int) else None)
+
+
+def retryable_kind(exc: Optional[BaseException]) -> str:
+    """The kind of a failure that sending the same request again may cure
+    (one of ``RETRYABLE_KINDS``), or ``""`` for a permanent one.
+
+    The cause chain is read link by link for a provider error code or HTTP
+    status, which decide.  Failing that, the text: a rejection is permanent
+    even if it also says "timed out"; then the server-error markers; then
+    ``infra_kind``, whose ``authentication_error`` is not retryable.
+    """
+    if exc is None:
+        return ""
+    seen, link, texts = set(), exc, []
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        # A request that aged out before the provider accepted it is a 403
+        # InvalidSignatureException, and is sent again (as on the streaming path).
+        if is_provider_timeout_text(str(link)):
+            return "timeout"
+        code, status = _status_and_code(link)
+        if code in _THROTTLE_CODES or status == 429:
+            return "throttling"
+        if code in _SERVER_ERROR_CODES or (status is not None and status >= 500):
+            return "transient_service_error"
+        if code in _PERMANENT_CODES or (status is not None and 400 <= status < 500
+                                        and status != 408):
+            return ""
+        if status == 408:
+            return "timeout"
+        texts.append(f"{type(link).__name__}: {link}")
+        link = link.__cause__ or link.__context__
+    text = "\n".join(texts)
+    if authorization_denial(text) or _PERMANENT_TEXT.search(text):
+        return ""
+    if _SERVER_ERROR_TEXT.search(text):
+        return "transient_service_error"
+    kind = infra_kind(exc)
+    return kind if kind in RETRYABLE_KINDS else ""
+
+
 class ServiceInfraError(BaseException):
     """A service-model or embedding call failed for an infrastructure reason.
 
