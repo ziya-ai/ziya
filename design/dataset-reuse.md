@@ -111,8 +111,10 @@ Rules for by-reference datasets:
   `None` stays numeric and `IS NULL` counts them. Pass 9 left DuckDB's default (the empty field only), which made
   such a column text [integration F2].
 - **Types a query sees** (`dataset_io.inspect_file`): DuckDB's detection over the whole file, with two rules on
-  top. A JSON column whose values are all scalars (a number in one row, a string in another) is text: as `JSON` the
-  value kept its quotes and `LIKE '2026-1%'` matched 0 rows where it matched 1,129. A timestamp with a zone, in any
+  top. A JSON column is `JSON` only when every value is an object or array; one that holds any plain value (a number
+  in one row, a string or an object in another) is text: as `JSON` the value kept its quotes and `LIKE '2026-1%'`
+  matched 0 rows where it matched 1,129 (reader validation 2026-12-15 found 29 such columns that also held objects,
+  in 4 of 128 real files; `.ziya/reader-validation-1215/`). A timestamp with a zone, in any
   format, is a UTC `TIMESTAMP`: CSV and Parquet gave `TIMESTAMP WITH TIME ZONE` and JSONL `TIMESTAMP`, which the
   join macros treat as two type families, and a JSON column read back as `TIMESTAMP` dropped its offset. A date is
   `DATE`, an epoch number stays a number, a column with no value is `VARCHAR`.

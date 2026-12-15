@@ -115,12 +115,54 @@ def test_a_json_column_of_scalars_is_text_so_like_matches(root):
     assert {c["name"]: c["type"] for c in ref["columns"]}["v"] == "VARCHAR"
 
 
-def test_a_json_column_holding_objects_stays_json(root):
-    rows = [{"v": {"k": 1}}, {"v": 5}]
+def test_a_json_column_holding_only_objects_and_arrays_stays_json(root):
+    rows = [{"v": {"k": 1}}, {"v": [1, 2]}, {"v": None}]
     (root / "o.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    out = _analyze(root, "SELECT count(*) AS n FROM t WHERE json_type(v) = 'OBJECT'",
-                   {"t": "o.jsonl"})
-    assert out.get("rows") == [{"n": 1}], out
+    out = _analyze(root, "SELECT count(*) FILTER (WHERE json_type(v) = 'OBJECT') AS n, "
+                         "max(v->>'k') AS k FROM t", {"t": "o.jsonl"})
+    assert out.get("rows") == [{"n": 1, "k": "1"}], out
+    ref = ds.load_meta(out["lineage"]["inputs"][0]["id"])
+    assert {c["name"]: c["type"] for c in ref["columns"]}["v"] == "JSON"
+
+
+def test_a_json_column_mixing_objects_and_strings_is_text(root):
+    # Real shape (netrel-daily evidence.jsonl, source_max_ts: 1,930 strings,
+    # 134 numbers, 71 objects).  Kept as JSON because of the objects, every
+    # string carried its quotes: LIKE '2026-1%' matched 0 rows where the
+    # pandas route matched 1,129, substr/length counted the quotes, and
+    # nothing said so.  As text the strings read as written and the objects
+    # are their JSON text, which TRY_CAST(v AS JSON)->>'a' reads (the form
+    # the analyze description gives).
+    rows = [{"v": "2026-10-26T05:59:59Z"}, {"v": "2026-11-02T00:00:00Z"},
+            {"v": {"a": "x"}}, {"v": 1792994399993}, {"v": None}]
+    (root / "mx.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = _analyze(root, "SELECT count(*) FILTER (WHERE v LIKE '2026-1%') AS n, "
+                         "max(length(v)) FILTER (WHERE v LIKE '2026%') AS len, "
+                         "max(TRY_CAST(v AS JSON)->>'a') AS a FROM t",
+                   {"t": "mx.jsonl"})
+    assert out.get("rows") == [{"n": 2, "len": 20, "a": "x"}], out
+    ref = ds.load_meta(out["lineage"]["inputs"][0]["id"])
+    assert {c["name"]: c["type"] for c in ref["columns"]}["v"] == "VARCHAR"
+
+
+def test_text_compared_with_a_number_rounds_as_the_analyze_description_says(root):
+    # The one silent difference left on the real files (pricelist.jsonl,
+    # usd = 1: 137 by the pandas route, 1,223 in place) is DuckDB's implicit
+    # cast, not the reader: prices written as JSON strings stay text.  This
+    # pins the behaviour the description warns about, and the description.
+    from app.mcp.tools.dataset_tools import AnalyzeTool
+    rows = [{"usd": "0.5"}, {"usd": "1.49"}, {"usd": "1"}, {"usd": "2"}]
+    (root / "p.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    eq = _analyze(root, "SELECT count(*) AS n FROM t WHERE usd = 1", {"t": "p.jsonl"})
+    assert eq.get("rows") == [{"n": 3}], eq                  # 0.5, 1.49 and 1: no error
+    gt = _analyze(root, "SELECT count(*) AS n FROM t WHERE usd > 0", {"t": "p.jsonl"})
+    assert gt.get("error") and gt.get("kind") == "binder", gt
+    ok = _analyze(root, "SELECT count(*) AS n FROM t WHERE TRY_CAST(usd AS DOUBLE) = 1",
+                  {"t": "p.jsonl"})
+    assert ok.get("rows") == [{"n": 1}], ok
+    desc = AnalyzeTool().description
+    assert "'1.49' = 1 is true" in desc and "< and > refuse" in desc
+    assert "TRY_CAST(col AS DOUBLE)" in desc and "TRY_CAST(col AS JSON)->>'key'" in desc
 
 
 def test_zoned_times_are_utc_timestamps_in_every_format(root):

@@ -37,6 +37,7 @@ formatter keep it independent of the interpreter's (Python 3.10's
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -313,6 +314,14 @@ def normalize_cover(raw: Any, *, now_us: Optional[int], has_time: bool = True,
     if not isinstance(raw, dict):
         raise CoverError("bad_cover", "cover must be an object {t0, t1, entities, provisional}.")
     unknown = sorted(set(raw) - _COVER_FIELDS)
+    if unknown == ["windows"] and isinstance(raw.get("windows"), list):
+        # A missing/covered item of a search reply sent back as a cover: the
+        # small tier did this in 3 of 3 round-3 answers (.ziya/data-reuse/round3).
+        ws = [w for w in raw["windows"] if isinstance(w, (list, tuple)) and len(w) == 2]
+        example = [{"t0": w[0], "t1": w[1], "entities": raw.get("entities")} for w in ws[:3]]
+        raise CoverError("bad_cover", "cover has windows: that is the shape of a missing or covered "
+                                      "item in a reply, not of a cover. Send one cover per window, as a "
+                                      f"list: {json.dumps(example)}. Nothing was stored.")
     if unknown:
         raise CoverError("bad_cover", f"cover has unknown field(s) {unknown}; the fields are "
                                       "t0, t1, entities, provisional.")

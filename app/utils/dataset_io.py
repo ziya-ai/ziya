@@ -223,9 +223,10 @@ def inspect_file(con, path: Path, fmt: str) -> Dict[str, Any]:
     ``columns`` is ``[{name, type, read_type?}]``: ``type`` is what a query
     sees, ``read_type`` (when different) what the file is parsed as.  Two
     rules on top of DuckDB's detection, both measured on real files
-    (``.ziya/data-reuse/round2/integration.md`` F2): a JSON column whose
-    values are all scalars is text (as JSON, ``LIKE '2026-1%'`` matched
-    nothing because the value carries its quotes), and a timestamp with a
+    (``.ziya/data-reuse/round2/integration.md`` F2): a JSON column is JSON
+    only when every value is an object or array, and otherwise text (as
+    JSON, ``LIKE '2026-1%'`` matched nothing because the value carries its
+    quotes), and a timestamp with a
     zone is a UTC ``TIMESTAMP``, so every dataset gives times one type and
     the join macros see one type family.
     """
@@ -250,10 +251,19 @@ def inspect_file(con, path: Path, fmt: str) -> Dict[str, Any]:
     json_cols = [n for n, t in raw if t.upper() == "JSON"]
     nested: set = set()
     if json_cols:
-        q = ", ".join(f"count(*) FILTER (WHERE json_type({qident(n)}) IN ('OBJECT', 'ARRAY'))"
-                      for n in json_cols)
+        # JSON only when every value is an object or array.  A column that
+        # mixes them with plain values is text: as JSON each string kept its
+        # quotes, so LIKE, substr and length gave a different answer with no
+        # error (reader validation 2026-12-15: 31 such columns in 4 of 128
+        # real files).  As text an object is its JSON text, which ``->>``
+        # still reads where ``json_valid`` holds.
+        q = ", ".join(
+            f"count(*) FILTER (WHERE json_type({qident(n)}) IN ('OBJECT', 'ARRAY')), "
+            f"count(*) FILTER (WHERE json_type({qident(n)}) NOT IN ('OBJECT', 'ARRAY', 'NULL'))"
+            for n in json_cols)
         counts = con.execute(f"SELECT {q} FROM {src}").fetchone()
-        nested = {n for n, k in zip(json_cols, counts) if k}
+        nested = {n for i, n in enumerate(json_cols)
+                  if counts[2 * i] and not counts[2 * i + 1]}
     cols: List[Dict[str, str]] = []
     for n, t in raw:
         if t.upper() == "JSON" and n not in nested:

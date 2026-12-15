@@ -7,6 +7,24 @@ POSTs ``body`` as JSON to ``$ZIYA_DATASET_URL/<call>``, with the header
 is one of: register, append, coverage, missing, search.  ``ziya_datasets(
 "entity-sets/<name>", _method="GET", version=2)`` reads a saved entity set.
 
+The body of each call is the arguments of the tool of the same name, and the
+reply is that tool's reply:
+
+- ``missing``: ``name, t0, t1, entities`` -> ``{missing, covered, provisional,
+  covered_fraction, known, id, name}``.
+- ``search``: the arguments of ``dataset_search`` -> ``{total, hits}``; a hit
+  carries ``covered``, ``missing`` and ``provisional`` like the reply above.
+- ``append``: the arguments of ``dataset_append`` (``path`` or ``records``) ->
+  ``{rows_added, rows_replaced, rows_removed, row_count, covers, ...}``.
+- ``register``: ``path`` (and ``name``, ``label``) -> ``{id, name, row_count}``.
+- ``coverage``: ``name`` -> what the dataset holds, per partition.
+
+``covered``, ``missing`` and ``provisional`` are lists of ``{"entities": [...],
+"windows": [[t0, t1], ...]}``.  A cover you send is ``{"t0", "t1",
+"entities"}``: to record a fetch of a missing item, send one cover per window,
+``{"t0": w[0], "t1": w[1], "entities": item["entities"]}``.  An empty
+``missing`` list means nothing in the request has to be fetched.
+
 - Returns None when there is no Ziya (ZIYA_DATASET_URL is not set) or it did
   not answer.
 - Returns the reply when it did; a refused call is

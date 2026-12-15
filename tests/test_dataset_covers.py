@@ -267,6 +267,26 @@ def test_one_write_may_carry_several_covers(monkeypatch):
     assert e.value.code == "bad_cover" and "2" in str(e.value)
 
 
+def test_a_missing_item_sent_as_a_cover_is_refused_with_the_covers_to_send():
+    # Round-3 usability: haiku copied dataset_search's missing items
+    # ({entities, windows}) into cover in 3 of 3 answers.  The refusal names
+    # the covers to send, and those covers are accepted (the seam).
+    item = {"entities": ["web-03", "web-04"],
+            "windows": [["2026-12-01T00:00:00Z", "2026-12-03T00:00:00Z"],
+                        ["2026-12-04T00:00:00Z", "2026-12-05T00:00:00Z"]]}
+    with pytest.raises(C.CoverError) as e:
+        C.normalize_covers([item], now_us=NOW)
+    msg = str(e.value)
+    assert e.value.code == "bad_cover" and "Send one cover per window" in msg
+    suggested = json.loads(msg[msg.index("["):msg.rindex("]") + 1])
+    covers = C.normalize_covers(suggested, now_us=NOW)
+    assert [c.entities for c in covers] == [("web-03", "web-04"), ("web-03", "web-04")]
+    # Another unknown field keeps the general message.
+    with pytest.raises(C.CoverError) as e:
+        C.normalize_covers({"t0": "2026-01-01", "t1": "2026-01-02", "entities": "all", "x": 1}, now_us=NOW)
+    assert "unknown field(s) ['x']" in str(e.value)
+
+
 # ── a cover's shape follows the dataset's columns ─────────────────────────
 
 def test_a_dataset_with_no_time_column_takes_covers_with_no_window():

@@ -244,6 +244,19 @@ def test_the_hint_names_undeclared_files_and_nothing_else(root):
     assert "register" not in hint["message"]
 
 
+def test_the_hint_lists_each_files_columns_so_nothing_is_registered_to_see_them(root):
+    # Round-3 usability probe: without the columns, 4 of 5 models that saw the
+    # hint registered the file only to learn its schema.
+    meta = job_meta(root, [])
+    (root / "orders.csv").write_text("region,day,revenue_eur\nnorth,2026-12-10,2.5\n")
+    (root / "empty.csv").write_text("")
+    hint = J.output_hint(meta)
+    assert sorted(hint["paths"]) == ["empty.csv", "orders.csv"]
+    assert hint["columns"]["orders.csv"] == ["region VARCHAR", "day DATE", "revenue_eur DOUBLE"]
+    assert "empty.csv" not in hint["columns"]          # unreadable: left out, hint stands
+    assert "inputs={'t': '<path>'}" in hint["message"] and "register" not in hint["message"]
+
+
 def test_no_hint_when_everything_is_declared(root):
     (root / "a.csv").write_text("a\n1\n")
     assert J.output_hint(job_meta(root, [root / "a.csv"])) is None

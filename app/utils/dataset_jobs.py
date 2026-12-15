@@ -192,6 +192,39 @@ def _is_declared(real: str, declared: Iterable[str]) -> bool:
     return any(real == d or real.startswith(d.rstrip(os.sep) + os.sep) for d in declared)
 
 
+HINT_COLUMNS_MAX_BYTES = 32 * 1024 * 1024
+
+
+def _hint_columns(paths: List[str], root: str) -> Dict[str, List[str]]:
+    """``{relpath: ["name TYPE", ...]}`` for hinted files up to 32 MB.
+
+    Without the columns a model registered the file only to learn them
+    (round-3 usability probe, .ziya/data-reuse/round3/usability.md: 2 of 2
+    sonnet answers, "used dataset_register to read its schema").  Best
+    effort: a file that cannot be read is left out.
+    """
+    out: Dict[str, List[str]] = {}
+    try:
+        from app.utils.dataset_io import connect, detect_format, inspect_file
+    except Exception:  # noqa: BLE001 -- the hint stands without columns
+        return out
+    for p in paths:
+        try:
+            if os.path.getsize(p) == 0 or os.path.getsize(p) > HINT_COLUMNS_MAX_BYTES:
+                continue
+            con = connect()
+            try:
+                info = inspect_file(con, Path(p), detect_format(Path(p)))
+            finally:
+                con.close()
+            cols = [f"{c['name']} {c['type']}" for c in info.get("columns") or []]
+            if cols:
+                out[os.path.relpath(p, root)] = cols
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"output_hint: no columns for {p}: {e}")
+    return out
+
+
 def output_hint(job_meta: Dict[str, Any], *, max_s: float = HINT_MAX_S,
                 max_dirs: int = HINT_MAX_DIRS) -> Optional[Dict[str, Any]]:
     """Tabular files newer than the job's start under its working directory
@@ -237,7 +270,11 @@ def output_hint(job_meta: Dict[str, Any], *, max_s: float = HINT_MAX_S,
     hint = {"paths": paths, "more": max(0, len(found) - HINT_PATHS),
             "message": "These tabular files were written by the job and declared nowhere. To make "
                        "them datasets, declare them in outputs next time; to read one now, pass "
-                       "its path to analyze."}
+                       "its path to analyze: analyze(sql=..., inputs={'t': '<path>'}). Their "
+                       "columns are listed under columns."}
+    columns = _hint_columns([p for _m, p in found[:HINT_PATHS]], root)
+    if columns:
+        hint["columns"] = columns
     if early:
         hint["stopped_early"] = True
     return hint
