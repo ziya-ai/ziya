@@ -9,7 +9,7 @@ re-pasting or re-parsing it: ``@name`` means the latest version,
 Storage (C16)::
 
     store_root()/entity_sets/<proj16>/<name>/v<n>.json
-    <proj16> = sha256(realpath(project_root))[:16]
+    <proj16> = sha256(canonical_root(project_root))[:16]
 
 Each version file is immutable: it is created exclusively (a second writer
 of the same version gets ``FileExistsError``) and never rewritten.  A save
@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -50,12 +51,35 @@ class EntitySetError(ValueError):
 # Paths
 # --------------------------------------------------------------------------- #
 
+def canonical_root(project_root: Any) -> str:
+    """The project root as the file system spells it.
+
+    Symlinks are resolved; on macOS the on-disk letter case is taken from
+    the file system (``realpath`` keeps the case that was typed, so ``MyProj``
+    and ``myproj`` were one directory with two keys); Unicode is NFC.
+    """
+    real = os.path.realpath(str(project_root))
+    try:
+        import fcntl
+        getpath = getattr(fcntl, "F_GETPATH", None)
+        if getpath is not None:
+            fd = os.open(real, os.O_RDONLY)
+            try:
+                raw = fcntl.fcntl(fd, getpath, b"\0" * 1024)
+                real = raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape") or real
+            finally:
+                os.close(fd)
+    except (ImportError, OSError, ValueError):
+        pass                      # not macOS, or the directory is gone: realpath stands
+    return unicodedata.normalize("NFC", real)
+
+
 def project_key(project_root: Any) -> str:
-    """``sha256(realpath(project_root))[:16]`` (C16)."""
+    """``sha256(canonical_root(project_root))[:16]``: the one project key
+    for entity sets and datasets (design/dataset-reuse.md, section 5)."""
     if not project_root:
         raise EntitySetError("Entity sets need a project root.")
-    real = os.path.realpath(str(project_root))
-    return hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(canonical_root(project_root).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
 def _root(project_root: Any) -> Path:
@@ -253,18 +277,35 @@ def get(project_root: Any, name: str, version: Optional[int] = None) -> Dict[str
     return {**rec, "ref": f"@{name}@v{v}", "versions": versions}
 
 
-def list_sets(project_root: Any) -> List[Dict[str, Any]]:
-    """One summary per set in this project (its latest version), by name."""
+def set_names(project_root: Any, name_contains: Optional[str] = None) -> List[str]:
+    """Names of the sets in this project, sorted; no version file is read."""
     try:
         root = _root(project_root)
     except EntitySetError:
         return []
     if not root.is_dir():
         return []
+    needle = (name_contains or "").lower()
+    return sorted(d.name for d in root.iterdir()
+                  if d.is_dir() and NAME_RE.match(d.name) and needle in d.name)
+
+
+def list_sets(project_root: Any, *, name_contains: Optional[str] = None,
+              limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+    """One summary per set in this project (its latest version), by name.
+
+    Only the sets on the requested page are read: a listing reads each
+    set's whole latest version, ids included.
+    """
+    names = set_names(project_root, name_contains)
+    if not names:
+        return []
+    names = names[max(0, int(offset or 0)):]
+    if limit is not None:
+        names = names[:max(0, int(limit))]
+    root = _root(project_root)
     out = []
-    for d in sorted(root.iterdir(), key=lambda p: p.name):
-        if not d.is_dir() or not NAME_RE.match(d.name):
-            continue
+    for d in (root / n for n in names):
         versions = _versions(d)
         if not versions:
             continue

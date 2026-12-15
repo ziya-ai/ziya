@@ -143,7 +143,7 @@ def test_missing_column_is_a_binder_error(csv):
     with pytest.raises(AnalyticsError) as e:
         run("SELECT * FROM intervals_union(t, 'nope', 's', 'e')", {"t": t})
     assert e.value.kind == "binder"
-    assert e.value.columns == {"t": ["ct", "s", "e"]}
+    assert list(e.value.columns) == ["t"] and list(e.value.columns["t"]) == ["ct", "s", "e"]
 
 
 def test_inputs_named_like_common_words_are_not_shadowed(csv):

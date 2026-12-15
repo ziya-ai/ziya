@@ -165,7 +165,15 @@ def test_real_job_has_no_pkg_root_on_sys_path_and_has_cache_env(proj, monkeypatc
     on_path = [os.path.realpath(x) for x in p["sys_path"] if x]
     assert R not in on_path
     assert user in on_path                      # the user's entry survived
-    assert p["pythonpath"] == user
+    # Once slice D of design/dataset-reuse.md is applied, a directory that
+    # holds only ziya_dataset_client.py follows it; nothing else of Ziya's.
+    import inspect
+    from app.jobs import policy
+    expected = user
+    if "max_runtime_s" in inspect.signature(policy.child_env).parameters:
+        from app.utils.dataset_api import client_dir
+        expected = os.pathsep.join([user, client_dir()])
+    assert p["pythonpath"] == expected
     assert p["job_id"] == r["job_id"]
     assert p["cache_owner"] == "conv:conv-env-1"
     cache = Path(p["cache_dir"])

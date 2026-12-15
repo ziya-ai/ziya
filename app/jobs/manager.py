@@ -265,7 +265,15 @@ class Job:
         return _read_json(self.dir / "status.json")
 
     def state(self) -> Dict[str, Any]:
-        """running / exited / lost, judged from status.json and the wrapper pid."""
+        """running / exited / lost, judged from status.json and the wrapper pid,
+        with what the exit registered (design/dataset-reuse.md §9)."""
+        out = self._state()
+        if out.get("state") in ("exited", "lost") and (self.meta.get("outputs") or
+                                                       "registration" in self.meta):
+            out.update(registration_fields(self.meta))
+        return out
+
+    def _state(self) -> Dict[str, Any]:
         if self._final is not None:
             return dict(self._final)
         st = self.status_file() or {}
@@ -306,6 +314,9 @@ class JobManager:
         # project root -> mtime of its jobs directory at the last scan that
         # attached everything in it.
         self._scan_stamp: Dict[str, int] = {}
+        # Jobs this process reaps: their exit record and dataset registration
+        # are written by the reaper thread, so job_wait does not do them.
+        self._reaping: set = set()
 
     # -- discovery / re-attach ------------------------------------------------
 
@@ -330,6 +341,7 @@ class JobManager:
         if stamp is not None and self._scan_stamp.get(real) == stamp:
             return 0
         complete = True
+        unrecorded: List[Job] = []
         # Unsorted: each directory is looked up by name, so order does not
         # matter, and this runs per watched conversation per supervisor pass.
         for d in root.iterdir():
@@ -353,13 +365,27 @@ class JobManager:
                 if meta["job_id"] not in self._jobs:
                     self._jobs[meta["job_id"]] = Job(d, meta)
                     n += 1
+                    if _needs_exit_record(meta):
+                        unrecorded.append(self._jobs[meta["job_id"]])
         if (complete and stamp is not None
                 and time.time_ns() - stamp > SCAN_STAMP_SETTLE_NS):
             self._scan_stamp[real] = stamp
         else:
             self._scan_stamp.pop(real, None)
         self._scanned_roots.add(real)
+        if unrecorded:
+            threading.Thread(target=self._reconcile, args=(unrecorded,),
+                             name="job-exit-reconcile", daemon=True).start()
         return n
+
+    def _reconcile(self, jobs: List["Job"]) -> None:
+        for job in jobs:
+            try:
+                st = job.state()
+                if st["state"] in ("exited", "lost"):
+                    self._record_exit(job, st, hint=False)
+            except Exception as e:  # noqa: BLE001 -- one job never stops the others
+                logger.warning(f"job {job.id}: exit reconcile failed: {e}")
 
     def _ensure_scanned(self, project_root: str) -> None:
         if os.path.realpath(project_root) not in self._scanned_roots:
@@ -477,6 +503,9 @@ class JobManager:
             "project_root": project_root, "cwd": cwd, "outputs": resolved_outputs,
             "declared_outputs": outputs, "max_runtime_s": runtime, "owner": owner,
             "conversation_id": conversation_id, "started_at": time.time(),
+            # The card root inside a Task Card block (the ledger's project);
+            # the reaper thread has no request context to find it.
+            "dataset_root": _dataset_root(project_root),
             "policy": {"segments": decision.segments, "task_scope_used": decision.task_scope_used,
                        "yolo": decision.yolo, "fingerprint": decision.policy_fingerprint,
                        "inherit_env": bool(inherit_env)},
@@ -485,7 +514,8 @@ class JobManager:
         # 5. Spawn the wrapper, detached, under the shell tool's child env
         # (scrubbed of Ziya's interpreter environment unless inherit_env).
         env = policy.child_env(shell_env, project_root=project_root, cwd=cwd, job_id=job_id,
-                               conversation_id=conversation_id, inherit_env=bool(inherit_env))
+                               conversation_id=conversation_id, inherit_env=bool(inherit_env),
+                               max_runtime_s=runtime)
         # The stdlib-only wrapper needs no package import path. Any path
         # injected here would also affect the job's own Python commands.
         from app.jobs import wrap
@@ -521,7 +551,11 @@ class JobManager:
             self._jobs[job_id] = job
         # The wrapper is a child of this process until it exits; reap it in
         # the background so it never lingers as a zombie.
-        threading.Thread(target=proc.wait, name=f"jobwrap-reap-{job_id}", daemon=True).start()
+        # The same thread writes the exit record and registers the outputs,
+        # from job.json, so nobody has to wait on the job for them.
+        self._reaping.add(job_id)
+        threading.Thread(target=self._reap, args=(job, proc), name=f"jobwrap-reap-{job_id}",
+                         daemon=True).start()
         logger.info(f"🧵 job {job_id} started: {command[:80]!r} (pid {proc.pid})")
         return {"job_id": job_id, "pid": proc.pid, "journal": str(job.journal_path),
                 "label": meta["label"], "max_runtime_s": runtime, "outputs": resolved_outputs,
@@ -588,13 +622,22 @@ class JobManager:
         result = wait_on_journal(reader, spec, waiter=PollWaiter(0.2),
                                  searchable_text=searchable_text, stopped=stopped)
         state = job.state()
+        # The wrapper writes the journal's exit record before status.json
+        # (app/jobs/wrap.py): give the status file a moment to follow.
+        deadline = time.monotonic() + STATUS_RACE_S
+        while (result.get("reason") == "exit" and state["state"] == "running"
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
+            state = job.state()
         result["state"] = state["state"]
         if state["state"] == "exited":
             result["exit_code"] = state.get("exit_code")
             result["still_running"] = False
-            result["obs_id"] = self._record_exit(job, state)
+            result["obs_id"] = self._exit_record(job, state)
             if "outputs_missing" in job.meta:
                 result["outputs_missing"] = list(job.meta["outputs_missing"])
+            if job.meta.get("outputs") or "registration" in job.meta:
+                result.update(registration_fields(job.meta))
         elif state["state"] == "lost":
             result["still_running"] = False
         return result
@@ -697,49 +740,133 @@ class JobManager:
 
     # -- ledger -----------------------------------------------------------------
 
-    def _record_exit(self, job: Job, state: Dict[str, Any]) -> Optional[str]:
-        """One observation per job exit: command, exit, duration, output hashes.
+    def _reap(self, job: Job, proc: "subprocess.Popen") -> None:
+        """Wait for the wrapper, then write the exit record and register the
+        outputs (design/dataset-reuse.md §9).  Runs on the reaper thread."""
+        try:
+            proc.wait()
+            deadline = time.monotonic() + STATUS_RACE_S
+            st = job.state()
+            while st["state"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.05)
+                st = job.state()
+            if st["state"] in ("exited", "lost"):
+                self._record_exit(job, st)
+        except Exception as e:  # noqa: BLE001 -- the reaper must never raise
+            logger.warning(f"job {job.id}: exit record on reap failed: {e}")
+        finally:
+            self._reaping.discard(job.id)
+
+    def _exit_record(self, job: Job, state: Dict[str, Any]) -> Optional[str]:
+        """The obs id for a waiter.  A job this process reaps is recorded by
+        its reaper: wait briefly for it, else report ``registration:
+        pending``.  Any other job (its wrapper outlived a server) is recorded
+        here, as before."""
+        job_id = getattr(job, "id", None)
+        if job_id in self._reaping:
+            deadline = time.monotonic() + REGISTRATION_WAIT_S
+            while job_id in self._reaping and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return job.meta.get("obs_id")
+        return self._record_exit(job, state)
+
+    def _record_exit(self, job: Job, state: Dict[str, Any], hint: bool = True) -> Optional[str]:
+        """One observation per job exit, then the job's outputs as datasets.
 
         Recorded as an ``inline`` observation (the store attests only
         single-file / dataset results); the hashes are computed here from
-        bytes the runner read.  Idempotent: the obs id is stored in job.json.
+        bytes the runner read.  Idempotent: the obs id and the registration
+        are stored in job.json.  Everything comes from job.json, so this
+        runs on the reaper thread with no request context.
         """
-        if job.meta.get("obs_id"):
+        if job.meta.get("obs_id") and not _needs_registration(job.meta):
             return job.meta["obs_id"]
         with job._exit_lock:
-            if job.meta.get("obs_id"):
-                return job.meta["obs_id"]
-            try:
-                from app.utils.evidence.service import ledger_root, task_context
-                from app.utils.evidence.store import ledger_for
-                present, missing = [], []
-                for p in job.meta.get("outputs") or []:
-                    path = Path(p)
-                    if path.is_file():
-                        present.append({"path": p, "sha256": _sha256(path), "bytes": path.stat().st_size})
-                    elif path.is_dir():
-                        files = sorted(str(f) for f in path.rglob("*") if f.is_file())
-                        present.append({"path": p, "dir": True, "files": len(files),
-                                        "sha256": hashlib.sha256(
-                                            "".join(_sha256(Path(f)) for f in files[:10000]).encode()).hexdigest()})
-                    else:
-                        missing.append(p)
-                inline = {"job_id": job.id, "command": job.meta.get("command"), "cwd": job.meta.get("cwd"),
-                          "exit_code": state.get("exit_code"), "signal": state.get("signal"),
-                          "duration_s": state.get("duration_s"), "reason": state.get("reason"),
-                          "outputs": present, "outputs_missing": missing}
-                prov = {"via": "job", **task_context(job.meta.get("conversation_id")),
-                        **{k: v for k, v in (job.meta.get("owner") or {}).items() if v}}
-                led = ledger_for(ledger_root(job.meta["project_root"]) or job.meta["project_root"])
-                rec = led.record_observation("command", argv=["sh", "-c", job.meta.get("command", "")],
-                                             path=job.meta.get("cwd"), inline=inline, provenance=prov)
-                job.meta["obs_id"] = rec["id"]
-                job.meta["outputs_missing"] = missing
-                _write_json(job.dir / "job.json", job.meta)
-                return rec["id"]
-            except Exception as e:  # noqa: BLE001 -- the ledger must never break job_wait
-                logger.warning(f"job {job.id}: ledger observation failed: {e}")
-                return None
+            if not job.meta.get("obs_id"):
+                self._observe_exit(job, state)
+            if _needs_registration(job.meta):
+                self._register_outputs(job, state, hint=hint)
+            return job.meta.get("obs_id")
+
+    def _register_outputs(self, job: Job, state: Dict[str, Any], hint: bool) -> None:
+        try:
+            from app.utils import dataset_jobs
+            reg = dataset_jobs.register_outputs(job.meta, exit_code=state.get("exit_code"),
+                                                lost=state.get("state") == "lost")
+            out_hint = dataset_jobs.output_hint(job.meta) if hint else None
+        except Exception as e:  # noqa: BLE001 -- registration never breaks the exit record
+            logger.warning(f"job {job.id}: output registration failed: {e}")
+            reg, out_hint = {"registration": "failed", "registration_error": str(e)}, None
+        job.meta.update(reg)
+        if out_hint:
+            job.meta["output_hint"] = out_hint
+        _write_json(job.dir / "job.json", job.meta)
+
+    def _observe_exit(self, job: Job, state: Dict[str, Any]) -> None:
+        try:
+            from app.utils.evidence.service import ledger_root, task_context
+            from app.utils.evidence.store import ledger_for
+            present, missing = [], []
+            for p in job.meta.get("outputs") or []:
+                path = Path(p)
+                if path.is_file():
+                    present.append({"path": p, "sha256": _sha256(path), "bytes": path.stat().st_size})
+                elif path.is_dir():
+                    files = sorted(str(f) for f in path.rglob("*") if f.is_file())
+                    present.append({"path": p, "dir": True, "files": len(files),
+                                    "sha256": hashlib.sha256(
+                                        "".join(_sha256(Path(f)) for f in files[:10000]).encode()).hexdigest()})
+                else:
+                    missing.append(p)
+            inline = {"job_id": job.id, "command": job.meta.get("command"), "cwd": job.meta.get("cwd"),
+                      "exit_code": state.get("exit_code"), "signal": state.get("signal"),
+                      "duration_s": state.get("duration_s"), "reason": state.get("reason"),
+                      "outputs": present, "outputs_missing": missing}
+            prov = {"via": "job", **task_context(job.meta.get("conversation_id")),
+                    **{k: v for k, v in (job.meta.get("owner") or {}).items() if v}}
+            led = ledger_for(job.meta.get("dataset_root")
+                             or ledger_root(job.meta["project_root"]) or job.meta["project_root"])
+            rec = led.record_observation("command", argv=["sh", "-c", job.meta.get("command", "")],
+                                         path=job.meta.get("cwd"), inline=inline, provenance=prov)
+            job.meta["obs_id"] = rec["id"]
+            job.meta["outputs_missing"] = missing
+            _write_json(job.dir / "job.json", job.meta)
+        except Exception as e:  # noqa: BLE001 -- the ledger must never break job_wait
+            logger.warning(f"job {job.id}: ledger observation failed: {e}")
+
+
+# Seconds wait() and the reaper give status.json to follow the journal's exit
+# record, and that wait() gives a registration that is about to finish.
+STATUS_RACE_S = 2.0
+REGISTRATION_WAIT_S = 5.0
+# Exited jobs older than this whose exit nobody recorded are left alone.
+RECONCILE_MAX_AGE_S = 14 * 86_400
+_REGISTRATION_KEYS = ("datasets", "outputs_skipped", "registration", "output_hint")
+
+
+def _dataset_root(project_root: str) -> str:
+    try:
+        from app.utils.evidence.service import ledger_root
+        return ledger_root(project_root) or project_root
+    except Exception:  # noqa: BLE001
+        return project_root
+
+
+def _needs_registration(meta: Dict[str, Any]) -> bool:
+    return meta.get("registration") not in ("done", "failed")
+
+
+def _needs_exit_record(meta: Dict[str, Any]) -> bool:
+    return (bool(meta.get("outputs")) and _needs_registration(meta)
+            and time.time() - float(meta.get("started_at") or 0) < RECONCILE_MAX_AGE_S)
+
+
+def registration_fields(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """What a job result says about its outputs as datasets."""
+    out = {k: meta[k] for k in _REGISTRATION_KEYS if k in meta}
+    out.setdefault("registration", "pending")
+    out.setdefault("datasets", [])
+    return out
 
 
 def _describe_running(running: List[Dict[str, Any]], shown: int = 8) -> str:

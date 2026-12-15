@@ -86,6 +86,9 @@ def _ledger_env() -> dict:
     out = {}
     if scope.get('url') and scope.get('token'):
         out = {'ZIYA_LEDGER_URL': str(scope['url']), 'ZIYA_LEDGER_SCOPE': str(scope['token'])}
+        if scope.get('dataset_url'):
+            # The dataset interface shares the token (design/dataset-reuse.md §11).
+            out['ZIYA_DATASET_URL'] = str(scope['dataset_url'])
     if scope.get('cache_dir') and scope.get('cache_owner'):
         try:
             os.makedirs(str(scope['cache_dir']), mode=0o700, exist_ok=True)
@@ -113,6 +116,12 @@ def _clean_child_env(extra: dict | None = None) -> dict:
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith('Malloc')}
     env.update(_ledger_env())
+    if env.get('ZIYA_DATASET_URL'):
+        try:
+            from app.utils.dataset_api import with_client_path
+            with_client_path(env)
+        except Exception:  # noqa: BLE001 -- the client is a convenience
+            pass
     usr_bin = _git_usr_bin()
     if usr_bin:
         env['PATH'] = usr_bin + os.pathsep + env.get('PATH', '')

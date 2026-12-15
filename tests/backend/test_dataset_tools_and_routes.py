@@ -45,9 +45,15 @@ class TestCategoryRegistration(unittest.TestCase):
         invalidate_category_cache()
         self.assertTrue(is_builtin_category_enabled("datasets"))
         names = sorted(t().name for t in get_builtin_tools_for_category("datasets"))
-        self.assertEqual(names, ["analyze", "dataset_describe", "dataset_list",
-                                 "dataset_preview", "dataset_register",
-                                 "entity_set_get", "entity_set_save"])
+        # entity_set_list arrives with slice A of design/dataset-reuse.md
+        # (asserted present in tests/test_dataset_list_tool.py once applied);
+        # dataset_append and dataset_search with slices C and D (asserted in
+        # tests/test_dataset_reuse_wiring.py once applied).
+        later = {"entity_set_list", "dataset_append", "dataset_search"}
+        self.assertEqual([n for n in names if n not in later],
+                         ["analyze", "dataset_describe", "dataset_list",
+                          "dataset_preview", "dataset_register",
+                          "entity_set_get", "entity_set_save"])
 
     def test_tools_surface_in_enabled_set(self):
         from app.mcp.builtin_tools import get_enabled_builtin_tools, invalidate_category_cache
@@ -79,7 +85,12 @@ class TestDatasetTools(_IsolatedHome):
         self.assertEqual([r["b"] for r in prev["rows"]], ["y", "z"])
         self.assertEqual(prev["columns"], ["b"])
 
-        lst = await DatasetListTool().execute(all_conversations=True)
+        # Slice A of design/dataset-reuse.md scopes the listing to a project and
+        # drops all_conversations; this call has no workspace, so ask for all.
+        from app.mcp.tools.dataset_tools import DatasetListInput
+        everything = ({"all_projects": True} if "name_contains" in DatasetListInput.model_fields
+                      else {"all_conversations": True})
+        lst = await DatasetListTool().execute(**everything)
         self.assertEqual(lst["count"], 1)
         self.assertEqual(lst["datasets"][0]["id"], did)
         self.assertEqual(lst["datasets"][0]["vega_data"]["url"], f"ziya://dataset/{did}")

@@ -156,10 +156,11 @@ def test_ac5_two_callers_different_priority_rules(proj):
     q = "SELECT w, iv.leg AS leg, n_matches, ambiguous FROM interval_join(b, l, 'tiid', 'w', 's', 'e'{})"
     plain = _analyze(proj, sql=q.format(""), inputs={"b": bins, "l": legs})
     assert plain.get("rows") and plain["rows"][0]["ambiguous"] is True, plain  # fixture really is ambiguous
-    a = _analyze(proj, sql=q.format(", priority_col := 'rank_a'"), inputs={"b": bins, "l": legs})
-    b = _analyze(proj, sql=q.format(", priority_col := 'rank_b'"), inputs={"b": bins, "l": legs})
-    assert a.get("rows") == [{"w": 5, "leg": "X", "n_matches": 2, "ambiguous": False}], a
-    assert b.get("rows") == [{"w": 5, "leg": "Y", "n_matches": 2, "ambiguous": False}], b
+    a = _analyze(proj, sql=q.format(", priority := 'rank_a'"), inputs={"b": bins, "l": legs})
+    b = _analyze(proj, sql=q.format(", priority := 'rank_b'"), inputs={"b": bins, "l": legs})
+    # The largest priority wins: rank_a is largest for Y, rank_b for X.
+    assert a.get("rows") == [{"w": 5, "leg": "Y", "n_matches": 2, "ambiguous": False}], a
+    assert b.get("rows") == [{"w": 5, "leg": "X", "n_matches": 2, "ambiguous": False}], b
 
 
 # -- AC 3 (half): cache size per owner is visible ------------------------------------

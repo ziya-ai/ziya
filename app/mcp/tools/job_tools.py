@@ -75,7 +75,13 @@ class JobStartInput(BaseModel):
     outputs: Optional[List[str]] = Field(None, description="Paths the job will write (a trailing / means a "
                                                             "directory). Each must be writable under the policy; "
                                                             "parents are created before the job starts and the "
-                                                            "files are hashed into the ledger on exit.")
+                                                            "files are hashed into the ledger on exit. A "
+                                                            "declared Parquet, CSV, TSV, JSONL or JSON-array "
+                                                            "file becomes a dataset when the job exits (its id "
+                                                            "is in the result's datasets). Leave out files the "
+                                                            "script itself adds to a keyed dataset with "
+                                                            "ziya_datasets: listing them here as well stores "
+                                                            "the same rows a second time.")
     max_runtime_s: Optional[float] = Field(None, description="Runtime cap (default 6 h, max 24 h). TERM then KILL.")
     label: Optional[str] = Field(None, description="Short label for job listings.")
     wait_s: Optional[float] = Field(0, description=f"Wait up to this long (max {START_WAIT_MAX_S}) for the job "
@@ -234,7 +240,9 @@ class JobWaitTool(BaseMCPTool):
         "matches a regex, N lines arrive, output goes quiet -- and return a bounded tail. Same "
         "conditions and return shape as shadow_wait. On exit also returns obs_id, the evidence-ledger "
         "observation of the command, exit code and declared-output hashes; outputs_missing lists "
-        "declared outputs the job never wrote. " + _UNTRUSTED_NOTE
+        "declared outputs the job never wrote; datasets lists the declared tabular outputs registered "
+        "as datasets (read one with analyze by its id; registration is pending, done or failed); "
+        "output_hint names tabular files the job wrote and declared nowhere. " + _UNTRUSTED_NOTE
     )
     InputSchema = JobWaitInput
 

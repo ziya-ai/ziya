@@ -476,8 +476,21 @@ def test_job_preserves_pythonpath_without_injecting_ziya(proj, monkeypatch, pyth
     probes = [line[len("PROBE="):] for line in output.splitlines() if line.startswith("PROBE=")]
     assert len(probes) == 1, output
     assert json.loads(probes[0]) == {
-        "pythonpath": pythonpath, "job_id": result["job_id"],
+        "pythonpath": _with_dataset_client(pythonpath), "job_id": result["job_id"],
     }
+
+
+def _with_dataset_client(pythonpath):
+    """The job's PYTHONPATH: the user's, plus, once slice D of
+    design/dataset-reuse.md is applied, the directory holding only
+    ziya_dataset_client.py at its end (nothing of Ziya's package before it)."""
+    import inspect
+    from app.jobs import policy
+    if "max_runtime_s" not in inspect.signature(policy.child_env).parameters:
+        return pythonpath
+    from app.utils.dataset_api import client_dir
+    parts = [p for p in (pythonpath or "").split(os.pathsep) if p]
+    return os.pathsep.join(parts + [client_dir()])
 
 
 @pytest.mark.parametrize("mode", ["default", "dot", "relative", "absolute"])

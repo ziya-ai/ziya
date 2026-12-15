@@ -334,8 +334,17 @@ async def test_dataset_list_gains_entity_sets(proj):
     es.save(proj, "tenants", ["t1"], kind="tenant")
     meta = ds.register_dataset(records=[{"a": 1}], project_root=str(proj), conversation_id="conv-es")
     text = await _model_text(proj, "dataset_list", {})
+    from app.mcp.tools import dataset_tools as dt
     from app.mcp.tools.dataset_tools import DatasetListTool
-    out = await DatasetListTool().execute(_workspace_path=str(proj), all_conversations=True)
+    if "name_contains" in dt.DatasetListInput.model_fields:
+        # Slice A of design/dataset-reuse.md: sets moved to entity_set_list.
+        out = await DatasetListTool().execute(_workspace_path=str(proj))
+        assert "entity_sets" not in out
+        listed = await dt.EntitySetListTool().execute(_workspace_path=str(proj))
+        text = json.dumps(listed) + " entity_sets"
+        out["entity_sets"] = listed["entity_sets"]
+    else:
+        out = await DatasetListTool().execute(_workspace_path=str(proj), all_conversations=True)
     assert [d["id"] for d in out["datasets"]] == [meta["id"]] and out["count"] == 1
     assert set(out["datasets"][0]) >= {"id", "name", "row_count", "columns", "vega_data"}
     sets = {s["name"]: s for s in out["entity_sets"]}

@@ -128,7 +128,10 @@ def test_sliced_write_is_byte_identical_to_one_write(home, monkeypatch, rows):
 
 
 def test_register_dataframe_writes_through_the_sliced_writer(home, monkeypatch):
+    """The JSON-lines writer is the fallback without DuckDB; with it a frame
+    is written to Parquet directly (tests/test_dataset_exact_values.py)."""
     import pandas as pd
+    monkeypatch.setattr(ds, "_duckdb_ready", lambda: False)
     monkeypatch.setattr(ds, "JSONL_WRITE_CHUNK_ROWS", 2)
     calls = []
     real = ds._write_jsonl

@@ -9,7 +9,9 @@ measured numbers are printed (``-s``).
 import ast
 import asyncio
 import os
+import sys
 import time
+import warnings
 
 import pytest
 
@@ -22,7 +24,8 @@ CI_MARGIN = float(os.environ.get("ZIYA_LINT_CI_MARGIN", "3"))
 EXAMPLES = {
     "nocache_loop": "for t in slices:\n    rows = q(sql.format(t), nocache=True)\n",
     "config_from_source": 'LEB = open("anand_loss7d.py").read().split("LEB = [")[1]\n',
-    "retry_loop": "for i in range(3):\n    try:\n        r = q(sql)\n    except Exception:\n        pass\n",
+    "retry_loop": ("for i in range(3):\n    try:\n        r = q(sql)\n        break\n"
+                   "    except Exception:\n        time.sleep(2)\n"),
     "filter_after_load": "df = pd.read_parquet(f)\ndf = df[df.tiid.isin(cts)]\n",
     "groupby_apply_lambda": 'df.groupby("tiid").apply(lambda g: g.loss.quantile(.9))\n',
     "syspath_scrub": 'sys.path[:] = [p for p in sys.path if ".toolbox/tools/ziya" not in p]\n',
@@ -32,7 +35,9 @@ NEAR_MISSES = {
     # D-54: the call is in a different function after a dedent
     "nocache_loop": 'for k in cfg:\n    pass\n\ndef latest():\n    return q("SELECT max(ts) FROM t", nocache=True)\n',
     "config_from_source": 'LEB = open("anand_loss7d.txt").read().split("LEB = [")[1]\n',
-    "retry_loop": "for i in range(3):\n    try:\n        r = df.q(sql)\n    except Exception:\n        pass\n",
+    # the handler names the errors it retries
+    "retry_loop": ("for i in range(3):\n    try:\n        r = q(sql)\n        break\n"
+                   "    except (TimeoutError, ConnectionError):\n        time.sleep(2)\n"),
     "filter_after_load": "df = pd.read_csv(f)\ndf = df[df.tiid.isin(cts)]\n",
     "groupby_apply_lambda": 'df.groupby("tiid").agg(lambda g: g.loss.quantile(.9))\n',
     "syspath_scrub": 'sys.path.insert(0, ".toolbox/tools/ziya")\n',
@@ -74,10 +79,13 @@ def test_each_rule_silent_on_its_near_miss(rule_id):
     assert rule_id in _ids(EXAMPLES[rule_id])          # positive pair
 
 
-def test_bare_q_only_myq_does_not_match():
-    myq = EXAMPLES["retry_loop"].replace("q(sql)", "myq(sql)")
-    assert "retry_loop" not in _ids(myq)
-    assert "retry_loop" in _ids(EXAMPLES["retry_loop"])
+def test_no_rule_is_keyed_on_one_librarys_helper():
+    # nocache_loop and retry_loop used to match only `nocache=` and a bare
+    # `q(` call, the names of one connector skill's helper.
+    by = {r.id: r for r in L.RULES}
+    for rid in ("nocache_loop", "retry_loop"):
+        assert "q(" not in by[rid].message, rid
+        assert "q\\(" not in by[rid].pattern.pattern, rid
 
 
 def test_format_and_first_match_per_rule_and_cap():
@@ -145,6 +153,248 @@ def test_d69_300kb_block_syntax_error_regex_fallback_skips_in_string_lines():
     assert hints[0]["line"] == filler.count("\n") + 7
     assert L.STATS["whole_parses"] == 0 and L.STATS["regex_fallbacks"] >= 1
     assert dt < 0.250 * CI_MARGIN
+
+
+# ── nocache_loop: any usual spelling of "do not use the cache" ────────────
+
+@pytest.mark.parametrize("kw", [
+    "nocache=True", "no_cache=True", "bypass_cache=True", "skip_cache=True", "ignore_cache=True",
+    "disable_cache=True", "force_refresh=True", "force_download=True",
+    "use_cache=False", "cache=False", "cached=False", "use_query_cache=False", "from_cache=False",
+])
+def test_cache_bypass_spellings_fire_in_a_loop(kw):
+    text = f"for u in urls:\n    r = client.fetch(u, {kw})\n"
+    assert [(h["id"], h["line"]) for h in L.lint_python(text)] == [("nocache_loop", 2)]
+    # The same call outside the loop is not the pattern.
+    assert "nocache_loop" not in _ids(f"r = client.fetch(u, {kw})\nfor u in urls:\n    pass\n")
+
+
+@pytest.mark.parametrize("kw", [
+    "nocache=False", "use_cache=True", "cache=True", "cache=None", "cache_dates=False",
+    "my_use_cache=False", "cache_dir=False", "force=True", "refresh=True", "nocache=flag",
+])
+def test_keywords_that_do_not_switch_a_cache_off_stay_silent(kw):
+    assert "nocache_loop" not in _ids(f"for u in urls:\n    r = client.fetch(u, {kw})\n")
+    assert "nocache_loop" in _ids("for u in urls:\n    r = client.fetch(u, use_cache=False)\n")
+
+
+def test_cache_assignment_in_a_loop_is_not_a_call_keyword():
+    text = "for m in models:\n    m.config.use_cache = False\n    cache = False\n"
+    assert "nocache_loop" not in _ids(text)
+    assert "nocache_loop" in _ids("for m in models:\n    m.run(use_cache=False)\n")
+
+
+def test_cache_bypass_in_a_multi_line_call_fires_on_the_keyword_line():
+    text = "for u in urls:\n    r = client.fetch(\n        u,\n        use_cache=False,\n    )\n"
+    assert [(h["id"], h["line"]) for h in L.lint_python(text)] == [("nocache_loop", 4)]
+
+
+def test_generalised_spelling_uses_the_fallback_when_the_block_does_not_parse():
+    partial = "for t in slices:\n    rows = fetch(t, use_cache=False)\n    x = (\n"
+    assert _ids(partial) == ["nocache_loop"]
+    assert L.STATS["regex_fallbacks"] >= 1
+
+
+# ── the fast candidate searches find what the rule patterns find ──────────
+
+def _pattern_offsets(rule_id, text):
+    return [m.start() for m in {r.id: r for r in L.RULES}[rule_id].pattern.finditer(text)]
+
+
+def test_bypass_offsets_equal_the_rule_pattern():
+    names = ["nocache", "no_cache", "use_cache", "cache", "cached", "use_query_cache", "skip_cache",
+             "force_refresh", "force_download", "my_use_cache", "cache_dir", "nocaches", "xcache",
+             "use_cached_results", "refresh", "obj.cache", "self.use_cache"]
+    ops = ["=", " = ", "==", " == ", "!=", " :=", "\t=\t", " =\n    "]
+    vals = ["True", "False", "None", "Truex", "flag", "True)", "False,"]
+    text = "".join(f"    f(a, {n}{o}{v})\n" for n in names for o in ops for v in vals)
+    want = _pattern_offsets("nocache_loop", text)
+    assert len(want) > 40                                  # the fixture has matches to compare
+    assert L._bypass_offsets(text) == want
+
+
+def test_blanket_except_offsets_equal_the_rule_pattern():
+    heads = ["except:", "except Exception:", "except BaseException as e:", "except (ValueError, Exception):",
+             "except ValueError:", "except MyException:", "except requests.RequestException as e:",
+             "except  Exception  as  e  :", "except Exception as e:  # noqa", "exceptional = 1",
+             "x = 1  # except Exception:", "except Exception as e: pass"]
+    text = "".join(f"{' ' * ind}{h}\n" for h in heads for ind in (0, 4, 8)) + "\texcept:\n"
+    want = _pattern_offsets("retry_loop", text)
+    assert len(want) >= 20
+    assert L._blanket_except_offsets(text) == want
+
+
+# ── retry_loop: the shape of a retry, whatever is called ──────────────────
+
+RETRY = ("for attempt in range(5):\n    try:\n        rows = {call}\n        break\n"
+         "    except Exception as e:\n        time.sleep(2 ** attempt)\n")
+
+
+@pytest.mark.parametrize("call", ["q(sql)", "df.q(sql)", "requests.get(url, timeout=30)",
+                                  "client.query(sql).result()", "fetch()"])
+def test_retry_rule_does_not_depend_on_what_is_called(call):
+    hints = L.lint_python(RETRY.format(call=call))
+    assert [(h["id"], h["line"]) for h in hints] == [("retry_loop", 5)]   # the except line
+
+
+@pytest.mark.parametrize("name,text", [
+    ("bare except in a while loop",
+     "while True:\n    try:\n        x = get()\n        break\n    except:\n        time.sleep(1)\n"),
+    ("return on success",
+     "def pull():\n    for _ in range(3):\n        try:\n            return get()\n"
+     "        except BaseException:\n            pass\n"),
+    ("break after the try, handler continues",
+     "for i in range(4):\n    try:\n        x = get()\n    except Exception:\n"
+     "        time.sleep(1)\n        continue\n    break\n"),
+    ("re-raising only on the last attempt still retries permanent errors",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception:\n"
+     "        if i == 2:\n            raise\n        time.sleep(1)\n"),
+    ("keeping the exception but deciding only on the attempt number",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception as e:\n"
+     "        last = e\n        if i == 2:\n            raise last\n        time.sleep(1)\n"),
+    ("a tuple that includes Exception",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n"
+     "    except (ValueError, Exception):\n        pass\n"),
+    ("delays listed in a tuple",
+     "for delay in (1, 2, 4):\n    try:\n        x = get()\n        break\n"
+     "    except Exception:\n        time.sleep(delay)\n"),
+])
+def test_blanket_retry_shapes_fire(name, text):
+    assert "retry_loop" in _ids(text), name
+
+
+@pytest.mark.parametrize("name,text", [
+    ("the handler names the errors it retries", NEAR_MISSES["retry_loop"]),
+    ("the handler inspects the exception and gives up on some",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception as e:\n"
+     "        if not is_transient(e):\n            raise\n        time.sleep(1)\n"),
+    ("an isinstance check on the exception",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception as err:\n"
+     "        if isinstance(err, PermissionError):\n            raise\n        time.sleep(1)\n"),
+    ("the handler decides on a value derived from the exception",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception as e:\n"
+     "        err = str(e)\n        transient = 'timed out' in err or 'Throttling' in err\n"
+     "        if not transient:\n            raise\n        time.sleep(1)\n"),
+    ("skipping bad items: success does not leave the loop",
+     "for row in rows:\n    try:\n        out.append(parse(row))\n    except Exception:\n"
+     "        continue\n"),
+    ("skipping bad items over a range",
+     "for i in range(len(rows)):\n    try:\n        out.append(parse(rows[i]))\n"
+     "    except Exception:\n        time.sleep(0.1)\n"),
+    ("a service loop that must stay up",
+     "while running:\n    try:\n        step()\n    except Exception:\n"
+     "        log.exception('step')\n        time.sleep(1)\n"),
+    ("the first candidate that works",
+     "def load_any(paths):\n    for p in paths:\n        try:\n            return load(p)\n"
+     "        except Exception:\n            continue\n"),
+    ("the handler always re-raises",
+     "for i in range(3):\n    try:\n        x = get()\n        break\n    except Exception:\n"
+     "        cleanup()\n        raise\n"),
+    ("a blanket except outside any loop",
+     "try:\n    x = get()\nexcept Exception:\n    time.sleep(1)\n"),
+])
+def test_loops_that_are_not_blanket_retries_stay_silent(name, text):
+    assert "retry_loop" not in _ids(text), name
+    assert "retry_loop" in _ids(EXAMPLES["retry_loop"])          # the rule is live
+
+
+def test_retry_in_a_block_that_does_not_parse_gives_no_hint_and_does_not_raise():
+    # retry_loop has no regex fallback: an unparseable block is dropped.
+    broken = EXAMPLES["retry_loop"] + "        y = (\n"
+    assert "retry_loop" not in _ids(broken)
+    assert "retry_loop" in _ids(EXAMPLES["retry_loop"] + "y = 1\n")
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12),
+                    reason="an invalid escape is a DeprecationWarning before 3.12")
+def test_parsing_a_script_with_an_invalid_escape_does_not_warn():
+    # ast.parse reports the linted script's invalid escape as a SyntaxWarning,
+    # which the server would print once per script and line.
+    text = EXAMPLES["retry_loop"].replace("q(sql)", "q('\\d+')")
+    assert "'\\d+'" in text
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        ast.parse(text)                                   # control: parsed plainly, it warns
+        assert [w for w in seen if issubclass(w.category, SyntaxWarning)]
+    L.reset_for_tests()                                   # so the block is parsed, not cached
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        L.install_parse_warning_filter()
+        assert "retry_loop" in _ids(text)                 # it was parsed and decided
+        assert L.STATS["block_parses"] >= 1
+        assert not [w for w in seen if issubclass(w.category, SyntaxWarning)]
+
+
+def test_line_pragma_on_the_except_line_suppresses_retry_loop():
+    text = EXAMPLES["retry_loop"].replace(
+        "except Exception:", "except Exception:  # ziya: lint-ok retry_loop")
+    assert text != EXAMPLES["retry_loop"] and "retry_loop" not in _ids(text)
+
+
+def test_cost_many_blanket_excepts_in_loops_parse_within_the_budget(monkeypatch):
+    # Every function holds a loop and a blanket except, and none is a retry:
+    # each block has to be parsed to find that out, up to the budget.
+    fn = ("def step_{i}(xs):\n    for x in xs:\n        try:\n            work(x, {i})\n"
+          "        except Exception:\n            pass\n\n")
+    text = "".join(fn.format(i=i) for i in range(4200))
+    assert 400 * 1024 < len(text) <= L.SCAN_CAP_BYTES
+    parsed = []
+    real = ast.parse
+
+    def spy(src, *a, **kw):
+        parsed.append(len(src))
+        return real(src, *a, **kw)
+
+    monkeypatch.setattr(ast, "parse", spy)
+    assert L.lint_python(text, path="/p/many.py") == []
+    monkeypatch.setattr(ast, "parse", real)
+    assert parsed and sum(parsed) <= L.RETRY_PARSE_BUDGET < len(text)
+    dt = _best(lambda: L.lint_python(text, path="/p/many.py"), n=3)
+    print(f"\nlint {len(text) // 1024} KB, 4200 blanket excepts in loops: {dt * 1000:.1f} ms")
+    assert dt < 0.250 * CI_MARGIN
+
+
+@pytest.mark.parametrize("name,fn", [
+    ("no loop in the block",
+     "def step_{i}(x):\n    try:\n        return work(x, {i})\n    except Exception:\n"
+     "        return None\n\n"),
+    ("a loop in the block, but the try is not in it",
+     "def step_{i}(xs):\n    for x in xs:\n        work(x, {i})\n    try:\n        done({i})\n"
+     "    except Exception:\n        pass\n\n"),
+    ("the try is under an if inside the loop",
+     "def step_{i}(xs):\n    for x in range(3):\n        if x:\n            try:\n"
+     "                return work(x, {i})\n            except Exception:\n                pass\n\n"),
+])
+def test_a_blanket_except_whose_try_is_not_directly_in_a_loop_is_not_parsed(monkeypatch, name, fn):
+    # A blanket except is common and most are not in a retry: the indentation
+    # test rules these out without a parse (776 repo files: 91 ms before the
+    # rule was generalised, 1,702 ms with a parse per blanket except).
+    text = "".join(fn.format(i=i) for i in range(300))
+    parsed = []
+    real = ast.parse
+    monkeypatch.setattr(ast, "parse",
+                        lambda src, *a, **kw: (parsed.append(len(src)), real(src, *a, **kw))[1])
+    assert L.lint_python(text, path="/p/noloop.py") == [], name
+    assert parsed == [], name
+    monkeypatch.setattr(ast, "parse", real)
+    assert "retry_loop" in _ids(text + EXAMPLES["retry_loop"])       # the rule still ran
+
+
+@pytest.mark.parametrize("name,text,line", [
+    ("one-line try", "def runq(s):\n    for attempt in range(3):\n        try: return run(s)\n"
+                     "        except Exception:\n            time.sleep(2)\n", 4),
+    ("comment and blank line between the loop and the try",
+     "for i in range(3):\n    # one attempt\n\n    try:\n        x = get()\n        break\n"
+     "    except Exception:\n        pass\n", 7),
+    ("an earlier handler on the same try",
+     "while True:\n    try:\n        x = get()\n        break\n    except KeyError:\n        raise\n"
+     "    except Exception:\n        time.sleep(1)\n", 7),
+    ("a loop header spread over two lines",
+     "for a, b in range(\n        3):\n    try:\n        x = get()\n        break\n"
+     "    except Exception:\n        pass\n", 6),
+])
+def test_layouts_the_indentation_test_must_let_through(name, text, line):
+    assert [(h["id"], h["line"]) for h in L.lint_python(text)] == [("retry_loop", line)], name
 
 
 # ── pragma, exclusions ────────────────────────────────────────────────────

@@ -232,14 +232,18 @@ def _name_guard(macro: str, tbl_param: str, names: Tuple[str, ...]) -> str:
     )
 
 
+# The parameter is ``priority`` and the largest value wins
+# (design/dataset-store-request-v3.md C5, T11).  The body names no column
+# ``priority``, so a caller's column of that name in either table is safe;
+# tests/test_analytics_interval_join.py pins that.
 _INTERVAL_JOIN = f"""
 CREATE MACRO interval_join(points_tbl, intervals_tbl, entity_col, ts_col, start_col, end_col,
-                           priority_col := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
+                           priority := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
 WITH __z_ij_p AS MATERIALIZED (SELECT *, row_number() OVER () AS __z_pid FROM query_table(points_tbl::VARCHAR)),
 __z_ij_pk AS (SELECT __z_pid, {_cols(('__z_e', 'entity_col'), ('__z_t', 'ts_col'))} FROM __z_ij_p),
 __z_ij_r AS (SELECT __z_ij_r0 AS __z_iv, *, NULL::INTEGER AS __z_none FROM query_table(intervals_tbl::VARCHAR) __z_ij_r0),
 __z_ij_ik AS (SELECT __z_iv, {_cols(('__z_e', 'entity_col'), ('__z_s', 'start_col'), ('__z_en', 'end_col'),
-                                    ('__z_pr', "coalesce(priority_col, '__z_none')"),
+                                    ('__z_pr', "coalesce(priority, '__z_none')"),
                                     ('__z_tb', "coalesce(tiebreak_col, '__z_none')"))} FROM __z_ij_r),
 __z_ij_n AS MATERIALIZED ({_name_guard('interval_join', 'points_tbl', ('iv', 'n_matches', 'ambiguous'))}),
 __z_ij_g AS MATERIALIZED (SELECT CASE WHEN closed NOT IN ('left','both') THEN error('interval_join: closed must be left|both')
@@ -253,7 +257,7 @@ __z_ij_u AS MATERIALIZED (SELECT CASE WHEN __z_tfam((SELECT any_value(typeof(__z
 __z_ij_m AS (SELECT p.__z_pid, i.__z_iv, i.__z_pr, i.__z_s, i.__z_en, i.__z_tb,
                     count(*) OVER (PARTITION BY p.__z_pid) AS __z_n,
                     row_number() OVER (PARTITION BY p.__z_pid
-                      ORDER BY i.__z_pr ASC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
+                      ORDER BY i.__z_pr DESC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
              FROM __z_ij_pk p JOIN __z_ij_ik i
                ON p.__z_e = i.__z_e AND i.__z_s <= p.__z_t
               AND (p.__z_t < i.__z_en OR (closed = 'both' AND p.__z_t = i.__z_en)))
@@ -363,9 +367,9 @@ DESCRIPTIONS: Dict[str, str] = {
         "any fleet total; total equals the sum of the metric."
     ),
     "interval_join": (
-        "interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority_col := 'col', "
+        "interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority := 'col', "
         "closed := 'left') -> point columns, iv (containing interval, same entity; left: "
-        "start <= ts < end, both: <= end), n_matches, ambiguous. Ties: smallest priority, "
+        "start <= ts < end, both: <= end), n_matches, ambiguous. Ties: largest priority, "
         "latest start, earliest end, tiebreak_col. ts and bounds must share type and unit "
         "(ms vs s is an error). Output unordered: add ORDER BY. Points must not already "
         "have iv/n_matches/ambiguous: rename them when chaining."
@@ -381,7 +385,7 @@ DESCRIPTIONS: Dict[str, str] = {
 CHAINING_EXAMPLE = (
     "WITH legs AS (SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, n_matches AS leg_n, "
     "ambiguous AS leg_ambiguous FROM interval_join(bins, contact_legs, 'tiid', 'w', 's', 'e', "
-    "priority_col := 'leg_rank')) SELECT * EXCLUDE (st, n_ties, ambiguous), st AS sw, "
+    "priority := 'leg_rank')) SELECT * EXCLUDE (st, n_ties, ambiguous), st AS sw, "
     "ambiguous AS sw_ambiguous FROM asof_join(legs, sw_versions, 'tiid', 'w', 'since')"
 )
 

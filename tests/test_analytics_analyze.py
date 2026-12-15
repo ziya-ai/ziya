@@ -154,7 +154,11 @@ def test_wide_rows_respect_byte_cap(home):
 def test_binder_error_lists_columns(home, registered):
     r = _call(home, f"SELECT nope FROM {registered['id']}")
     assert r["kind"] == "binder"
-    assert r["columns"] == {registered["id"]: ["host_id", "s", "e"]}
+    # Names with their types: most binder errors on a file read in place are
+    # a type the query did not expect.
+    assert list(r["columns"]) == [registered["id"]]
+    assert list(r["columns"][registered["id"]]) == ["host_id", "s", "e"]
+    assert r["columns"][registered["id"]]["host_id"] == "VARCHAR"
 
 
 def test_rejection_and_result_is_json_safe(home, registered):

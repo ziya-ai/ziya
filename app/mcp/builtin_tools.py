@@ -143,7 +143,7 @@ BUILTIN_TOOL_CATEGORIES: Dict[str, Dict[str, any]] = {
     },
     "datasets": {
         "name": "Datasets",
-        "description": "Tabular data by reference (dataset_*), named versioned id lists (entity_set_save / entity_set_get, cited as @name@vN) and read-only SQL analysis over them (analyze; needs ziya-install-extras --data)",
+        "description": "Tabular data by reference (dataset_*), named versioned id lists (entity_set_save / entity_set_get / entity_set_list, cited as @name@vN) and read-only SQL analysis over them (analyze; needs ziya-install-extras --data)",
         "enabled_by_default": True,
         "requires_dependencies": [],
         "tools": [],
@@ -446,9 +446,11 @@ def get_dataset_tools() -> List[Type[BaseMCPTool]]:
         from app.mcp.tools.dataset_tools import (
             DatasetRegisterTool, DatasetDescribeTool, DatasetPreviewTool,
             DatasetListTool, AnalyzeTool, EntitySetSaveTool, EntitySetGetTool,
+            EntitySetListTool,
         )
         return [DatasetRegisterTool, DatasetDescribeTool, DatasetPreviewTool,
-                DatasetListTool, AnalyzeTool, EntitySetSaveTool, EntitySetGetTool]
+                DatasetListTool, AnalyzeTool, EntitySetSaveTool, EntitySetGetTool,
+                EntitySetListTool]
     except ImportError as e:
         logger.warning(f"Could not import dataset tools: {e}")
         return []
@@ -512,6 +514,19 @@ def get_git_tools() -> List[Type[BaseMCPTool]]:
         return []
 
 
+def get_dataset_tools_with_reuse() -> List[Type[BaseMCPTool]]:
+    """The dataset tools plus dataset_append and dataset_search (design/dataset-reuse.md §12)."""
+    tools = get_dataset_tools()
+    if not tools:
+        return tools
+    try:
+        from app.mcp.tools.dataset_reuse_tools import get_tools
+        return tools + get_tools()
+    except ImportError as e:
+        logger.warning(f"Could not import dataset reuse tools: {e}")
+        return tools
+
+
 def get_builtin_tools_for_category(category: str) -> List[Type[BaseMCPTool]]:
     """Get builtin tools for a specific category."""
     tool_getters = {
@@ -533,7 +548,7 @@ def get_builtin_tools_for_category(category: str) -> List[Type[BaseMCPTool]]:
         "shadow": get_shadow_tools,
         "mcp_diagnostics": get_mcp_diagnostics_tools,
         "git": get_git_tools,
-        "datasets": get_dataset_tools,
+        "datasets": get_dataset_tools_with_reuse,
         "evidence": get_evidence_tools,
         "output_contracts": get_output_contract_tools,
         "jobs": get_job_tools,

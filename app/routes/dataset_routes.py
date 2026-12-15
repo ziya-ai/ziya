@@ -37,9 +37,39 @@ def _split_columns(columns: Optional[str]):
 
 
 @router.get("")
-async def list_datasets(conversation_id: Optional[str] = None):
-    items = await asyncio.to_thread(ds.list_datasets, conversation_id=conversation_id)
-    return {"count": len(items), "datasets": items}
+async def list_datasets(
+    conversation_id: Optional[str] = None,
+    name_contains: Optional[str] = Query(None, max_length=200),
+    label: Optional[str] = Query(None, max_length=200),
+    columns: Optional[str] = Query(None, description="Comma-separated; all must be present"),
+    path_prefix: Optional[str] = Query(None, max_length=4096),
+    kind: Optional[str] = Query(None, pattern="^(file|job|records|analyze|keyed)$"),
+    since_days: Optional[float] = Query(None, gt=0),
+    project_root: Optional[str] = Query(None, description="Only this project's datasets"),
+    limit: int = Query(50, ge=0, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """One page of datasets, newest first, with the total that matched.
+
+    Unfiltered this returned every dataset of every project: 10.7 MB for
+    16,198 (design/dataset-reuse.md, section 10).
+    """
+    import time
+    from app.utils import dataset_catalog as cat
+    from app.utils import entity_sets as es
+    try:
+        page = await asyncio.to_thread(
+            cat.query,
+            project_key=es.project_key(project_root) if project_root else None,
+            name_contains=name_contains, label=label, columns=_split_columns(columns),
+            path_prefix=path_prefix, kind=kind, conversation_id=conversation_id,
+            since=time.time() - since_days * 86400 if since_days else None,
+            limit=limit, offset=offset,
+        )
+    except cat.CatalogError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"total": page["total"], "count": len(page["datasets"]), "offset": offset,
+            "datasets": page["datasets"]}
 
 
 @router.get("/{dataset_id}")

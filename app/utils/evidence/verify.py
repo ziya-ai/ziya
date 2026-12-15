@@ -104,9 +104,9 @@ def _rehash_observation(led: Ledger, obs_id: str) -> tuple:
     elif kind == "dataset":
         from app.utils import dataset_store as ds
         try:
-            ds.load_meta(ref["id"])  # A dataset needs both metadata and data.
-            path = ds.data_file(ref["id"])
-            now = sha256_file(path)
+            # A dataset needs both metadata and data.  A by-reference
+            # dataset's file is re-hashed; a keyed one hashes its partitions.
+            now = ds.current_sha256(ds.load_meta(ref["id"]))
         except ds.DatasetError:
             return "missing", f"{obs_id}: dataset {ref['id']} no longer exists"
     elif kind == "inline":

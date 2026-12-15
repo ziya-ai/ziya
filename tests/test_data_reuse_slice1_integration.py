@@ -75,7 +75,9 @@ def test_data_section_names_macros_and_citation_rule_and_no_slice2_tool(monkeypa
     assert "entity_set_save" in text and "@name@vN" in text
     jobs = "\n".join(_format_jobs_section())
     assert "cache_status" in jobs
-    for absent in ("dataset_pull", "dataset_find", "dataset_missing", "dataset_append",
+    # dataset_append and dataset_search exist now (design/dataset-reuse.md);
+    # the names below were proposed and not built.
+    for absent in ("dataset_pull", "dataset_find", "dataset_missing",
                    "ZIYA_DATA_SINK", "ziya cache", "start_internal"):
         assert absent not in text and absent not in jobs, absent
 
@@ -158,8 +160,13 @@ def test_legacy_dataset_works_through_every_dataset_tool(proj):
     assert [r["a"] for r in p["rows"]] == [1, 2], p
     a = _analyze(proj, sql=f"SELECT sum(a) AS s FROM {dsid}")
     assert a.get("rows") == [{"s": 3}], a
-    lst = _run(dt.DatasetListTool().execute(_workspace_path=w, all_conversations=True))
-    assert dsid in [x["id"] for x in lst["datasets"]] and lst["entity_sets"] == []
+    if "name_contains" in dt.DatasetListInput.model_fields:      # slice A of design/dataset-reuse.md
+        lst = _run(dt.DatasetListTool().execute(_workspace_path=w))
+        assert dsid in [x["id"] for x in lst["datasets"]] and "entity_sets" not in lst
+        assert _run(dt.EntitySetListTool().execute(_workspace_path=w))["entity_sets"] == []
+    else:
+        lst = _run(dt.DatasetListTool().execute(_workspace_path=w, all_conversations=True))
+        assert dsid in [x["id"] for x in lst["datasets"]] and lst["entity_sets"] == []
 
 
 # -- H6: env, cache dir, withdrawn items -------------------------------------------------

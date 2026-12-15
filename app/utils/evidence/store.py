@@ -318,11 +318,17 @@ class Ledger:
                 meta = ds.load_meta(dataset_id)
             except ds.DatasetError as e:
                 raise LedgerError(str(e)) from None
-            if not meta.get("sha256"):
+            digest = ds.recorded_sha256(meta)
+            if not digest:
                 raise LedgerError(f"Dataset {dataset_id} has no recorded hash.")
-            result = {"sha256": meta["sha256"], "ref": {"kind": "dataset", "id": dataset_id},
+            result = {"sha256": digest, "ref": {"kind": "dataset", "id": dataset_id},
                       "rows": meta.get("row_count"),
                       "columns": [c.get("name") for c in meta.get("columns", [])]}
+            if meta.get("storage") == "keyed":
+                # A table that grows: a later commit makes this observation
+                # not_testable, not wrong (design/dataset-reuse.md §15).
+                result["ref"]["commit"] = meta.get("commit")
+                volatile = True
             attested = True
         else:
             data = canonical_json(inline)

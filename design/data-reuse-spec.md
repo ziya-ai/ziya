@@ -1,5 +1,14 @@
 # Data reuse made endemic: implementation spec (H1–H8)
 
+> **§0.5 (2026-12-12): superseded for everything not built in slice 1.** The request changed twice
+> (`design/data-reuse-request-v2.md`, then `design/dataset-store-request-v3.md`, which asks for generic Ziya only and
+> drops `dataset_pull`, settle horizons, the connector registry and the sink grammar). The design for what remains
+> to be built is `design/dataset-reuse.md` (pass 8). This file is kept as the record of passes 1 to 7 and as the
+> description of slice 1 (§4 joins, §5 entity sets, §6 job environment, §7 lint, each with a dated note where the
+> code has since changed). Of contracts C13 to C37, the ideas carried into pass 8 are C16 (project key), C17's
+> first sentence (coverage is declared, not inferred), C19, C22, C27 (atomic create, re-keyed by project and name)
+> and the within-batch half of C20 (a duplicate key in one batch is an error); the rest have no subject.
+
 Status: **pass 7** (2026-12-09, hand-directed: connector delegation cut from v1, spec rebased on the code as of
 that date, review-pass-6 findings D-73…D-77 closed; see §0.4, which is normative and overrides conflicting older
 text). Slice 1 (H4, H5 slice-1 part, H6, H7; §0.4.6) was built on 2026-12-09, tested by `tests/test_analytics_interval_join.py`, `tests/test_entity_sets.py`, `tests/test_job_runner_env.py`, `tests/test_cache_hygiene.py`, `tests/test_script_lint.py`, `tests/test_fileio_tools.py::TestFileWriteLintHints`, `tests/test_data_reuse_acceptance.py` and `tests/test_data_reuse_slice1_integration.py`. Passes 1–6 were written on 2026-11-02. Pass 2 reworked pass 1 against review pass 1 (D-1…D-25, §12.1); pass 3 reworked
@@ -725,6 +734,15 @@ Cite entity sets as `@name@vN`."
 
 ## 4. H4 — `interval_join` and `asof_join` macros
 
+> **Changed 2026-12-12 (owner decision, `design/dataset-store-request-v3.md` C5 and T11).** The parameter is
+> `priority := 'col'` and the interval with the **largest** value wins (NULL last). Pass 7 had `priority_col :=`
+> with the smallest value winning, on the grounds that a parameter named `priority` would collide with column
+> identifiers. It does not: the macro body names no column `priority`, and a column of that name in either table
+> works (DuckDB 1.5.6; `tests/test_analytics_interval_join.py::test_a_column_named_priority_does_not_collide_with_the_parameter`).
+> All three written requests spelled it `priority :=`. The text below is edited to match. The output is still the
+> struct `iv`, not flattened interval columns as request v3 words it: flattening repeats every column name the two
+> tables share, which `analyze` refuses.
+
 Placement: `_INTERVAL_JOIN`, `_ASOF_JOIN` in `app/utils/analytics/primitives.py` appended to `MACROS`;
 `TABLE_ARGS[...] = (0, 1)`; `DESCRIPTIONS`; the literal macro list in `_format_data_section` gains both.
 
@@ -732,12 +750,12 @@ Placement: `_INTERVAL_JOIN`, `_ASOF_JOIN` in `app/utils/analytics/primitives.py`
 
 ```
 interval_join(points_tbl, intervals_tbl, entity_col, ts_col, start_col, end_col,
-              priority_col := NULL, tiebreak_col := NULL, closed := 'left')
+              priority := NULL, tiebreak_col := NULL, closed := 'left')
   -> every column of points_tbl, iv STRUCT(<intervals_tbl columns>), n_matches BIGINT, ambiguous BOOLEAN
 ```
 
-The endemic call `interval_join(points, intervals, 'entity','ts','start','end', priority := 'col')` maps to
-`priority_col :=` (a parameter named `priority` would collide with column identifiers; primitives convention).
+The endemic call `interval_join(points, intervals, 'entity','ts','start','end', priority := 'col')` is the
+macro's own spelling (see the note under the section heading).
 
 - **Output-name guard (pass 4, D-49).** If `points_tbl` already has a column named `iv`, `n_matches` or
   `ambiguous`, the macro raises `error('interval_join: points already have column iv/n_matches/ambiguous; rename
@@ -754,7 +772,7 @@ The endemic call `interval_join(points, intervals, 'entity','ts','start','end', 
   documented (DESCRIPTIONS and the analyze tool description) as:
   ```sql
   WITH legs AS (SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, n_matches AS leg_n, ambiguous AS leg_ambiguous
-                FROM interval_join(bins, contact_legs, 'tiid', 'w', 's', 'e', priority_col := 'leg_rank'))
+                FROM interval_join(bins, contact_legs, 'tiid', 'w', 's', 'e', priority := 'leg_rank'))
   SELECT * EXCLUDE (st, n_ties, ambiguous), st AS sw, ambiguous AS sw_ambiguous
   FROM asof_join(legs, sw_versions, 'tiid', 'w', 'since')
   ```
@@ -764,7 +782,7 @@ The endemic call `interval_join(points, intervals, 'entity','ts','start','end', 
 - Intervals with NULL entity/start/end or `end < start` (or `end <= start` with `closed='left'`) are ignored. Points
   with NULL entity or ts are kept unmatched.
 - Every point kept (left join); unmatched `iv = NULL`, `n_matches = 0`, `ambiguous = false`.
-- Choice when `n_matches > 1`: smallest `priority_col` (NULLs last) → latest start → earliest end → smallest
+- Choice when `n_matches > 1`: largest `priority` (NULLs last) → latest start → earliest end → smallest
   `tiebreak_col` (if given). `ambiguous = true` when the top two candidates are equal on every applied key; the pick
   among them is then arbitrary (D-11). Input order is **not** a tie rule and output order is not guaranteed: callers
   `ORDER BY` (DuckDB's `row_number() OVER ()` is used only as a unique join-back id, never for ordering).
@@ -785,13 +803,13 @@ CREATE MACRO __z_tfam(t) AS CASE
   WHEN t = 'TIMESTAMP WITH TIME ZONE' THEN 'timestamptz' ELSE t END;
 
 CREATE MACRO interval_join(points_tbl, intervals_tbl, entity_col, ts_col, start_col, end_col,
-                           priority_col := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
+                           priority := NULL, tiebreak_col := NULL, closed := 'left') AS TABLE
 WITH __z_ij_p AS MATERIALIZED (SELECT *, row_number() OVER () AS __z_pid FROM query_table(points_tbl::VARCHAR)),
 __z_ij_pk AS (SELECT __z_pid, COLUMNS(lambda c: c = entity_col) AS __z_e, COLUMNS(lambda c: c = ts_col) AS __z_t FROM __z_ij_p),
 __z_ij_r AS (SELECT __z_ij_r0 AS __z_iv, *, NULL::INTEGER AS __z_none FROM query_table(intervals_tbl::VARCHAR) __z_ij_r0),
 __z_ij_ik AS (SELECT __z_iv, COLUMNS(lambda c: c = entity_col) AS __z_e, COLUMNS(lambda c: c = start_col) AS __z_s,
                      COLUMNS(lambda c: c = end_col) AS __z_en,
-                     COLUMNS(lambda c: c = coalesce(priority_col, '__z_none')) AS __z_pr,
+                     COLUMNS(lambda c: c = coalesce(priority, '__z_none')) AS __z_pr,
                      COLUMNS(lambda c: c = coalesce(tiebreak_col, '__z_none')) AS __z_tb FROM __z_ij_r),
 __z_ij_g AS MATERIALIZED (SELECT CASE WHEN closed NOT IN ('left','both') THEN error('interval_join: closed must be left|both')
                          WHEN __z_tfam((SELECT any_value(typeof(__z_t)) FROM __z_ij_pk))
@@ -800,7 +818,7 @@ __z_ij_g AS MATERIALIZED (SELECT CASE WHEN closed NOT IN ('left','both') THEN er
 __z_ij_m AS (SELECT p.__z_pid, i.__z_iv, i.__z_pr, i.__z_s, i.__z_en, i.__z_tb,
                     count(*) OVER (PARTITION BY p.__z_pid) AS __z_n,
                     row_number() OVER (PARTITION BY p.__z_pid
-                      ORDER BY i.__z_pr ASC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
+                      ORDER BY i.__z_pr DESC NULLS LAST, i.__z_s DESC, i.__z_en ASC, i.__z_tb ASC NULLS LAST) AS __z_rk
              FROM __z_ij_pk p JOIN __z_ij_ik i
                ON p.__z_e = i.__z_e AND i.__z_s <= p.__z_t
               AND (p.__z_t < i.__z_en OR (closed = 'both' AND p.__z_t = i.__z_en)))
@@ -844,9 +862,9 @@ asof_join(points_tbl, states_tbl, entity_col, ts_col, state_ts_col, tiebreak_col
 
 ### 4.3 `DESCRIPTIONS`
 
-- `interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority_col := 'col', closed := 'left')` ->
+- `interval_join(points, intervals, 'entity', 'ts', 'start', 'end', priority := 'col', closed := 'left')` ->
   point columns, `iv` (containing interval, same entity; left: start <= ts < end, both: <= end), `n_matches`,
-  `ambiguous`. Ties: smallest priority, latest start, earliest end, tiebreak_col. ts and bounds must share type and
+  `ambiguous`. Ties: largest priority, latest start, earliest end, tiebreak_col. ts and bounds must share type and
   unit (ms vs s is an error). Output unordered: add ORDER BY. Points must not already have iv/n_matches/ambiguous:
   rename them when chaining.
 - `asof_join(points, states, 'entity', 'ts', 'state_ts')` -> point columns, `st` (latest state at or before ts),
@@ -1003,6 +1021,15 @@ status|prune` (`cmd_cache` next to `cmd_ledger` in `app/cli.py`). Prompt line ga
 ---
 
 ## 7. H7 — advisory lint
+
+> **Changed 2026-12-12 (owner decision: generalise).** The `nocache_loop` and `retry_loop` rows of the rule table
+> below describe the first implementation, which matched one connector skill's helper names (`nocache=True`, a bare
+> `q(` call). Both are now library-independent: `nocache_loop` fires on the usual spellings of a cache switched off
+> by a literal keyword inside a loop; `retry_loop` recognises a retry by its shape (a counting or `while` loop that
+> leaves on success, a handler that catches every exception and does not check it), is decided on the AST of that one
+> loop statement, has no regex fallback, and reports the `except` line. Current behaviour: the module docstring of
+> `app/utils/script_lint.py` and `Docs/Capabilities.md` (Advisory script lint). Request v3 replaces the lint asks of
+> the earlier requests with one hint at job exit (v3-C7); the six rules stay as built.
 
 Placement: **new** `app/utils/script_lint.py`.
 
@@ -1309,7 +1336,7 @@ blackboard `lanes`).
 | 2 | Pull with `STUB_FAIL=at:40` crashing the job; re-run queries only uncommitted or not-settled-at-query slices (per-slice counter); late rows arrive; `count(*) == count(DISTINCT key)`. Variants (pass 3): unaligned `t0` with `STUB_CRASH_AFTER=1` (D-26) and `ZIYA_TEST_FAIL_AT=before_meta_rename` (D-27) — in both the re-run re-queries the uncommitted window and the final dataset equals a clean single run row-for-row. Variant (pass 5, D-59) — **withdrawn in pass 7 with delegation**: delegated stub with `STUB_ALIGN=step` (ignores `--slices-file`) over 7 days where days 1–6 are covered and the last 3 h young → one connector invocation with `--t0/--t1` = those 3 h, stub per-slice counter = 12. |
 | 3 | `nocache` stub query leaves `$ZIYA_CACHE_DIR/atlas-metrics` unchanged; `cache_status` lists `conv:<id>` with bytes/files. |
 | 4 | `job_start("python3 tests/fixtures/env_probe.py")` exits 0 with no scrub in the script. The probe (pass 5, D-60) asserts that `R` — the server's `ZIYA_JOB_PKG_ROOT` (Ziya's package root, computed in the test process and passed to the probe as `argv[1]`, never read from the job's own env) — is **not on `sys.path`**, and that **if** `import app` succeeds its `app.__file__` is not under `R` (an unrelated installed `app` package — e.g. this host's `site-packages/app` from an installed ziya dist — is allowed; the bare "`import app` fails" clause is dropped because it neither holds on such hosts nor discriminates a leak); only when `ziya_private_prefix()` is not `None` (Ziya in a dedicated venv) does it also assert `sys.prefix` ≠ that prefix and no `VIRTUAL_ENV` under it. On a base-interpreter install (this host) the prefix inequality is not asserted, because the user's interpreter *is* Ziya's and nothing leaked (D-46). |
-| 5 | `interval_join` once in `MACROS`; no `searchsorted` bin→leg join under `app/` or `tests/fixtures/`; two callers with different `priority_col` get different, rule-consistent `iv` on an ambiguous fixture. |
+| 5 | `interval_join` once in `MACROS`; no `searchsorted` bin→leg join under `app/` or `tests/fixtures/`; two callers with different `priority` columns get different, rule-consistent `iv` on an ambiguous fixture. |
 | 6 | Stub `--sliced` suite twice, including `STUB_OFFLINE` (D-30) and `STUB_ALIGN=step` (D-45), both runs opening the sink with the same `identity` (from `dataset_identity`, C33), `source="clickhouse", settle_s=10800` and the test registry declaring the same source identically (D-44): `ZIYA_DATA_SINK` unset (local sink) and set to the test server, the latter **outside** a `dataset_pull` job (shell-scoped token); rows equal row-for-row, `missing()` equal (offline entity covered in both); a third pair of runs opening with `source` but **without** `settle_s` asserts both sinks return warning `settle_s_missing` (D-66) and is excluded from the parity assertion; under Ziya the dataset is found by `dataset_find` and each slice has a ledger observation with the conversation provenance. |
 
 ---

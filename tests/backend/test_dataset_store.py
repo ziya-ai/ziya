@@ -67,7 +67,10 @@ class TestRegisterAndDescribe(_IsolatedHome):
         p = self._write("s.csv", "a,b\n1,2\n")
         d = ds.register_dataset(path=str(p), conversation_id="c", project_root="/proj")
         self.assertEqual(d["row_count"], 1)
-        self.assertEqual(d["source"]["path"], str(p))
+        # A file read in place is recorded by its real path (macOS /var is
+        # /private/var): that path is its identity in the store.
+        import os
+        self.assertEqual(d["source"]["path"], os.path.realpath(str(p)))
 
     def test_csv_roundtrip_with_type_inference(self):
         from app.utils import dataset_store as ds
@@ -100,16 +103,21 @@ class TestRegisterAndDescribe(_IsolatedHome):
         # On-disk layout
         ddir = Path(self._tmp.name) / "datasets" / d["id"]
         self.assertTrue((ddir / "meta.json").is_file())
-        # Exactly one data file: Parquet when DuckDB is installed, else JSONL.
+        # With DuckDB installed the CSV is read where it lies (no data file of
+        # its own, design/dataset-reuse.md §4); without it, a JSONL copy.
         from app.utils.analytics import available
-        expected = "data.parquet" if available() else "data.jsonl"
+        expected = [] if available() else ["data.jsonl"]
         present = sorted(p.name for p in ddir.glob("data.*"))
-        self.assertEqual(present, [expected])
+        self.assertEqual(present, expected)
         meta = json.loads((ddir / "meta.json").read_text())
-        self.assertEqual(meta["storage"], expected.split(".")[1])
+        self.assertEqual(meta["storage"], "ref" if available() else "jsonl")
         self.assertEqual(len(meta["sha256"]), 64)
         self.assertEqual(meta["conversation_id"], "conv-1")
-        self.assertEqual(meta["datetime_columns"], ["day"])
+        if available():
+            # The file's own types, detected over all of it: a date is DATE.
+            self.assertEqual({c["name"]: c["type"] for c in meta["columns"]}["day"], "DATE")
+        else:
+            self.assertEqual(meta["datetime_columns"], ["day"])
 
         # Read back: types restored, rows JSON-safe
         out = ds.read_rows(d["id"])

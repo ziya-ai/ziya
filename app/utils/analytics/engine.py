@@ -54,12 +54,13 @@ class AnalyticsError(Exception):
 
     ``kind`` is one of: rejected, input, binder, timeout, too_large, engine,
     duplicate_output_column.
-    ``columns`` (binder errors only) maps each referenced input to its columns,
-    so the model can fix the query without a separate describe call.
+    ``columns`` (binder errors only) maps each referenced input to
+    ``{column: type}``, so the model can fix the query without a separate
+    describe call.
     """
 
     def __init__(self, kind: str, message: str,
-                 columns: Optional[Dict[str, List[str]]] = None):
+                 columns: Optional[Dict[str, Dict[str, str]]] = None):
         super().__init__(message)
         self.kind = kind
         self.columns = columns or {}
@@ -73,10 +74,12 @@ class QueryResult:
     elapsed_s: float
     engine_version: str
     referenced: GuardResult = field(default_factory=GuardResult)
+    # Set when the result was written to ``result_path`` instead of fetched.
+    count: Optional[int] = None
 
     @property
     def row_count(self) -> int:
-        return len(self.rows)
+        return len(self.rows) if self.count is None else self.count
 
 
 def _quote_ident(name: str) -> str:
@@ -106,9 +109,19 @@ def _view_sql(alias: str, path: Path) -> str:
     return f"CREATE VIEW {_quote_ident(alias)} AS SELECT * FROM {reader}({args})"
 
 
+@dataclass
+class ViewInput:
+    """An input that is a SELECT over several files, with stored column types:
+    a keyed dataset's partitions, or a file read with the types recorded at
+    registration (design/dataset-reuse.md §13).  ``sql`` reads only ``files``,
+    by their real paths; the engine puts them in ``allowed_paths``."""
+    sql: str
+    files: List[Path] = field(default_factory=list)
+
+
 def run_query(
     sql: str,
-    inputs: Mapping[str, Path],
+    inputs: Mapping[str, Any],
     *,
     macros: Sequence[str] = (),
     macro_names: Iterable[str] = (),
@@ -118,6 +131,7 @@ def run_query(
     memory_limit: str = DEFAULT_MEMORY_LIMIT,
     threads: int = DEFAULT_THREADS,
     skip_guard: bool = False,
+    result_path: Optional[Path] = None,
 ) -> QueryResult:
     """Run one guarded read-only query over ``inputs`` (alias -> file path).
 
@@ -126,6 +140,12 @@ def run_query(
     ``skip_guard`` exists only so tests can prove the engine layer holds on
     its own; no production caller sets it.  ``max_rows`` unset means
     ``result_row_limit()``.
+
+    ``result_path``: write the result to this Parquet file with DuckDB's own
+    writer and fetch no rows (``rows`` is empty, ``count`` is the row
+    count).  ``analyze`` stores results this way, so a value is what the
+    query returned: fetched into Python and written out as JSON lines,
+    ``1.5e-11`` came back as ``0.0`` and microseconds were dropped.
     """
     import duckdb
 
@@ -133,9 +153,19 @@ def run_query(
         max_rows = result_row_limit()
 
     resolved: Dict[str, Path] = {}
+    views: Dict[str, ViewInput] = {}
+    view_files: List[Path] = []
     for alias, raw in inputs.items():
         if not isinstance(alias, str) or not _ALIAS_RE.match(alias):
             raise AnalyticsError("input", f"Invalid input alias {alias!r}.")
+        if isinstance(raw, ViewInput):
+            for f in raw.files:
+                rf = Path(os.path.realpath(str(f)))
+                if str(rf) != str(f) or not rf.is_file():
+                    raise AnalyticsError("input", f"Input {alias!r}: file not found: {f}")
+                view_files.append(rf)
+            views[alias] = raw
+            continue
         p = Path(os.path.realpath(str(raw)))
         if not p.is_file():
             raise AnalyticsError("input", f"Input {alias!r} not found: {raw}")
@@ -145,7 +175,7 @@ def run_query(
     referenced = GuardResult()
     if not skip_guard:
         try:
-            referenced = check_sql(sql, resolved.keys(), macro_names, macro_table_args)
+            referenced = check_sql(sql, list(resolved) + list(views), macro_names, macro_table_args)
         except SqlRejected as e:
             raise AnalyticsError("rejected", str(e)) from None
 
@@ -154,8 +184,9 @@ def run_query(
     timer: Optional[threading.Timer] = None
     timed_out = threading.Event()
     try:
-        paths_list = "[" + ", ".join(_quote_str(str(p)) for p in resolved.values()) + "]"
-        if resolved:
+        allowed = list(resolved.values()) + view_files
+        paths_list = "[" + ", ".join(_quote_str(str(p)) for p in allowed) + "]"
+        if allowed:
             con.execute(f"SET allowed_paths={paths_list}")
         con.execute(f"SET allowed_directories=[{_quote_str(str(scratch))}]")
         con.execute(f"SET temp_directory={_quote_str(str(scratch))}")
@@ -169,6 +200,8 @@ def run_query(
         con.execute("SET lock_configuration=true")
         for alias, p in resolved.items():
             con.execute(_view_sql(alias, p))
+        for alias, v in views.items():
+            con.execute(f"CREATE VIEW {_quote_ident(alias)} AS {v.sql}")
         for m in macros:
             con.execute(m)
 
@@ -181,18 +214,31 @@ def run_query(
         started = time.monotonic()
         timer.start()
         dups: List[str] = []
+        count: Optional[int] = None
         try:
-            cur = con.execute(sql)
-            columns = [d[0] for d in (cur.description or [])]
-            types = [str(d[1]) for d in (cur.description or [])]
-            dups = duplicate_columns(columns)
-            rows = [] if dups else cur.fetchmany(max_rows + 1)
+            if result_path is not None:
+                # Names first: CREATE TABLE AS renames a duplicate (a, a_1)
+                # where the check below must see it.
+                desc = con.execute("DESCRIBE " + sql).fetchall()
+                columns = [r[0] for r in desc]
+                types = [str(r[1]) for r in desc]
+                dups = duplicate_columns(columns)
+                rows = []
+                if not dups:
+                    con.execute("CREATE TEMP TABLE __z_result AS " + sql)
+                    count = int(con.execute("SELECT count(*) FROM __z_result").fetchone()[0])
+            else:
+                cur = con.execute(sql)
+                columns = [d[0] for d in (cur.description or [])]
+                types = [str(d[1]) for d in (cur.description or [])]
+                dups = duplicate_columns(columns)
+                rows = [] if dups else cur.fetchmany(max_rows + 1)
         except Exception as e:  # noqa: BLE001
             if timed_out.is_set():
                 raise AnalyticsError(
                     "timeout", f"The query exceeded the {timeout_s:g}s limit and was stopped."
                 ) from None
-            raise _classify(e, con, referenced, resolved) from None
+            raise _classify(e, con, referenced, {**resolved, **views}) from None
         finally:
             timer.cancel()
         elapsed = time.monotonic() - started
@@ -206,13 +252,20 @@ def run_query(
                 + ". Rename before chaining; see interval_join chaining "
                 "(SELECT * EXCLUDE (iv, n_matches, ambiguous), iv AS leg, ...).",
             )
-        if len(rows) > max_rows:
+        if len(rows) > max_rows or (count is not None and count > max_rows):
             raise AnalyticsError(
                 "too_large",
                 f"The result has more than {max_rows:,} rows. Aggregate further "
                 f"or add a LIMIT.",
             )
-        return QueryResult(columns, types, rows, elapsed, duckdb.__version__, referenced)
+        if result_path is not None:
+            from app.utils.dataset_io import parquet_safe_select
+            out = scratch / "result.parquet"
+            con.execute(f"COPY ({parquet_safe_select(con, '__z_result')}) TO "
+                        f"{_quote_str(str(out))} (FORMAT parquet)")
+            shutil.move(str(out), str(result_path))
+        return QueryResult(columns, types, rows, elapsed, duckdb.__version__, referenced,
+                           count=count)
     finally:
         if timer is not None:
             timer.cancel()
@@ -241,14 +294,16 @@ def _classify(exc: Exception, con, referenced: GuardResult,
 
     msg = str(exc).strip()
     if isinstance(exc, duckdb.BinderException):
-        columns: Dict[str, List[str]] = {}
+        # Names and types: most binder errors on a file read in place are a
+        # type the query did not expect (a date column compared with LIKE).
+        columns: Dict[str, Dict[str, str]] = {}
         names = referenced.tables or set(resolved)
         for alias in resolved:
             if alias.lower() not in names:
                 continue
             try:
-                columns[alias] = [r[0] for r in con.execute(
-                    f"DESCRIBE {_quote_ident(alias)}").fetchall()]
+                columns[alias] = {r[0]: str(r[1]) for r in con.execute(
+                    f"DESCRIBE {_quote_ident(alias)}").fetchall()}
             except Exception:  # noqa: BLE001
                 pass
         return AnalyticsError("binder", msg, columns)

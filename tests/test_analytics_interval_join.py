@@ -88,15 +88,49 @@ def _pick(csv, legs, extra=""):
     return r[2:]
 
 
-def test_priority_beats_latest_start(csv):
-    legs = "a,0,10,1,1,EARLY\na,5,10,2,1,LATE"
+def test_largest_priority_beats_latest_start(csv):
+    # Without priority the latest start (LATE) wins; with it the largest value
+    # does (design/dataset-store-request-v3.md C5).
+    legs = "a,0,10,2,1,EARLY\na,5,10,1,1,LATE"
     assert _pick(csv, legs) == ("LATE", 2, False)
-    assert _pick(csv, legs, ", priority_col := 'rk'") == ("EARLY", 2, False)
+    assert _pick(csv, legs, ", priority := 'rk'") == ("EARLY", 2, False)
+
+
+def test_request_v3_t11_point_in_two_intervals(csv):
+    # T11: one row for the point, n_matches = 2, the interval with the larger p.
+    pts = csv("pts", "tiid,w\na,5")
+    ivs = csv("ivs", "tiid,s,e,p,name\na,4,20,1,LOW\na,0,10,9,HIGH")
+    sql = ("SELECT iv.name, iv.p, n_matches, ambiguous FROM "
+           "interval_join(pts, ivs, 'tiid', 'w', 's', 'e'{})")
+    assert rows(sql.format(", priority := 'p'"), pts=pts, ivs=ivs) == [("HIGH", 9, 2, False)]
+    # Control: the fixture returns LOW (latest start) unless priority is applied.
+    assert rows(sql.format(""), pts=pts, ivs=ivs) == [("LOW", 1, 2, False)]
 
 
 def test_null_priority_sorts_last(csv):
-    assert _pick(csv, "a,5,10,,1,NULLRK\na,0,10,9,1,RK9", ", priority_col := 'rk'") == (
-        "RK9", 2, False)
+    # NULLRK has the later start, so it wins unless priority is applied.
+    legs = "a,5,10,,1,NULLRK\na,0,10,9,1,RK9"
+    assert _pick(csv, legs)[0] == "NULLRK"
+    assert _pick(csv, legs, ", priority := 'rk'") == ("RK9", 2, False)
+    # NULL is last, not smallest: it loses to a negative value as well.
+    assert _pick(csv, "a,5,10,,1,NULLRK\na,0,10,-3,1,NEG", ", priority := 'rk'") == (
+        "NEG", 2, False)
+
+
+def test_a_column_named_priority_does_not_collide_with_the_parameter(csv):
+    # Spec pass 7 named the parameter priority_col for fear of this collision.
+    pts = csv("pts", "tiid,w,priority\na,5,3")
+    ivs = csv("ivs", "tiid,s,e,priority,name\na,4,20,1,LOW\na,0,10,9,HIGH")
+    sql = ("SELECT priority, iv.priority AS iv_priority, iv.name, n_matches FROM "
+           "interval_join(pts, ivs, 'tiid', 'w', 's', 'e'{})")
+    assert rows(sql.format(", priority := 'priority'"), pts=pts, ivs=ivs) == [(3, 9, "HIGH", 2)]
+    assert rows(sql.format(""), pts=pts, ivs=ivs) == [(3, 1, "LOW", 2)]
+
+
+def test_the_old_parameter_name_is_refused_with_the_signature(pl):
+    e = err(IJ.format(", priority_col := 'rk'"), **pl)
+    assert e.kind == "binder" and "priority := NULL" in str(e)
+    assert rows(IJ.format(", priority := 'rk'"), **pl)       # positive control
 
 
 def test_earliest_end_breaks_equal_start(csv):
@@ -169,7 +203,7 @@ def test_threads_do_not_change_unambiguous_results(tmp_path):
     (tmp_path / "p.csv").write_text("\n".join(pts) + "\n")
     (tmp_path / "l.csv").write_text("\n".join(legs) + "\n")
     sql = ("SELECT pid, iv.name, n_matches, ambiguous FROM "
-           "interval_join(p, l, 'tiid', 'w', 's', 'e', priority_col := 'rk') ORDER BY pid")
+           "interval_join(p, l, 'tiid', 'w', 's', 'e', priority := 'rk') ORDER BY pid")
     ins = {"p": tmp_path / "p.csv", "l": tmp_path / "l.csv"}
     one = run(sql, ins, threads=1).rows
     eight = run(sql, ins, threads=8).rows
@@ -312,6 +346,8 @@ def test_registered_described_and_table_args():
     assert TABLE_ARGS["asof_join"] == (0, 1)
     assert DESCRIPTIONS["interval_join"].startswith("interval_join(")
     assert DESCRIPTIONS["asof_join"].startswith("asof_join(")
+    d = DESCRIPTIONS["interval_join"]
+    assert "priority := 'col'" in d and "largest priority" in d and "priority_col" not in d
     assert "__z_tfam" not in DESCRIPTIONS and "__z_top" not in DESCRIPTIONS
     idx = {name: i for i, m in enumerate(MACROS)
            for name in [re.search(r"CREATE MACRO (\w+)", m).group(1)]}
@@ -348,6 +384,21 @@ def test_tool_registered_and_description_names_both():
     desc = AnalyzeTool().description
     assert "interval_join(" in desc and "asof_join(" in desc
     assert "EXCLUDE (iv, n_matches, ambiguous)" in desc
+    # What the model reads names the parameter it must write.
+    assert "priority := " in desc and "priority_col" not in desc
+
+
+def test_description_says_native_asof_join_works_and_its_example_runs(csv):
+    # Request v3 C5, minimum: the model is told ASOF LEFT JOIN is available,
+    # with one example.  The example is run as written, so it cannot rot.
+    from app.mcp.tools.dataset_tools import AnalyzeTool
+    from app.utils.analytics.analyze import ASOF_EXAMPLE
+    desc = AnalyzeTool().description
+    assert "ASOF LEFT JOIN" in desc and ASOF_EXAMPLE in desc
+    points = csv("points", "entity,ts,value\na,5,1.0\na,15,2.0\nb,5,3.0")
+    states = csv("states", "entity,since,ver\na,0,v1\na,12,v2")
+    got = rows(ASOF_EXAMPLE + " ORDER BY p.entity, p.ts", points=points, states=states)
+    assert got == [("a", 5, 1.0, "v1"), ("a", 15, 2.0, "v2"), ("b", 5, 3.0, None)]
 
 
 @pytest.fixture
@@ -390,6 +441,29 @@ async def test_seam_interval_and_asof_join_through_the_tool(proj):
     newest = [m for m in stored if m["id"] in text]
     assert len(newest) == 1
     assert ds.read_rows(newest[0]["id"])["rows"] == [{"w": 5, "ver": "v1"}, {"w": 15, "ver": "v2"}]
+
+
+@pytest.mark.asyncio
+async def test_seam_priority_picks_the_larger_value_through_the_tool(proj):
+    # Request v3 T11 at the tool surface: (a, 5) lies in [4, 20) and [0, 10).
+    from app.utils import dataset_store as ds
+    from tests.test_analyze_tool_seam import _model_text
+    (proj / "ranked.csv").write_text("tiid,s,e,p,name\na,4,20,1,LOW\na,0,10,9,HIGH\n")
+    sql = ("SELECT w, iv.name AS leg, n_matches FROM "
+           "interval_join(b, r, 'tiid', 'w', 's', 'e'{}) WHERE tiid = 'a' AND w = 5")
+    text = await _model_text(proj, {"sql": sql.format(", priority := 'p'"),
+                                    "inputs": {"b": "bins.csv", "r": "ranked.csv"}})
+    stored = [m for m in ds.list_datasets(conversation_id="conv-analyze")
+              if (m.get("source") or {}).get("kind") == "analyze"]
+    assert len(stored) == 1, text
+    assert ds.read_rows(stored[0]["id"])["rows"] == [{"w": 5, "leg": "HIGH", "n_matches": 2}]
+    # Control: without priority the same call returns the other interval.
+    text = await _model_text(proj, {"sql": sql.format(""),
+                                    "inputs": {"b": "bins.csv", "r": "ranked.csv"}})
+    newest = [m for m in ds.list_datasets(conversation_id="conv-analyze")
+              if (m.get("source") or {}).get("kind") == "analyze" and m["id"] in text]
+    assert len(newest) == 1, text
+    assert ds.read_rows(newest[0]["id"])["rows"] == [{"w": 5, "leg": "LOW", "n_matches": 2}]
 
 
 @pytest.mark.asyncio

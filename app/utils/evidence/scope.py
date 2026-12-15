@@ -33,13 +33,23 @@ HEADER = "X-Ziya-Ledger-Scope"
 # turn a successful script into a 401 at its last step.
 DEFAULT_TTL_S = 4 * 3600
 
-_PROVENANCE_KEYS = ("conversation_id", "run_id", "block_id", "iteration", "source")
+_PROVENANCE_KEYS = ("conversation_id", "run_id", "block_id", "iteration", "source", "job_id")
+
+# The dataset interface for spawned processes (design/dataset-reuse.md §11)
+# shares this token.  A job's token names its job and lives as long as the
+# job may run plus this grace; the dataset routes refuse it once the job has
+# been gone this long.
+ENV_DATASET_URL = "ZIYA_DATASET_URL"
+JOB_TOKEN_GRACE_S = 600.0
 
 
 def issue(project_root: str, provenance: Optional[Dict[str, Any]] = None,
-          ttl_s: float = DEFAULT_TTL_S, namespace: Optional[str] = None) -> str:
+          ttl_s: float = DEFAULT_TTL_S, namespace: Optional[str] = None,
+          job_root: Optional[str] = None) -> str:
     """``namespace`` is the inherited default namespace for claims recorded
-    with this token (a State block's ``evidence_namespace``)."""
+    with this token (a State block's ``evidence_namespace``).  ``job_root``
+    (with ``provenance["job_id"]``) is the project root the job's record lives
+    under, which inside a card with a scope ``cwd`` is not ``project_root``."""
     payload = {"project_root": str(project_root), "exp": time.time() + ttl_s}
     for k in _PROVENANCE_KEYS:
         v = (provenance or {}).get(k)
@@ -47,6 +57,8 @@ def issue(project_root: str, provenance: Optional[Dict[str, Any]] = None,
             payload[k] = v
     if namespace:
         payload["namespace"] = namespace
+    if job_root and payload.get("job_id"):
+        payload["job_root"] = str(job_root)
     body = canonical_json(payload)
     sig = hmac.new(signing_key(), body, hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(body).decode().rstrip("=") + "." + sig
@@ -160,7 +172,38 @@ def build_envelope(project_root: Optional[str],
         from .service import default_namespace, ledger_root
         token = issue(ledger_root(project_root), prov or {},
                       namespace=default_namespace())
-        out.update({"url": f"http://127.0.0.1:{port}/api/ledger", "token": token})
+        out.update({"url": f"http://127.0.0.1:{port}/api/ledger", "token": token,
+                    "dataset_url": dataset_url(port)})
     except Exception:  # noqa: BLE001 -- see docstring
         pass
     return out or None
+
+
+def dataset_url(port: Optional[int] = None) -> str:
+    """``$ZIYA_DATASET_URL`` for a process this server spawns."""
+    if port is None:
+        try:
+            from app.config.env_registry import ziya_env
+            port = int(ziya_env("ZIYA_PORT") or 6969)
+        except (TypeError, ValueError, ImportError):
+            port = 6969
+    return f"http://127.0.0.1:{int(port)}/api/datasets/v1"
+
+
+def build_job_envelope(project_root: Optional[str], conversation_id: Optional[str], *,
+                       job_id: str, max_runtime_s: float) -> Optional[Dict[str, str]]:
+    """``build_envelope`` for a job: the token names the job and is valid for
+    the job's runtime limit plus ``JOB_TOKEN_GRACE_S`` (a job may run 24 h; the
+    shell tool's 4 h token would turn its last write into a 401).  Never raises."""
+    out = build_envelope(project_root, conversation_id)
+    if not out or not project_root:
+        return out
+    try:
+        from .service import default_namespace, ledger_root, task_context
+        prov = dict(task_context(conversation_id) or {}, job_id=job_id)
+        out["token"] = issue(ledger_root(project_root), prov,
+                             ttl_s=float(max_runtime_s) + JOB_TOKEN_GRACE_S,
+                             namespace=default_namespace(), job_root=project_root)
+    except Exception:  # noqa: BLE001 -- keeps the shell token
+        pass
+    return out

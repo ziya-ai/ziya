@@ -356,8 +356,15 @@ def _format_data_section() -> List[str]:
         has_ledger = is_builtin_category_enabled("evidence")
     except Exception:  # noqa: BLE001 — this block never raises
         return []
+    # Left as "Register a file with dataset_register", the line sent every
+    # model to dataset_register for job outputs (design/dataset-reuse.md §12).
+    register = ("Files a job declares in `outputs` become datasets: read them "
+                "with `analyze` by the id in the job result. A CSV, TSV, JSONL "
+                "or Parquet file needs no registration (`analyze` reads it by "
+                "path, where it lies); register a workbook or inline rows with "
+                "`dataset_register`")
     where = (
-        "Register a file with `dataset_register(path=...)`"
+        register
         + (" or append validated records with `store_output` "
            "(.ziya/outputs/<family>.jsonl)" if has_outputs else "")
         + "; both persist under .ziya/ and are queryable later."
@@ -383,6 +390,15 @@ def _format_data_section() -> List[str]:
         "one JSONL line per event and let `analyze` derive the current "
         "state. Keep raw inputs; derived tables are reproducible from the "
         "recorded SQL.",
+        "  - The first call of any request that needs rows from a source "
+        "is `dataset_search`. Fetch only what it reports missing and add it "
+        "to the dataset it found (`dataset_append`, with a cover for what "
+        "you fetched); start a new dataset only when there is no hit.",
+        "  - A file reaches the store by one of three routes, never two: "
+        "the script appends it itself with `from ziya_dataset_client import "
+        "ziya_datasets` (then do not declare it in `outputs`); or the job "
+        "declares it in `outputs`; or you call `dataset_append` on it "
+        "afterwards.",
     ]
     if has_ledger:
         lines.append(

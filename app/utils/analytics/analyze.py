@@ -112,11 +112,26 @@ def _resolve_inputs(
     for did in _DS_IN_SQL_RE.findall(sql):
         if did not in spec and ds.is_valid_dataset_id(did):
             spec[did] = did
+    # Keyed datasets named in the SQL need no inputs entry, like ds_ ids.
+    # Matched as words anywhere in the statement, so a name in a macro's
+    # table position (interval_join(orders, ...)) is found too; a word that
+    # is only a column name adds an unused view.  An explicit alias wins.
+    keyed_names = set(_keyed_names(project_root))
+    for word in set(re.findall(r"\b[a-z][a-z0-9_]{0,63}\b", sql.lower())) & keyed_names:
+        spec.setdefault(word, word)
 
-    files: Dict[str, Path] = {}
+    files: Dict[str, Any] = {}
     lineage: List[Dict[str, Any]] = []
     for alias, ref in spec.items():
         ref = ref.strip()
+        if ref in keyed_names:
+            from app.utils import dataset_keyed as K
+            meta = K.find(project_root, ref)
+            if meta is None:
+                raise ValueError(f"Input {alias!r}: keyed dataset {ref!r} is gone.")
+            files[alias] = _view_input(meta)
+            lineage.append(_view_lineage(alias, meta))
+            continue
         if ref.startswith("@"):
             # A named entity set (design/data-reuse-spec.md §5): a one-column
             # table ``id VARCHAR``; the lineage pins the version and sha256 so
@@ -135,9 +150,13 @@ def _resolve_inputs(
             continue
         if ds.is_valid_dataset_id(ref):
             try:
-                ds.load_meta(ref)
+                meta = ds.load_meta(ref)
             except ds.DatasetError:
                 raise ValueError(f"Input {alias!r}: unknown dataset {ref}.") from None
+            if meta.get("storage") in ("keyed", "ref"):
+                files[alias] = _view_input(meta)
+                lineage.append(_view_lineage(alias, meta))
+                continue
             entry: Dict[str, Any] = {"alias": alias, "id": ref}
         else:
             # ``path#member`` reads one array-of-objects member of a JSON
@@ -149,8 +168,22 @@ def _resolve_inputs(
                 raise ValueError(f"Input {alias!r}: path {ref!r} is outside the allowed directories.") from None
             if not path.is_file():
                 raise ValueError(f"Input {alias!r}: not a file: {ref}")
-            # A path input becomes a dataset first, so it has an id and a
-            # describe, and its lineage entry names a stored file.
+            # A file DuckDB reads is read where it lies, as the by-reference
+            # dataset of this project for that path (design/dataset-reuse.md
+            # §4): found again by path, re-read only when the file changed.
+            # One file used 1,377 times was ingested 1,377 times before.
+            if project_root and ds.in_place_format(path, None, None, record_path):
+                from app.utils import dataset_refs as R
+                from app.utils.dataset_io import DatasetIOError
+                try:
+                    by_ref = R.for_input(project_root, path, conversation_id=conversation_id)
+                except DatasetIOError as e:
+                    raise ValueError(f"Input {alias!r}: {e}") from None
+                files[alias] = _view_input(by_ref)
+                lineage.append({**_view_lineage(alias, by_ref), "path": str(path)})
+                continue
+            # A workbook or a JSON document is copied into the store first,
+            # so it has an id and a describe.
             try:
                 dataset_id = _register_path_once(path, record_path, project_root, conversation_id)
             except ds.DatasetError as e:
@@ -165,20 +198,58 @@ def _resolve_inputs(
     return files, lineage
 
 
-def _entity_column(df, explicit: Optional[str]) -> Optional[str]:
+def _keyed_names(project_root: Optional[str]) -> List[str]:
+    if not project_root:
+        return []
+    try:
+        from app.utils import dataset_keyed as K
+        return K.names(project_root)
+    except Exception:  # noqa: BLE001 -- no keyed datasets is the old behaviour
+        return []
+
+
+def _view_input(meta: Dict[str, Any]):
+    """An engine input for a keyed or by-reference dataset.  Raises ValueError."""
+    from .engine import ViewInput
+    from app.utils import dataset_keyed as K
+    from app.utils import dataset_refs as R
+    from app.utils.dataset_io import DatasetIOError
+    try:
+        sql, files = (K.view_sql(meta) if meta.get("storage") == "keyed" else R.view_sql(meta))
+    except (K.KeyedError, DatasetIOError) as e:
+        raise ValueError(f"Dataset {meta.get('name') or meta.get('id')}: {e}") from None
+    return ViewInput(sql=sql, files=list(files))
+
+
+def _view_lineage(alias: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    import hashlib
+    entry: Dict[str, Any] = {"alias": alias, "id": meta["id"], "storage": meta.get("storage")}
+    if meta.get("storage") == "keyed":
+        parts = sorted((k, p.get("sha256")) for k, p in (meta.get("parts") or {}).items())
+        entry.update(name=meta.get("name"), commit=meta.get("commit"),
+                     sha256=hashlib.sha256(json.dumps(parts).encode()).hexdigest())
+    else:
+        entry["sha256"] = meta.get("sha256")
+    return entry
+
+
+def _entity_column(columns: List[str], explicit: Optional[str]) -> Optional[str]:
     if explicit:
-        return explicit if explicit in df.columns else None
-    candidates = [c for c in df.columns if _ENTITY_NAME_RE.search(str(c))]
+        return explicit if explicit in columns else None
+    candidates = [c for c in columns if _ENTITY_NAME_RE.search(str(c))]
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _metric_columns(df, entity: str) -> List[str]:
-    import pandas.api.types as pt
-    return [c for c in df.columns
-            if c != entity and pt.is_numeric_dtype(df[c]) and not pt.is_bool_dtype(df[c])]
+_NUMERIC_RE = re.compile(r"^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|"
+                         r"UINTEGER|UBIGINT|UHUGEINT|FLOAT|REAL|DOUBLE|DECIMAL)", re.IGNORECASE)
 
 
-def _distribution(result_file: Path, df, entity: str) -> Dict[str, Any]:
+def _metric_columns(columns: List[str], types: List[str], entity: str) -> List[str]:
+    return [c for c, t in zip(columns, types) if c != entity and _NUMERIC_RE.match(str(t))]
+
+
+def _distribution(result_file: Path, columns: List[str], types: List[str],
+                  entity: str) -> Dict[str, Any]:
     """Per-metric ``entity_distribution`` over the stored result.
 
     Uses the same macro the model would call, so the automatic block and a
@@ -186,7 +257,7 @@ def _distribution(result_file: Path, df, entity: str) -> Dict[str, Any]:
     """
     from .primitives import run
     out: Dict[str, Any] = {}
-    for col in _metric_columns(df, entity)[:MAX_DISTRIBUTION_COLUMNS]:
+    for col in _metric_columns(columns, types, entity)[:MAX_DISTRIBUTION_COLUMNS]:
         r = run(f"SELECT * FROM entity_distribution(r, {_quote_lit(entity)}, {_quote_lit(col)})",
                 {"r": result_file})
         if r.rows:
@@ -231,7 +302,8 @@ def run_analyze(
     if not available():
         return _err("not_installed", INSTALL_HINT)
 
-    import pandas as pd
+    import shutil
+    import secrets
 
     from app.utils import dataset_store as ds
     from .engine import AnalyticsError
@@ -246,28 +318,32 @@ def run_analyze(
         return _err("input", str(e))
 
     kw = {"timeout_s": timeout_s} if timeout_s else {}
+    # The result is written to Parquet by DuckDB and stored as it is: no
+    # Python or JSON hop between the query and the dataset.
+    tmp = ds.store_root() / ".tmp" / f"analyze-{secrets.token_hex(6)}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    result_file = tmp / "result.parquet"
     try:
-        res = run(sql, files, **kw)
-    except AnalyticsError as e:
-        extra = {"columns": e.columns} if e.columns else {}
-        return _err(e.kind, str(e), **extra)
-
-    df = pd.DataFrame.from_records(res.rows, columns=res.columns)
-    lineage = {
-        "kind": "derivation",
-        "engine": "duckdb",
-        "engine_version": res.engine_version,
-        "sql": sql,
-        "inputs": lineage_inputs,
-    }
-    try:
-        describe = ds.register_dataframe(
-            df, name=name or "analyze result", source={"kind": "analyze"},
-            project_root=project_root, conversation_id=conversation_id,
-            lineage=lineage,
-        )
-    except ds.DatasetError as e:
-        return _err("too_large", str(e))
+        try:
+            res = run(sql, files, result_path=result_file, **kw)
+        except AnalyticsError as e:
+            extra = {"columns": e.columns} if e.columns else {}
+            return _err(e.kind, str(e), **extra)
+        lineage = {
+            "kind": "derivation",
+            "engine": "duckdb",
+            "engine_version": res.engine_version,
+            "sql": sql,
+            "inputs": lineage_inputs,
+        }
+        try:
+            describe = ds.register_parquet_result(
+                result_file, name=name or "analyze result", source={"kind": "analyze"},
+                project_root=project_root, conversation_id=conversation_id, lineage=lineage)
+        except ds.DatasetError as e:
+            return _err("too_large", str(e))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
     out: Dict[str, Any] = {**describe, "elapsed_s": round(res.elapsed_s, 3)}
     limit = max(0, int(max_inline_rows))
@@ -281,16 +357,23 @@ def run_analyze(
             f"query it again with analyze (FROM {describe['id']}), or dataset_preview it."
         )
 
-    ent = _entity_column(df, entity)
+    ent = _entity_column(res.columns, entity)
     if entity and ent is None:
         out["distribution_note"] = f"entity column {entity!r} is not in the result."
-    elif ent is not None and len(df) and _metric_columns(df, ent):
+    elif ent is not None and res.row_count and _metric_columns(res.columns, res.types, ent):
         try:
-            out["distribution"] = {"entity": ent,
-                                   "metrics": _distribution(ds.data_file(describe["id"]), df, ent)}
+            out["distribution"] = {"entity": ent, "metrics": _distribution(
+                ds.data_file(describe["id"]), res.columns, res.types, ent)}
         except AnalyticsError as e:
             out["distribution_note"] = f"distribution not computed: {e}"
     return out
+
+
+# DuckDB's own as-of join, for a query that needs neither asof_join's tie
+# flags nor its struct column (design/dataset-store-request-v3.md C5).  Run
+# as written by tests/test_analytics_interval_join.py.
+ASOF_EXAMPLE = ("SELECT p.*, s.ver FROM points p ASOF LEFT JOIN states s "
+                "ON p.entity = s.entity AND p.ts >= s.since")
 
 
 def tool_description() -> str:
@@ -298,6 +381,8 @@ def tool_description() -> str:
     lines = "\n".join(f"- {d}" for d in DESCRIPTIONS.values())
     lines += ("\nChain interval_join into asof_join by renaming the flags first "
               f"(a result with duplicate column names is refused): {CHAINING_EXAMPLE}")
+    lines += ("\nDuckDB's native ASOF LEFT JOIN also works (latest row at or before, "
+              f"flat columns, no tie flags): {ASOF_EXAMPLE}")
     return (
         "USE THIS whenever you would otherwise write a python3/json script to "
         "count, group, join, dedupe or aggregate records that are in a file or a "
@@ -308,7 +393,13 @@ def tool_description() -> str:
         "(FROM ds_…) or give inputs as {alias: ds_id or file path} (Parquet, CSV, "
         "TSV, JSON, JSONL; a JSON object of objects becomes rows keyed by _key, "
         "and 'path#member' reads one array member of a JSON object; '@name' or "
-        "'@name@vN' is a saved entity set, read as one column `id`). The result "
+        "'@name@vN' is a saved entity set, read as one column `id`). A CSV, TSV, "
+        "JSONL, JSON-array or Parquet file is read where it lies, with column types "
+        "taken from the whole file: a date is DATE, a JSON string stays text, an "
+        "epoch number stays a number, a time with a zone is a UTC TIMESTAMP. A text "
+        "column compared with a number is cast to an integer with rounding ('0.7' = 1 "
+        "is true): compare TRY_CAST(col AS DOUBLE) instead. A binder error lists each "
+        "input's columns with their types. The result "
         "is stored as a new dataset with its SQL and "
         "inputs recorded, and returned as its describe plus the rows when small. "
         "When the result has one entity column (*_id, entity*, device*, host*, or "

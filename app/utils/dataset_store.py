@@ -81,6 +81,13 @@ def ingest_row_limit() -> int:
     return MAX_INGEST_ROWS
 
 
+def _project_key(project_root: Any) -> Optional[str]:
+    """The key that scopes a record to its project (design/dataset-reuse.md,
+    section 5); None when it cannot be computed."""
+    from app.utils import dataset_catalog
+    return dataset_catalog.project_key_of(project_root)
+
+
 def is_valid_dataset_id(dataset_id: Any) -> bool:
     return isinstance(dataset_id, str) and bool(DATASET_ID_RE.match(dataset_id))
 
@@ -409,6 +416,251 @@ def _finalize(df):
     return _coerce_temporal_columns(df)
 
 
+# Formats DuckDB reads where they lie (design/dataset-reuse.md §4, decision 2).
+_IN_PLACE_FORMATS = {".parquet": "parquet", ".csv": "csv", ".tsv": "tsv", ".txt": "csv",
+                     ".jsonl": "jsonl", ".ndjson": "jsonl", ".json": "json"}
+
+
+def _duckdb_ready() -> bool:
+    try:
+        from app.utils.analytics import available
+        return bool(available())
+    except Exception:  # noqa: BLE001 -- without the engine everything is a pandas copy
+        return False
+
+
+def in_place_format(path: Any, format: Optional[str] = None, sheet: Optional[str] = None,
+                    record_path: Optional[str] = None) -> Optional[str]:
+    """The format a file is read in place with, or None when it is copied: a
+    workbook, a JSON document that is not an array, or a member of one."""
+    if sheet or record_path:
+        return None
+    fmt = (format or _IN_PLACE_FORMATS.get(Path(path).suffix.lower()) or "").lower()
+    if fmt == "ndjson":
+        fmt = "jsonl"
+    if fmt == "json":
+        try:
+            with open(path, "rb") as f:
+                head = f.read(4096).lstrip(b"\xef\xbb\xbf \t\r\n")
+        except OSError:
+            return None
+        return "json" if head.startswith(b"[") else None
+    return fmt if fmt in ("parquet", "csv", "tsv", "jsonl") else None
+
+
+def _register_in_place(path: Path, fmt: str, *, project_root: str, name: Optional[str],
+                       conversation_id: Optional[str], explicit_format: Optional[str] = None,
+                       **fields: Any) -> Dict[str, Any]:
+    from app.utils import dataset_refs as R
+    from app.utils.dataset_io import DatasetIOError
+    real = os.path.realpath(str(path))
+    source: Dict[str, Any] = {"kind": "file"}
+    if explicit_format:
+        source["format"] = explicit_format
+    try:
+        meta = R.register(project_root, real, name=name, format=fmt, source=source,
+                          conversation_id=conversation_id, allowed_prefixes=[real],
+                          **{k: v for k, v in fields.items() if v is not None})
+    except DatasetIOError as e:
+        raise DatasetError(str(e)) from None
+    return public_describe(meta)
+
+
+def _copy_tmp_dir() -> Path:
+    d = store_root() / ".tmp" / f"copy-{secrets.token_hex(6)}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _store_copy_of_file(file: Path, fmt: str, **kw: Any) -> Dict[str, Any]:
+    """A copy dataset of a file DuckDB reads (inline rows, CSV text, a JSON
+    document's rows), read the way a file in place is read."""
+    from app.utils import dataset_io as io_
+    con = io_.connect()
+    try:
+        try:
+            info = io_.inspect_file(con, file, fmt)
+        except io_.DatasetIOError as e:
+            raise DatasetError(f"Could not parse {kw.get('name') or file.name}: {e}") from None
+        rel = "(" + io_.relation_select(file, fmt, info["columns"], info["lenient"]) + ")"
+        return _store_relation(con, rel, **kw)
+    finally:
+        con.close()
+
+
+def _store_rows(rows: List[Dict[str, Any]], **kw: Any) -> Dict[str, Any]:
+    """Rows as JSON lines, written with ``json.dumps`` (every float as
+    written, every digit of an integer), read by DuckDB's JSON reader."""
+    tmp = _copy_tmp_dir()
+    try:
+        f = tmp / "rows.jsonl"
+        with open(f, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+        return _store_copy_of_file(f, "jsonl", **kw)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _store_frame(df, **kw: Any) -> Dict[str, Any]:
+    """A DataFrame (a workbook sheet) written to Parquet by DuckDB from the
+    frame itself: no JSON hop, so nothing is rounded."""
+    from app.utils import dataset_io as io_
+    df.columns = [str(c) for c in df.columns]
+    con = io_.connect()
+    try:
+        con.register("__src", df)
+        return _store_relation(con, "__src", **kw)
+    finally:
+        con.close()
+
+
+def _store_relation(con, relation: str, *, name: str, source: Dict[str, Any],
+                    project_root: Optional[str] = None, conversation_id: Optional[str] = None,
+                    lineage: Optional[Dict[str, Any]] = None,
+                    texts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from app.utils import dataset_io as io_
+    n = int(con.execute(f"SELECT count(*) FROM {relation}").fetchone()[0])
+    limit = ingest_row_limit()
+    if n > limit:
+        raise DatasetError(
+            f"Dataset has {n:,} rows; the ingest limit is {limit:,}. Pre-aggregate or filter "
+            f"the source first, write the rows to a file and register the file (read in place, "
+            f"with no row limit), or raise ZIYA_DATASET_MAX_ROWS in the server's environment.")
+    dataset_id = new_dataset_id()
+    ddir = _dataset_dir(dataset_id)
+    ddir.mkdir(parents=True, exist_ok=False)
+    try:
+        os.chmod(ddir, 0o700)
+    except OSError:
+        pass
+    tmp = ddir / "data.parquet.tmp"
+    con.execute(f"COPY ({io_.parquet_safe_select(con, relation)}) TO {io_.qlit(str(tmp))} "
+                "(FORMAT parquet)")
+    os.replace(tmp, ddir / "data.parquet")
+    return _finish_parquet_copy(dataset_id, name=name, source=source, project_root=project_root,
+                                conversation_id=conversation_id, lineage=lineage, texts=texts)
+
+
+def _finish_parquet_copy(dataset_id: str, *, name: str, source: Dict[str, Any],
+                         project_root: Optional[str], conversation_id: Optional[str],
+                         lineage: Optional[Dict[str, Any]],
+                         texts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The record of a copy whose ``data.parquet`` is in place.  The describe
+    is computed from the stored file, so it shows what a query will see."""
+    import duckdb
+    pq = _dataset_dir(dataset_id) / "data.parquet"
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute("SET TimeZone='UTC'")
+        df = con.execute(f"SELECT * FROM read_parquet('{str(pq)}')").df()
+        types = {r[0]: str(r[1]) for r in
+                 con.execute(f"DESCRIBE SELECT * FROM read_parquet('{str(pq)}')").fetchall()}
+    finally:
+        con.close()
+    describe = describe_dataframe(df)
+    for c in describe["columns"]:
+        c["type"] = types.get(c["name"])
+    meta = {
+        "id": dataset_id, "name": name, "created_at": time.time(), "source": source,
+        "project_root": project_root,
+        **({"project_key": _project_key(project_root)} if project_root else {}),
+        "conversation_id": conversation_id, "storage": "parquet", "sha256": _file_sha256(pq),
+        **({"lineage": lineage} if lineage else {}), **(texts or {}), **describe,
+    }
+    _write_meta(dataset_id, meta)
+    logger.info(f"dataset_store: registered {dataset_id} ({name}, {meta['row_count']} rows)")
+    return public_describe(meta)
+
+
+def register_parquet_result(path: Path, *, name: str, source: Dict[str, Any],
+                            project_root: Optional[str] = None,
+                            conversation_id: Optional[str] = None,
+                            lineage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Store a Parquet file DuckDB wrote (an ``analyze`` result) as a copy
+    dataset, moving it into the store.  Its values are what the query
+    returned: no pandas or JSON hop (``SELECT 1.5e-11`` stays 1.5e-11)."""
+    dataset_id = new_dataset_id()
+    ddir = _dataset_dir(dataset_id)
+    ddir.mkdir(parents=True, exist_ok=False)
+    try:
+        os.chmod(ddir, 0o700)
+    except OSError:
+        pass
+    shutil.move(str(path), str(ddir / "data.parquet"))
+    return _finish_parquet_copy(dataset_id, name=name, source=source, project_root=project_root,
+                                conversation_id=conversation_id, lineage=lineage)
+
+
+def _json_document_rows(path: Path, record_path: Optional[str]):
+    """``(rows, selected member)`` of a JSON document (design/dataset-store.md)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").lstrip()
+        doc = json.loads(text)
+    except (OSError, ValueError) as e:
+        raise DatasetError(f"Could not parse {path.name}: {e}") from None
+    if isinstance(doc, list) and not record_path:
+        if doc and not _is_record_list(doc):
+            raise DatasetError(f"{path.name}: expected an array of objects")
+        return doc, None
+    return _records_from_json_object(doc, record_path, path.name)
+
+
+def _register_copy(*, path: Any, records: Any, csv_text: Any, name: Optional[str],
+                   sheet: Optional[str], record_path: Optional[str], format: Optional[str],
+                   project_root: Optional[str], conversation_id: Optional[str],
+                   texts: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy dataset, written by DuckDB (see ``register_dataset``)."""
+    kw = dict(project_root=project_root, conversation_id=conversation_id, texts=texts)
+    if records is not None:
+        if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+            raise DatasetError("records must be a list of objects (one per row)")
+        if not records:
+            raise DatasetError("records is empty: there is no row to register.")
+        if len(json.dumps(records, default=str)) > MAX_INGEST_TEXT_BYTES:
+            raise DatasetError("records payload too large")
+        return _store_rows(records, name=name or "records", source={"kind": "records"}, **kw)
+    if csv_text is not None:
+        if not isinstance(csv_text, str) or not csv_text.strip():
+            raise DatasetError("csv_text must be a non-empty string")
+        if len(csv_text.encode("utf-8")) > MAX_INGEST_TEXT_BYTES:
+            raise DatasetError("csv_text payload too large")
+        tmp = _copy_tmp_dir()
+        try:
+            f = tmp / "text.csv"
+            f.write_text(csv_text, encoding="utf-8")
+            return _store_copy_of_file(f, "csv", name=name or "csv_text",
+                                       source={"kind": "csv_text"}, **kw)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    path = Path(path)
+    ext = "." + format if format is not None else path.suffix.lower()
+    if format is not None and format not in ("csv", "tsv", "json", "jsonl", "parquet"):
+        raise DatasetError(f"Unsupported explicit dataset format: {format!r}")
+    if ext not in TABULAR_EXTENSIONS:
+        _read_path(path, sheet, record_path, format)      # raises the usual message
+    source: Dict[str, Any] = {"kind": "file", "path": str(path)}
+    if format is not None:
+        source["format"] = format
+    if ext == ".json":
+        rows, selected = _json_document_rows(path, record_path)
+        if selected is not None:
+            source["record_path"] = selected
+        if not rows:
+            raise DatasetError(f"{path.name}: the rows to read are an empty list.")
+        return _store_rows(rows, name=name or path.name + (f"#{selected}" if selected else ""),
+                           source=source, **kw)
+    if record_path:
+        raise DatasetError("record_path selects a member of a JSON document (.json).")
+    if ext in (".xlsx", ".xls"):
+        df, used_sheet, _member = _read_path(path, sheet, None, format)
+        source["sheet"] = used_sheet
+        return _store_frame(df, name=name or f"{path.name}:{used_sheet}", source=source, **kw)
+    # A file DuckDB reads, copied because there is no project to key it to.
+    fmt = {".txt": "csv", ".ndjson": "jsonl"}.get(ext, ext.lstrip("."))
+    return _store_copy_of_file(path, fmt, name=name or path.name, source=source, **kw)
+
+
 def register_dataset(
     *,
     path: Optional[Path] = None,
@@ -420,9 +672,27 @@ def register_dataset(
     format: Optional[str] = None,
     project_root: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    label: Optional[str] = None,
+    description: Optional[str] = None,
+    producer: Optional[Dict[str, Any]] = None,
+    time_col: Optional[str] = None,
+    entity_col: Optional[str] = None,
+    covers: Any = None,
 ) -> Dict[str, Any]:
-    """Ingest one source into the store; return the describe block with id.
+    """Register one source; return the describe block with id.
 
+    With DuckDB installed (``ziya[data]``):
+
+    * A CSV, TSV, JSONL, JSON-array or Parquet file is read where it lies
+      (a by-reference dataset, ``app/utils/dataset_refs.py``): no copy, no
+      row limit, types detected over the whole file.  Registering the same
+      path again updates its one record.
+    * Inline rows, CSV text, a JSON document (or a member of one) and a
+      workbook sheet are copied, written to Parquet by DuckDB with the same
+      reader, so no value is rounded on the way.
+
+    Without it, everything is a pandas copy, as before.  ``time_col``,
+    ``entity_col`` and ``covers`` describe a file read in place.
     ``record_path`` names the member of a JSON object to read as rows
     (dotted keys); see ``_records_from_json_object``.
     """
@@ -431,6 +701,26 @@ def register_dataset(
         raise DatasetError("Provide exactly one of path, records, csv_text")
     if format is not None and path is None:
         raise DatasetError("format requires a file path")
+    duck = _duckdb_ready()
+    fmt = in_place_format(path, format, sheet, record_path) if path is not None else None
+    if duck and fmt and project_root:
+        return _register_in_place(Path(path), fmt, project_root=project_root, name=name,
+                                  conversation_id=conversation_id, explicit_format=format,
+                                  label=label,
+                                  description=description, producer=producer,
+                                  time_col=time_col, entity_col=entity_col, covers=covers)
+    given = [k for k, v in (("time_col", time_col), ("entity_col", entity_col),
+                            ("covers", covers)) if v is not None]
+    if given:
+        raise DatasetError(f"{', '.join(given)} describe a file read in place (CSV, TSV, JSONL, "
+                           "a JSON array or Parquet, registered by path); this source is copied.")
+    texts = {k: v for k, v in (("label", label), ("description", description),
+                               ("producer", producer)) if v}
+    if duck:
+        return _register_copy(path=path, records=records, csv_text=csv_text, name=name,
+                              sheet=sheet, record_path=record_path, format=format,
+                              project_root=project_root, conversation_id=conversation_id,
+                              texts=texts)
 
     source: Dict[str, Any]
     if path is not None:
@@ -494,9 +784,14 @@ def register_dataframe(
 ) -> Dict[str, Any]:
     """Store an in-memory DataFrame as a new dataset; return its describe.
 
-    The common write path for ingested sources and for derived results
-    (``analyze``), which pass ``lineage``.
+    With DuckDB installed the frame is written to Parquet by DuckDB itself;
+    without it, as JSON lines (the pandas fallback, which rounds floats to
+    10 decimal places).
     """
+    if _duckdb_ready():
+        df.columns = [str(c) for c in df.columns]
+        return _store_frame(df, name=name, source=source, project_root=project_root,
+                            conversation_id=conversation_id, lineage=lineage)
     df = _finalize(df)
     dataset_id = new_dataset_id()
     ddir = _dataset_dir(dataset_id)
@@ -517,6 +812,7 @@ def register_dataframe(
         "created_at": time.time(),
         "source": source,
         "project_root": project_root,
+        **({"project_key": _project_key(project_root)} if project_root else {}),
         "conversation_id": conversation_id,
         "datetime_columns": datetime_cols,
         "dtypes": {c: str(df[c].dtype) for c in df.columns},
@@ -558,6 +854,10 @@ def _write_meta(dataset_id: str, meta: Dict[str, Any]) -> None:
     tmp = path.with_name("meta.json.tmp")
     tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+    # Keep the listing index in step (design/dataset-reuse.md, section 6).
+    # It is derived: a failure here is repaired by the next reconcile.
+    from app.utils import dataset_catalog
+    dataset_catalog.index_meta(meta)
 
 
 def data_file(dataset_id: str) -> Path:
@@ -672,7 +972,31 @@ def public_describe(meta: Dict[str, Any]) -> Dict[str, Any]:
         "sha256": meta.get("sha256"),
         **({"lineage": meta["lineage"]} if meta.get("lineage") else {}),
         "vega_data": {"url": dataset_url(meta["id"])},
+        **_view_describe(meta),
     }
+
+
+def _view_describe(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """What a keyed or by-reference dataset adds to its describe."""
+    try:
+        if meta.get("storage") == "keyed":
+            from app.utils import dataset_keyed
+            cov = dataset_keyed.coverage_of(meta)
+            out = {k: meta.get(k) for k in ("label", "key", "time_col", "entity_col", "partition")
+                   if meta.get(k) is not None}
+            out.update(storage="keyed", read_with=meta.get("name"), covers=cov.get("covers"),
+                       partitions=cov.get("partitions"))
+            if cov.get("truncated"):
+                out["covers_truncated"] = True
+            if cov.get("partitions_total"):
+                out["partitions_total"] = cov["partitions_total"]
+            return out
+        if meta.get("storage") == "ref":
+            from app.utils import dataset_refs
+            return {"storage": "ref", **dataset_refs.describe_extra(meta)}
+    except Exception as e:  # noqa: BLE001 -- a describe never fails for its extras
+        logger.debug(f"dataset_store: describe extras for {meta.get('id')}: {e}")
+    return {}
 
 
 # --------------------------------------------------------------------------- #
@@ -687,9 +1011,89 @@ def load_meta(dataset_id: str) -> Dict[str, Any]:
     return json.loads(meta_path.read_text(encoding="utf-8"))
 
 
+def _view_rows(meta: Dict[str, Any], *, limit: int, offset: int = 0,
+               columns: Optional[List[str]] = None):
+    """Rows of a keyed or by-reference dataset, read with DuckDB and LIMIT."""
+    from app.utils import dataset_keyed as K
+    from app.utils import dataset_refs as R
+    from app.utils.dataset_io import DatasetIOError
+    try:
+        if meta.get("storage") == "keyed":
+            return K.read_rows(meta, limit=limit, offset=offset, columns=columns)
+        return R.read_rows(meta, limit=limit, offset=offset, columns=columns)
+    except (K.KeyedError, DatasetIOError) as e:
+        raise DatasetError(str(e)) from None
+
+
+def distinct_values(dataset_id: str, column: str, limit: int = 1_000_000) -> List[Any]:
+    """Distinct non-NULL values of one column, read with DuckDB whatever the
+    dataset's kind (a by-reference file of 10 M rows is not loaded).
+    Raises ``DatasetError``."""
+    from app.utils import dataset_io as io_
+    meta = load_meta(dataset_id)
+    have = [c.get("name") for c in meta.get("columns") or []]
+    if column not in have:
+        raise DatasetError(f"Dataset {dataset_id} has no column {column!r}; columns: {have}")
+    if is_view_dataset(meta):
+        from app.utils import dataset_keyed as K
+        from app.utils import dataset_refs as R
+        try:
+            sql, _files = (K.view_sql(meta) if meta.get("storage") == "keyed" else R.view_sql(meta))
+        except (K.KeyedError, io_.DatasetIOError) as e:
+            raise DatasetError(str(e)) from None
+    else:
+        pq = ensure_parquet(dataset_id)
+        if pq.suffix != ".parquet":
+            df, _ = load_dataframe(dataset_id)
+            return df[column].dropna().unique().tolist()[:limit]
+        sql = f"SELECT * FROM read_parquet({io_.qlit(str(pq))})"
+    con = io_.connect()
+    try:
+        q = io_.qident(column)
+        rows = con.execute(f"SELECT DISTINCT {q} FROM ({sql}) WHERE {q} IS NOT NULL "
+                           f"LIMIT {int(limit)}").fetchall()
+    finally:
+        con.close()
+    return [io_.json_value(r[0]) for r in rows]
+
+
+def is_view_dataset(meta: Dict[str, Any]) -> bool:
+    """Keyed and by-reference datasets have no data file of their own."""
+    return meta.get("storage") in ("keyed", "ref")
+
+
+def keyed_content_sha256(meta: Dict[str, Any]) -> str:
+    """A keyed dataset's content: the hash of its sorted (partition, file hash) list."""
+    parts = sorted((k, p.get("sha256")) for k, p in (meta.get("parts") or {}).items())
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+
+
+def recorded_sha256(meta: Dict[str, Any]) -> Optional[str]:
+    """The hash an observation of this dataset attests (design/dataset-reuse.md §15)."""
+    if meta.get("storage") == "keyed":
+        return keyed_content_sha256(meta)
+    return meta.get("sha256")
+
+
+def current_sha256(meta: Dict[str, Any]) -> str:
+    """The content hash now: a copy's data file, a by-reference dataset's file
+    re-hashed, a keyed dataset's partition list.  Raises ``DatasetError``."""
+    if meta.get("storage") == "keyed":
+        return keyed_content_sha256(meta)
+    if meta.get("storage") == "ref":
+        p = Path((meta.get("file") or {}).get("path") or "")
+        if not p.is_file():
+            raise DatasetError(f"Dataset {meta.get('id')}: its file {p} no longer exists")
+        return _file_sha256(p)
+    return _file_sha256(data_file(meta["id"]))
+
+
 def load_dataframe(dataset_id: str):
     import pandas as pd
     meta = load_meta(dataset_id)
+    if is_view_dataset(meta):
+        cols, rows = _view_rows(meta, limit=ingest_row_limit())
+        return pd.DataFrame.from_records(rows, columns=cols), meta
     data_path = data_file(dataset_id)
     if data_path.suffix == ".parquet":
         import duckdb
@@ -718,12 +1122,20 @@ def read_rows(
     hard_max: int = MAX_SERVE_ROWS,
 ) -> Dict[str, Any]:
     """Return ``{rows, row_count, offset, limit, truncated, columns}``."""
-    df, meta = load_dataframe(dataset_id)
-    total = len(df)
     offset = max(0, int(offset or 0))
     if limit is None:
         limit = DEFAULT_SERVE_ROWS
     limit = max(0, min(int(limit), hard_max))
+    meta = load_meta(dataset_id)
+    if is_view_dataset(meta):
+        # LIMIT/OFFSET in DuckDB: nothing loads the file into pandas.
+        cols, rows = _view_rows(meta, limit=limit, offset=offset, columns=columns)
+        total = int(meta.get("row_count") or 0)
+        return {"id": dataset_id, "name": meta.get("name"), "row_count": total,
+                "offset": offset, "limit": limit, "returned": len(rows),
+                "truncated": offset + len(rows) < total, "columns": cols, "rows": rows}
+    df, meta = load_dataframe(dataset_id)
+    total = len(df)
     if columns:
         missing = [c for c in columns if c not in df.columns]
         if missing:
@@ -748,6 +1160,13 @@ def read_rows(
 
 
 def rows_as_csv(dataset_id: str, *, limit: Optional[int] = None, columns: Optional[List[str]] = None) -> str:
+    meta = load_meta(dataset_id)
+    if is_view_dataset(meta):
+        import pandas as pd
+        n = MAX_SERVE_ROWS if limit is None else min(int(limit), MAX_SERVE_ROWS)
+        have = [c["name"] for c in meta.get("columns") or []]
+        cols, rows = _view_rows(meta, limit=n, columns=[c for c in (columns or []) if c in have] or None)
+        return pd.DataFrame.from_records(rows, columns=cols).to_csv(index=False)
     df, _ = load_dataframe(dataset_id)
     if columns:
         df = df[[c for c in columns if c in df.columns]]
@@ -756,7 +1175,21 @@ def rows_as_csv(dataset_id: str, *, limit: Optional[int] = None, columns: Option
     return df.to_csv(index=False)
 
 
-def list_datasets(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def _list_entry(meta: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": meta["id"],
+        "name": meta.get("name"),
+        "row_count": meta.get("row_count"),
+        "columns": [c["name"] for c in meta.get("columns", [])],
+        "source": meta.get("source"),
+        "conversation_id": meta.get("conversation_id"),
+        "created_at": meta.get("created_at"),
+    }
+
+
+def _scan_datasets(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every dataset, by reading every ``meta.json``.  The listing before
+    the catalogue existed; kept as the fallback when the catalogue fails."""
     out: List[Dict[str, Any]] = []
     root = store_root()
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
@@ -768,22 +1201,57 @@ def list_datasets(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]
             continue
         if conversation_id and meta.get("conversation_id") not in (None, conversation_id):
             continue
-        out.append({
-            "id": meta["id"],
-            "name": meta.get("name"),
-            "row_count": meta.get("row_count"),
-            "columns": [c["name"] for c in meta.get("columns", [])],
-            "source": meta.get("source"),
-            "conversation_id": meta.get("conversation_id"),
-            "created_at": meta.get("created_at"),
-        })
+        out.append(_list_entry(meta))
+    out.sort(key=lambda m: m.get("created_at") or 0, reverse=True)
+    return out
+
+
+def list_datasets(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every dataset (of one conversation, plus unscoped ones, when given),
+    newest first, each with all its column names.
+
+    The catalogue picks the ids, so a conversation's listing reads only its
+    own records; without it every ``meta.json`` in the store was read
+    (6.4 s for a conversation with 19 datasets in a store of 16,198).
+    For a filtered, paged listing use ``dataset_catalog.query``.
+    """
+    try:
+        from app.utils import dataset_catalog
+        wanted = dataset_catalog.ids(conversation_id=conversation_id, include_unscoped=True)
+    except Exception as e:  # noqa: BLE001 -- the index is an optimisation, never a dependency
+        logger.warning(f"dataset_store: catalogue unavailable, scanning the store: {e}")
+        return _scan_datasets(conversation_id)
+    out: List[Dict[str, Any]] = []
+    root = store_root()
+    for dataset_id in wanted:
+        try:
+            meta = json.loads((root / dataset_id / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if conversation_id and meta.get("conversation_id") not in (None, conversation_id):
+            continue
+        out.append(_list_entry(meta))
     out.sort(key=lambda m: m.get("created_at") or 0, reverse=True)
     return out
 
 
 def drop_dataset(dataset_id: str) -> bool:
+    """Remove a dataset.  A keyed one goes to the trash for 7 days; a
+    by-reference one loses its record, never its file."""
     ddir = _dataset_dir(dataset_id)
     if not ddir.is_dir():
         return False
+    try:
+        meta = load_meta(dataset_id)
+    except (DatasetError, ValueError):
+        meta = {}
+    if meta.get("storage") == "keyed":
+        from app.utils import dataset_keyed
+        return dataset_keyed.drop(dataset_id)
+    if meta.get("storage") == "ref":
+        from app.utils import dataset_refs
+        dataset_refs.drop(meta)
     shutil.rmtree(ddir, ignore_errors=True)
+    from app.utils import dataset_catalog
+    dataset_catalog.remove(dataset_id)
     return True

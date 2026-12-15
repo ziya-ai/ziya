@@ -201,7 +201,8 @@ def scrub_child_env(env: Dict[str, str], *, prefix: Optional[str],
 
 
 def child_env(shell_env: Dict[str, str], *, project_root: str, cwd: str, job_id: str,
-              conversation_id: Optional[str], inherit_env: bool = False) -> Dict[str, str]:
+              conversation_id: Optional[str], inherit_env: bool = False,
+              max_runtime_s: Optional[float] = None) -> Dict[str, str]:
     """Environment for the job's process tree.
 
     Credential-stripped like every MCP subprocess (ASR F-003), plus the
@@ -220,12 +221,25 @@ def child_env(shell_env: Dict[str, str], *, project_root: str, cwd: str, job_id:
     env["ZIYA_JOB_ID"] = job_id
     scope = None
     try:
-        from app.utils.evidence.scope import build_envelope
-        scope = build_envelope(project_root, conversation_id)
+        # A job's token names the job and lives as long as it may run
+        # (design/dataset-reuse.md §11); the shell tool's lasts 4 h.
+        from app.utils.evidence.scope import build_envelope, build_job_envelope
+        scope = (build_job_envelope(project_root, conversation_id, job_id=job_id,
+                                    max_runtime_s=max_runtime_s)
+                 if max_runtime_s else build_envelope(project_root, conversation_id))
         if scope and scope.get("url") and scope.get("token"):
             env["ZIYA_LEDGER_URL"] = str(scope["url"])
             env["ZIYA_LEDGER_SCOPE"] = str(scope["token"])
+            from app.utils.dataset_api import env_for_child
+            env.update(env_for_child(scope))
     except Exception:  # noqa: BLE001 -- attribution is best effort
+        pass
+    try:
+        # A directory holding only ziya_dataset_client.py, at the end of the
+        # path: a script imports the client and nothing is copied.
+        from app.utils.dataset_api import with_client_path
+        with_client_path(env)
+    except Exception:  # noqa: BLE001 -- the client is a convenience
         pass
     try:
         from app.utils.evidence.scope import cache_envelope, ensure_cache_dir

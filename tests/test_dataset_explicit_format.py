@@ -67,7 +67,6 @@ async def test_json_override_keeps_member_selection(project):
     ("inline", "format requires a file path"),
     ("malformed", "Could not parse"),
     ("outside", "outside the allowed directories"),
-    ("limit", "ingest limit"),
 ])
 async def test_override_keeps_validation(project, monkeypatch, mode, diagnostic):
     (project / "result.out").write_text("name,value\na,3\nb,4\n")
@@ -82,11 +81,22 @@ async def test_override_keeps_validation(project, monkeypatch, mode, diagnostic)
         args["format"] = "json"
     elif mode == "outside":
         args["path"] = str(project.parent / "outside.out")
-    elif mode == "limit":
-        monkeypatch.setattr(ds, "MAX_INGEST_ROWS", 1)
     result = await tools.DatasetRegisterTool().execute(**args, _workspace_path=str(project))
     assert result.get("error") and diagnostic in result["message"], result
     assert ds.list_datasets() == []
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_format_file_over_the_row_limit_is_read_in_place(project, monkeypatch):
+    """The row limit is a copy's; a file DuckDB reads is not copied."""
+    pytest.importorskip("duckdb")
+    (project / "result.out").write_text("name,value\na,3\nb,4\n")
+    monkeypatch.setattr(ds, "MAX_INGEST_ROWS", 1)
+    result = await tools.DatasetRegisterTool().execute(
+        path="result.out", format="csv", _workspace_path=str(project))
+    assert not result.get("error"), result
+    assert result["row_count"] == 2 and result["storage"] == "ref"
+    assert result["source"]["format"] == "csv"
 
 
 @pytest.mark.asyncio

@@ -78,6 +78,20 @@ async def test_bad_parquet_is_reported_as_a_parse_error(project, route):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["register", "analyze"])
 async def test_parquet_keeps_the_ingestion_limit(project, monkeypatch, route):
+    """The row limit is a copy's.  A Parquet file is read in place, as a
+    by-reference dataset, by both routes (design/dataset-reuse.md §4, §13),
+    so a file over the limit is registered and analysed, not refused."""
     monkeypatch.setattr(ds, "MAX_INGEST_ROWS", 2)
     result = await call(project, route, "input.parquet")
-    assert result.get("error") and "ingest limit" in result["message"]
+    assert not result.get("error"), result
+    if route == "register":
+        assert result["storage"] == "ref" and result["row_count"] == 3
+        assert not (ds.store_root() / result["id"] / "data.parquet").exists()
+        return
+    assert ds.read_rows(result["id"])["rows"] == [{"device": "a", "total": 3},
+                                                  {"device": "b", "total": 5}]
+    (source,) = result["lineage"]["inputs"]
+    ref = ds.load_meta(source["id"])
+    assert source["storage"] == "ref" and ref["storage"] == "ref" and ref["row_count"] == 3
+    assert ref["file"]["path"] == str((project / "input.parquet").resolve())
+    assert not (ds.store_root() / source["id"] / "data.parquet").exists()   # nothing copied

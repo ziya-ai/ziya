@@ -67,7 +67,8 @@ def test_binder_error_lists_columns_of_referenced_inputs(files):
     with pytest.raises(AnalyticsError) as e:
         run_query("SELECT nope FROM c", {"c": files["csv"], "p": files["pq"]})
     assert e.value.kind == "binder"
-    assert e.value.columns == {"c": ["ct", "v"]}
+    assert list(e.value.columns) == ["c"] and list(e.value.columns["c"]) == ["ct", "v"]
+    assert all(isinstance(t, str) and t for t in e.value.columns["c"].values())
 
 
 def test_timeout_interrupts_the_query(files):
