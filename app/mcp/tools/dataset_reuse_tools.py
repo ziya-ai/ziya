@@ -58,8 +58,10 @@ class DatasetAppendInput(BaseModel):
                           "not a cover itself. "
                           "Shape follows the dataset: no t0/t1 without a time_col, no entities without an "
                           "entity_col.")
-    remove_absent: Optional[bool] = Field(False, description="The source really returned nothing for part of a "
-                                                             "cover: remove the stored rows there.")
+    remove_absent: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = Field(
+        None, description="Only when the source really returned nothing for part of a cover: those places, "
+                          "in the cover's shape ({t0, t1, entities} or a list). Stored rows there are removed. "
+                          "Not true: a cover_would_remove refusal carries the value to send.")
     add_columns: Optional[bool] = Field(False, description="Add the batch's new columns (NULL in older rows).")
     new_dataset: Optional[bool] = Field(False, description="Create this dataset although one with the same key "
                                                            "and columns holds part of the window.")

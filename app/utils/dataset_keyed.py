@@ -7,7 +7,8 @@ cover with the batch's rows; rows outside every cover are stored by key and
 not covered.  Three guards refuse the destructive mistakes:
 
 * ``cover_would_remove``: a cover holds an (entity, partition) with stored
-  rows and the batch has no row there (``remove_absent: true`` overrides);
+  rows and the batch has no row there (``remove_absent`` naming that place,
+  in the cover's shape, overrides);
 * ``conflicts_with_cover``: a row outside this write's covers would add or
   change a row where coverage is final;
 * ``similar_dataset``: creating a dataset beside one with the same key and
@@ -561,19 +562,84 @@ def view_sql(meta: Dict[str, Any]) -> Tuple[str, List[Path]]:
     return sql, [ddir / p["file"] for _k, p in parts]
 
 
-def _install_covers(con, covers: List[dc.Cover]) -> None:
-    con.execute("CREATE TEMP TABLE cv (ci INTEGER, t0 BIGINT, t1 BIGINT, all_e BOOLEAN)")
-    con.execute("CREATE TEMP TABLE cve (ci INTEGER, e VARCHAR)")
+def _install_covers(con, covers: List[dc.Cover], table: str = "cv") -> None:
+    """Covers as tables ``<table>`` and ``<table>e``: ``cv`` for the write's
+    covers, ``rv`` for the places ``remove_absent`` names."""
+    con.execute(f"CREATE TEMP TABLE {table} (ci INTEGER, t0 BIGINT, t1 BIGINT, all_e BOOLEAN)")
+    con.execute(f"CREATE TEMP TABLE {table}e (ci INTEGER, e VARCHAR)")
     if covers:
-        con.executemany("INSERT INTO cv VALUES (?, ?, ?, ?)",
+        con.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?)",
                         [(i, c.t0, c.t1, c.entities is None) for i, c in enumerate(covers)])
         ents = [(i, e) for i, c in enumerate(covers) for e in (c.entities or ())]
         if ents:
-            con.executemany("INSERT INTO cve VALUES (?, ?)", ents)
+            con.executemany(f"INSERT INTO {table}e VALUES (?, ?)", ents)
 
 
 _INSIDE = ("EXISTS (SELECT 1 FROM cv WHERE {x}.__t >= cv.t0 AND {x}.__t < cv.t1 AND (cv.all_e "
            "OR EXISTS (SELECT 1 FROM cve WHERE cve.ci = cv.ci AND cve.e = {x}.__e)))")
+# The same test against the places remove_absent names (tables rv, rve).
+_INSIDE_ABSENT = _INSIDE.replace("cve", "rve").replace("cv", "rv")
+# Cells a cover_would_remove refusal turns into a remove_absent value to send.
+MAX_ABSENT_SUGGESTION = 1000
+
+
+def _absent_covers(raw: Any, **kwargs: Any) -> List[dc.Cover]:
+    """``remove_absent`` as covers: the places the writer says its source
+    returned nothing for.  Raises ``KeyedError``.
+
+    It was a flag.  A model set it on every append (round 3: 4 of 4 scripts
+    of one model), and with a cover wider than the fetch it then removed the
+    rows of entities that were never fetched again.  Naming the place cannot
+    be done out of habit, and a place the batch has rows for is refused.
+    """
+    if raw is None or raw is False:
+        return []
+    if raw is True:
+        raise KeyedError(
+            "bad_remove_absent", "remove_absent takes the places the source returned nothing for, "
+            "in the cover's shape ({t0, t1, entities}, or a list of them), not true. Stored rows "
+            "are removed only there, so a cover wider than the fetch cannot remove rows that were "
+            "not fetched again. Nothing was stored.")
+    try:
+        return dc.normalize_covers(raw, **kwargs)
+    except dc.CoverError as e:
+        raise KeyedError("bad_remove_absent", "remove_absent has the shape of a cover. As a cover, "
+                                              f"it is refused: {e}") from None
+
+
+def _part_window(d: Dict[str, Any], pkey: str, covers: List[dc.Cover]) -> Tuple[int, int]:
+    """[t0, t1) in microseconds of partition ``pkey``; for an unpartitioned
+    dataset, the span of the write's covers."""
+    import datetime as _dt
+    part = d.get("partition")
+    if part not in _PART_FMT:
+        return min(c.t0 for c in covers), max(c.t1 for c in covers)
+    y, m, day = (int(x) for x in (pkey.split("-") + ["1", "1"])[:3])
+    start = _dt.datetime(y, m, day, tzinfo=_dt.timezone.utc)
+    if part == "utc_day":
+        end = start + _dt.timedelta(days=1)
+    elif part == "utc_month":
+        end = start.replace(year=y + (m == 12), month=m % 12 + 1)
+    else:
+        end = start.replace(year=y + 1)
+    epoch = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
+    us = _dt.timedelta(microseconds=1)
+    return (start - epoch) // us, (end - epoch) // us
+
+
+def _absent_suggestion(d: Dict[str, Any], covers: List[dc.Cover],
+                       cells: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """The ``remove_absent`` value that names exactly ``cells``."""
+    out: List[Dict[str, Any]] = []
+    for pkey in sorted(cells):
+        item: Dict[str, Any] = {}
+        if d.get("time_col"):
+            t0, t1 = _part_window(d, pkey, covers)
+            item.update(t0=dc.format_time(t0), t1=dc.format_time(t1))
+        if d.get("entity_col"):
+            item["entities"] = sorted(cells[pkey])
+        out.append(item)
+    return out
 
 
 def _helpers(d: Dict[str, Any]) -> str:
@@ -621,7 +687,7 @@ def _unknown(name: str) -> KeyedError:
 
 
 def append(project_root: Any, name: str, *, path: Any = None, records: Any = None,
-           format: Optional[str] = None, cover: Any = None, remove_absent: bool = False,
+           format: Optional[str] = None, cover: Any = None, remove_absent: Any = None,
            add_columns: bool = False, new_dataset: bool = False, key: Any = None,
            time_col: Any = None, entity_col: Any = None, partition: Any = None,
            label: Any = None, description: Any = None, producer: Any = None,
@@ -666,7 +732,7 @@ def append(project_root: Any, name: str, *, path: Any = None, records: Any = Non
         else:
             _check_same(meta, sent)
         reply = _write(meta, ddir, created=created, batch_path=batch_path, records=records,
-                       fmt=format, cover=cover, remove_absent=bool(remove_absent),
+                       fmt=format, cover=cover, remove_absent=remove_absent,
                        add_columns=bool(add_columns), new_dataset=bool(new_dataset), texts=texts,
                        project_root=project_root, conversation_id=conversation_id,
                        owner=owner, now_us=now_us, via=via)
@@ -682,7 +748,7 @@ def append(project_root: Any, name: str, *, path: Any = None, records: Any = Non
 
 
 def _write(meta: Dict[str, Any], ddir: Path, *, created: bool, batch_path: Optional[Path],
-           records: Any, fmt: Optional[str], cover: Any, remove_absent: bool, add_columns: bool,
+           records: Any, fmt: Optional[str], cover: Any, remove_absent: Any, add_columns: bool,
            new_dataset: bool, texts: Dict[str, Any], project_root: Any,
            conversation_id: Optional[str], owner: Optional[Dict[str, Any]], now_us: int,
            via: str) -> Dict[str, Any]:
@@ -696,6 +762,9 @@ def _write(meta: Dict[str, Any], ddir: Path, *, created: bool, batch_path: Optio
                                      resolve_set=_entity_resolver(project_root, resolved_sets))
     except dc.CoverError as e:
         raise KeyedError(e.code, str(e)) from None
+    absent = _absent_covers(remove_absent, now_us=now_us, has_time=bool(d["time_col"]),
+                            has_entities=bool(d["entity_col"]),
+                            resolve_set=_entity_resolver(project_root, resolved_sets))
     cov_before = _coverage(ddir, meta)
     cov_after = dc.Coverage.from_json(cov_before.to_json())
     try:
@@ -732,9 +801,18 @@ def _write(meta: Dict[str, Any], ddir: Path, *, created: bool, batch_path: Optio
         _install_covers(con, covers)
         con.execute(f"ALTER TABLE b ADD COLUMN __in BOOLEAN")
         con.execute(f"UPDATE b SET __in = {_INSIDE.format(x='b')}")
+        _install_covers(con, absent, "rv")
+        if absent:
+            n = con.execute(
+                f"SELECT count(*) FROM b WHERE {_INSIDE_ABSENT.format(x='b')}").fetchone()[0]
+            if n:
+                raise KeyedError(
+                    "bad_remove_absent", f"remove_absent names a place this batch has {int(n):,} "
+                    "row(s) for. It is only for the parts of a cover the source returned nothing "
+                    "for: leave out every place the batch has rows for. Nothing was stored.")
         if created and not new_dataset:
             _check_similar(con, meta, new_cols, covers, cov_after)
-        result = _merge(con, ddir, meta, d, new_cols, covers, cov_before, remove_absent, now_us)
+        result = _merge(con, ddir, meta, d, new_cols, covers, cov_before, bool(absent), now_us)
     except duckdb.Error as e:
         if is_out_of_space(e):
             raise KeyedError("too_large", "The batch does not fit the store's temporary space. "
@@ -866,10 +944,14 @@ def _touched(con, meta: Dict[str, Any], covers: List[dc.Cover]) -> List[str]:
 
 
 def _merge(con, ddir: Path, meta: Dict[str, Any], d: Dict[str, Any], cols: List[Dict[str, Any]],
-           covers: List[dc.Cover], cov_before: dc.Coverage, remove_absent: bool,
+           covers: List[dc.Cover], cov_before: dc.Coverage, has_absent: bool,
            now_us: int) -> Dict[str, Any]:
     """Counts and guards over every touched partition, then the new partition
-    contents in temp tables ``np_<i>``.  Writes no file."""
+    contents in temp tables ``np_<i>``.  Writes no file.
+
+    ``has_absent``: the write named places with ``remove_absent`` (tables
+    ``rv`` / ``rve``); stored rows there are not counted by the
+    ``cover_would_remove`` guard."""
     keys = d["key"]
     on = " AND ".join(f"bp.{qident(k)} = sp.{qident(k)}" for k in keys)
     others = [c["name"] for c in cols if c["name"] not in keys]
@@ -880,6 +962,8 @@ def _merge(con, ddir: Path, meta: Dict[str, Any], d: Dict[str, Any], cols: List[
     plans: List[Tuple[str, str]] = []
     removals: List[Dict[str, Any]] = []
     removal_total = 0
+    removal_cells: Dict[str, List[str]] = {}
+    removal_cell_count = 0
     conflicts = 0
     conflict_ex: List[Dict[str, Any]] = []
     final_ready = False
@@ -887,13 +971,15 @@ def _merge(con, ddir: Path, meta: Dict[str, Any], d: Dict[str, Any], cols: List[
         con.execute(f"CREATE OR REPLACE TEMP VIEW bp AS SELECT * FROM b WHERE __p = {qlit(pkey)}")
         part = (meta.get("parts") or {}).get(pkey)
         if part and cols:
-            con.execute(f"CREATE OR REPLACE TEMP TABLE sp AS SELECT *, {_helpers(d)}, false AS __in "
-                        f"FROM ({_part_select(ddir, part, cols)})")
+            con.execute(f"CREATE OR REPLACE TEMP TABLE sp AS SELECT *, {_helpers(d)}, false AS __in, "
+                        f"false AS __ra FROM ({_part_select(ddir, part, cols)})")
             con.execute(f"UPDATE sp SET __in = {_INSIDE.format(x='sp')}")
+            if has_absent:
+                con.execute(f"UPDATE sp SET __ra = {_INSIDE_ABSENT.format(x='sp')}")
         else:
             src = f"SELECT {names_} FROM b0 WHERE false" if cols else "SELECT NULL AS __none WHERE false"
             con.execute(f"CREATE OR REPLACE TEMP TABLE sp AS SELECT *, '' AS __p, 0::BIGINT AS __t, "
-                        f"'' AS __e, false AS __in FROM ({src})")
+                        f"'' AS __e, false AS __in, false AS __ra FROM ({src})")
         if not cols:
             continue
         r = con.execute(
@@ -908,12 +994,17 @@ def _merge(con, ddir: Path, meta: Dict[str, Any], d: Dict[str, Any], cols: List[
         tot["rows_unchanged"] += unchanged
         tot["rows_removed"] += removed
         tot["rows_outside_cover"] += outside
-        if covers and not remove_absent:
+        if covers:
+            # Stored rows the cover holds, of an entity the batch has no row
+            # for in this partition, outside every place remove_absent names.
             cells = con.execute(
-                "SELECT sp.__e, count(*) FROM sp WHERE __in AND NOT EXISTS (SELECT 1 FROM bp WHERE "
-                "bp.__e = sp.__e) GROUP BY sp.__e ORDER BY sp.__e").fetchall()
+                "SELECT sp.__e, count(*) FROM sp WHERE __in AND NOT __ra AND NOT EXISTS (SELECT 1 "
+                "FROM bp WHERE bp.__e = sp.__e) GROUP BY sp.__e ORDER BY sp.__e").fetchall()
             for e, n in cells:
                 removal_total += int(n)
+                removal_cell_count += 1
+                if removal_cell_count <= MAX_ABSENT_SUGGESTION:
+                    removal_cells.setdefault(pkey, []).append(e)
                 if len(removals) < MAX_EXAMPLES:
                     cell = {"partition": pkey, "stored_rows": int(n)}
                     if d["entity_col"]:
@@ -939,11 +1030,18 @@ def _merge(con, ddir: Path, meta: Dict[str, Any], d: Dict[str, Any], cols: List[
                 f"CREATE TEMP TABLE np_{i} AS SELECT {names_}, __t, __e FROM sp WHERE NOT __in AND NOT "
                 f"EXISTS (SELECT 1 FROM bp WHERE {on}) UNION ALL SELECT {names_}, __t, __e FROM bp")
     if removals:
+        details: Dict[str, Any] = {"cells": removals}
+        if removal_cell_count <= MAX_ABSENT_SUGGESTION:
+            details["remove_absent"] = _absent_suggestion(d, covers, removal_cells)
+            how = ("repeat the call with remove_absent set to those places (the remove_absent "
+                   "field of this reply names them, in the cover's shape)")
+        else:
+            how = ("repeat the call with remove_absent naming those places in the cover's shape: "
+                   "[{t0, t1, entities}]")
         raise KeyedError("cover_would_remove", f"A cover holds {removal_total:,} stored rows in "
                          "places where this batch has no row, and the write would remove them. "
                          "Narrow the cover to what this request fetched, one cover per request; or, "
-                         "if the source really returned nothing there, repeat with remove_absent: "
-                         "true.", {"cells": removals})
+                         f"if the source really returned nothing there, {how}.", details)
     if conflicts:
         raise KeyedError("conflicts_with_cover", f"{conflicts:,} rows lie outside this write's "
                          "covers and would add or change rows where the dataset's coverage is "

@@ -175,12 +175,112 @@ def test_an_empty_refetch_over_stored_rows_is_refused_unless_remove_absent(root)
     ap(root, records=rows("2026-01-01", ["e1"]), cover=cov("2026-01-01", "2026-01-02", ["e1"]), **DEF)
     e = refused("cover_would_remove", K.append, str(root), "t", records=[],
                 cover=cov("2026-01-01", "2026-01-02", ["e1"]))
-    assert e.status == 409 and "remove_absent: true" in str(e)
+    assert e.status == 409 and "remove_absent" in str(e) and "Narrow the cover" in str(e)
     assert e.details["cells"] == [{"partition": "2026-01-01", "stored_rows": 3, "entity": "e1"}]
+    # The refusal names the place; sending that back is the override.
+    place = e.details["remove_absent"]
+    assert place == [{"t0": "2026-01-01T00:00:00Z", "t1": "2026-01-02T00:00:00Z", "entities": ["e1"]}]
     assert len(stored(root)) == 3
-    r = ap(root, records=[], cover=cov("2026-01-01", "2026-01-02", ["e1"]), remove_absent=True)
+    r = ap(root, records=[], cover=cov("2026-01-01", "2026-01-02", ["e1"]), remove_absent=place)
     assert r["rows_removed"] == 3 and r["row_count"] == 0
     assert K.missing(str(root), "t", "2026-01-01", "2026-01-02", ["e1"])["missing"] == []
+
+
+# ── remove_absent names the place; it is not a flag ───────────────────────
+# Round 3 (.ziya/data-reuse/round3): one model set remove_absent: true on
+# every append, and a script that covered every door of a day while fetching
+# some of them then deleted the held rows of the doors it had not fetched.
+
+DAY2 = ("2026-01-02", "2026-01-03")
+
+
+def _doors(root):
+    """d1 and d2 held for two days, d3 for the first only."""
+    ap(root, records=rows("2026-01-01", ["d1", "d2", "d3"]) + rows("2026-01-02", ["d1", "d2"]),
+       cover=[cov("2026-01-01", "2026-01-02", ["d1", "d2", "d3"]), cov(*DAY2, ["d1", "d2"])], **DEF)
+    return stored(root)
+
+
+def test_remove_absent_true_is_refused_and_nothing_is_removed(root):
+    before = _doors(root)
+    e = refused("bad_remove_absent", K.append, str(root), "t", records=rows("2026-01-02", ["d3"]),
+                cover=cov(*DAY2, ["d1", "d2", "d3"]), remove_absent=True)
+    assert e.status == 400 and "{t0, t1, entities}" in str(e)
+    assert stored(root) == before
+    # false and nothing at all are the same: no place named.
+    r = ap(root, records=rows("2026-01-02", ["d3"]), cover=cov(*DAY2, ["d3"]), remove_absent=False)
+    assert r["rows_added"] == 3 and r["rows_removed"] == 0
+
+
+def test_a_wide_cover_cannot_delete_unfetched_entities_by_repeating_the_cover(root):
+    before = _doors(root)
+    wide = cov(*DAY2, ["d1", "d2", "d3"])              # fetched d3 only
+    e = refused("bad_remove_absent", K.append, str(root), "t", records=rows("2026-01-02", ["d3"]),
+                cover=wide, remove_absent=wide)
+    assert "this batch has 3 row(s)" in str(e)
+    assert stored(root) == before
+
+
+def test_naming_one_place_leaves_the_guard_on_for_the_others(root):
+    before = _doors(root)
+    e = refused("cover_would_remove", K.append, str(root), "t", records=rows("2026-01-02", ["d3"]),
+                cover=cov(*DAY2, ["d1", "d2", "d3"]), remove_absent=cov(*DAY2, ["d1"]))
+    assert [c["entity"] for c in e.details["cells"]] == ["d2"]
+    assert e.details["remove_absent"] == [
+        {"t0": "2026-01-02T00:00:00Z", "t1": "2026-01-03T00:00:00Z", "entities": ["d2"]}]
+    assert stored(root) == before
+
+
+def test_only_the_named_place_is_removed(root):
+    before = _doors(root)
+    # d2 really returned nothing on day 2; d1 was fetched again and is unchanged.
+    r = ap(root, records=rows("2026-01-02", ["d1"]), cover=cov(*DAY2, ["d1", "d2"]),
+           remove_absent=cov(*DAY2, ["d2"]))
+    assert r["rows_removed"] == 3 and r["rows_unchanged"] == 3
+    gone = [x for x in before if x[0] == "d2" and x[1].startswith("2026-01-02")]
+    assert len(gone) == 3 and stored(root) == [x for x in before if x not in gone]
+    # Day 1 of d2 is outside the cover and stays.
+    assert [x for x in stored(root) if x[0] == "d2"] == [x for x in before if x[0] == "d2"
+                                                         and x[1].startswith("2026-01-01")]
+
+
+def test_remove_absent_outside_every_cover_removes_nothing(root):
+    before = _doors(root)
+    r = ap(root, records=rows("2026-01-02", ["d3"]), cover=cov(*DAY2, ["d3"]),
+           remove_absent=cov("2026-01-01", "2026-01-02", ["d1"]))
+    assert r["rows_removed"] == 0 and r["rows_added"] == 3
+    assert [x for x in stored(root) if x[0] != "d3" or not x[1].startswith("2026-01-02")] == before
+
+
+def test_a_malformed_remove_absent_says_it_has_the_shape_of_a_cover(root):
+    _doors(root)
+    e = refused("bad_remove_absent", K.append, str(root), "t", records=[],
+                cover=cov(*DAY2, ["d1"]), remove_absent={"entities": ["d1"]})
+    assert "shape of a cover" in str(e) and "t0 and t1" in str(e)
+
+
+def test_the_suggested_place_spans_the_covers_on_an_unpartitioned_dataset(root):
+    # time_col outside the key: one partition, so the place is the covers' span.
+    recs = [{"id": i, "e": e, "ts": f"2026-01-0{d}T00:00:00Z"} for i, (e, d) in
+            enumerate([("a", 1), ("a", 2), ("b", 1), ("b", 2)])]
+    ap(root, "ev", records=recs, cover=cov("2026-01-01", "2026-01-03", ["a", "b"]),
+       key=["id", "e"], time_col="ts", entity_col="e")
+    e = refused("cover_would_remove", K.append, str(root), "ev", records=recs[:2],
+                cover=cov("2026-01-01", "2026-01-03", ["a", "b"]))
+    place = e.details["remove_absent"]
+    assert place == [{"t0": "2026-01-01T00:00:00Z", "t1": "2026-01-03T00:00:00Z", "entities": ["b"]}]
+    r = ap(root, "ev", records=recs[:2], cover=cov("2026-01-01", "2026-01-03", ["a", "b"]),
+           remove_absent=place)
+    assert r["rows_removed"] == 2 and r["row_count"] == 2
+
+
+def test_month_and_year_partitions_give_their_own_window():
+    d = {"partition": "utc_month"}
+    assert [K.dc.format_time(x) for x in K._part_window(d, "2026-12", [])] == \
+        ["2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z"]
+    d = {"partition": "utc_year"}
+    assert [K.dc.format_time(x) for x in K._part_window(d, "2026", [])] == \
+        ["2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"]
 
 
 def test_a_cover_wider_than_the_batch_is_refused_and_changes_nothing(root):
@@ -238,7 +338,11 @@ def test_cover_shape_on_a_dataset_without_a_time_column(root):
     assert r["created"] and r["covers"] == [{"entities": ["h1", "h2"], "provisional": False}]
     refused("bad_cover", K.append, str(root), "hosts", records=recs,
             cover={"t0": "2026-01-01", "t1": "2026-01-02", "entities": ["h1"]})
-    r = ap(root, "hosts", records=recs[:1], cover={"entities": ["h1", "h2"]}, remove_absent=True)
+    e = refused("cover_would_remove", K.append, str(root), "hosts", records=recs[:1],
+                cover={"entities": ["h1", "h2"]})
+    assert e.details["remove_absent"] == [{"entities": ["h2"]}]      # no window: no time column
+    r = ap(root, "hosts", records=recs[:1], cover={"entities": ["h1", "h2"]},
+           remove_absent=e.details["remove_absent"])
     assert r["rows_removed"] == 1 and r["row_count"] == 1
     m = K.missing(str(root), "hosts", entities=["h1", "h3"])
     assert [g["entities"] for g in m["missing"]] == [["h3"]] and "windows" not in m["missing"][0]
@@ -246,8 +350,14 @@ def test_cover_shape_on_a_dataset_without_a_time_column(root):
 
 def test_a_snapshot_cover_on_a_dataset_with_neither_column(root):
     ap(root, "prices", records=[{"sku": "a", "usd": 1.0}, {"sku": "b", "usd": 2.0}], cover={}, key=["sku"])
-    r = ap(root, "prices", records=[{"sku": "a", "usd": 1.5}], cover={}, remove_absent=True)
+    # The batch is the whole table: a row it lacks goes, and no place has to be named.
+    r = ap(root, "prices", records=[{"sku": "a", "usd": 1.5}], cover={})
     assert (r["rows_replaced"], r["rows_removed"], r["row_count"]) == (1, 1, 1)
+    # An empty snapshot over stored rows is the guarded case; its place is {}.
+    e = refused("cover_would_remove", K.append, str(root), "prices", records=[], cover={})
+    assert e.details["remove_absent"] == [{}]
+    r = ap(root, "prices", records=[], cover={}, remove_absent=[{}])
+    assert r["rows_removed"] == 1 and r["row_count"] == 0
 
 
 # ── definition, columns, rows ─────────────────────────────────────────────

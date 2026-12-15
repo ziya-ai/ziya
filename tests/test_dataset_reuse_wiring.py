@@ -81,6 +81,32 @@ def test_append_then_search_through_the_tools(proj):
     assert refused["code"] == "path_refused" and "Do not copy" in refused["message"]
 
 
+def test_remove_absent_through_the_tool_names_a_place_and_true_is_refused(proj):
+    """The tool hands the model's remove_absent to the store as it came: true
+    is refused, and the place a cover_would_remove refusal names is accepted."""
+    from app.mcp.tools.dataset_reuse_tools import DatasetAppendInput, DatasetAppendTool
+    day = {"t0": "2026-01-01", "t1": "2026-01-02"}
+    recs = [{"entity": e, "ts": "2026-01-01T00:00:00Z", "v": 1.0} for e in ("e1", "e2")]
+    call = dict(name="ra", _workspace_path=str(proj))
+    r = _run(DatasetAppendTool().execute(records=recs, cover={**day, "entities": ["e1", "e2"]},
+                                         **call, **DEF))
+    assert r.get("created") is True, r
+    blind = _run(DatasetAppendTool().execute(records=recs[:1], cover={**day, "entities": ["e1", "e2"]},
+                                             remove_absent=True, **call))
+    assert blind["error"] and blind["code"] == "bad_remove_absent", blind
+    guarded = _run(DatasetAppendTool().execute(records=recs[:1], cover={**day, "entities": ["e1", "e2"]},
+                                               **call))
+    assert guarded["code"] == "cover_would_remove", guarded
+    assert guarded["remove_absent"] == [
+        {"t0": "2026-01-01T00:00:00Z", "t1": "2026-01-02T00:00:00Z", "entities": ["e2"]}]
+    done = _run(DatasetAppendTool().execute(records=recs[:1], cover={**day, "entities": ["e1", "e2"]},
+                                            remove_absent=guarded["remove_absent"], **call))
+    assert done.get("rows_removed") == 1 and done["row_count"] == 1, done
+    # The schema the model is shown no longer offers a flag.
+    schema = DatasetAppendInput.model_json_schema()["properties"]["remove_absent"]
+    assert "boolean" not in json.dumps(schema), schema
+
+
 def test_inside_a_card_with_a_cwd_the_tool_keys_on_the_card_root(proj):
     from app.context import reset_ledger_root, set_ledger_root
     from app.mcp.tools.dataset_reuse_tools import DatasetAppendTool
