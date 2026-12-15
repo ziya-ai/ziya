@@ -309,4 +309,53 @@ def _classify(exc: Exception, con, referenced: GuardResult,
         return AnalyticsError("binder", msg, columns)
     if isinstance(exc, duckdb.PermissionException):
         return AnalyticsError("rejected", msg)
+    if isinstance(exc, duckdb.ParserException):
+        hint = keyword_hint(msg)
+        if hint:
+            return AnalyticsError("engine", f"{msg}\n{hint}")
     return AnalyticsError("engine", msg)
+
+
+_NEAR_RE = re.compile(r'syntax error at or near "([^"]+)"')
+_KEYWORDS: Optional[frozenset] = None
+_KEYWORDS_LOCK = threading.Lock()
+
+
+def _duckdb_keywords() -> frozenset:
+    """DuckDB's keywords, from its own catalogue, read once per process."""
+    global _KEYWORDS
+    if _KEYWORDS is None:
+        with _KEYWORDS_LOCK:
+            if _KEYWORDS is None:
+                import duckdb
+                con = duckdb.connect(":memory:")
+                try:
+                    _KEYWORDS = frozenset(
+                        str(r[0]).lower()
+                        for r in con.execute("SELECT keyword_name FROM duckdb_keywords()").fetchall())
+                finally:
+                    con.close()
+    return _KEYWORDS
+
+
+def keyword_hint(message: str) -> Optional[str]:
+    """What to do when a parser error stops at a keyword used as a name.
+
+    DuckDB takes an alias without AS only when it is not a keyword, so
+    ``count(*) rows`` and ``s start`` fail at the keyword with nothing that
+    says why (357 of 1,963 analyze failures in Task Card runs:
+    round1-usage.md §6.1).  None when the token is not a keyword.
+    """
+    m = _NEAR_RE.search(message or "")
+    if not m:
+        return None
+    word = m.group(1)
+    try:
+        if word.lower() not in _duckdb_keywords():
+            return None
+    except Exception:  # noqa: BLE001 -- a hint never replaces the error
+        return None
+    return (f'"{word}" is a keyword in DuckDB SQL. As a name it must be written with AS '
+            f'or in double quotes: an alias written without AS, as in count(*) {word}, '
+            f'becomes count(*) AS {word} or count(*) "{word}"; a column or table named '
+            f'{word} is written "{word}".')

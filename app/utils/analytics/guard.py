@@ -32,6 +32,72 @@ _DENY_FUNC_RE = re.compile(
 # A string literal that names a remote or file resource.
 _URL_RE = re.compile(r"^\s*[a-zA-Z][a-zA-Z0-9+.\-]*://")
 
+# DuckDB's file readers (read_csv, read_json_auto, parquet_scan, ...).  Called
+# in the SQL they are refused like any other denied function, but this is the
+# commonest analyze failure in Task Card runs (768 of 1,963; round1-usage.md
+# §6.1), so the refusal names the fix: the path goes in ``inputs``.
+_FILE_READER_RE = re.compile(r"^(read_|parquet_|sniff_)|_scan$")
+_ALIAS_CHARS_RE = re.compile(r"[^a-z0-9_]+")
+
+
+def _reader_alias(path: Optional[str], taken: Set[str]) -> str:
+    """A short input alias for ``path``: its stem, made a valid identifier."""
+    stem = ""
+    if path:
+        base = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        stem = base.split(".", 1)[0]
+    alias = _ALIAS_CHARS_RE.sub("_", stem.lower()).strip("_")[:30] or "t"
+    if alias[0].isdigit():
+        alias = "t_" + alias
+    out, n = alias, 2
+    while out in taken:
+        out, n = f"{alias}{n}", n + 1
+    taken.add(out)
+    return out
+
+
+def _file_reader_refusal(root, refused: str) -> str:
+    """The message for a file reader used in the SQL: every reader call in the
+    statement, the ``inputs`` that replace them, and what to select from."""
+    from sqlglot import exp
+    calls = []
+    for table in root.find_all(exp.Table):
+        target = table.this
+        if isinstance(target, exp.Func) and _FILE_READER_RE.search(_func_name(target)):
+            calls.append((_func_name(target), target, table.alias or None))
+    if not calls:
+        for func in root.find_all(exp.Func):
+            if _FILE_READER_RE.search(_func_name(func)):
+                calls.append((_func_name(func), func, None))
+    taken: Set[str] = set()
+    pairs, globbed = [], False
+    for _name, func, alias in calls:
+        args = list(getattr(func, "expressions", None) or [])
+        if not args and getattr(func, "this", None) is not None:
+            args = [func.this]
+        first = args[0] if args else None
+        path = first.this if isinstance(first, exp.Literal) and first.is_string else None
+        if path is None or any(c in path for c in "*?[") or isinstance(first, exp.Array):
+            globbed = True
+        if alias:
+            taken.add(str(alias).lower())
+        pairs.append((str(alias).lower() if alias else _reader_alias(path, taken),
+                      path or "<the file's path>"))
+    shown = ", ".join(f'"{a}": "{p}"' for a, p in pairs)
+    froms = ", ".join(a for a, _ in pairs)
+    msg = (f"Table function {refused!r} is not allowed: analyze does not read files "
+           f"from the SQL. Put each file in inputs and select from its alias: "
+           f"inputs={{{shown}}} and FROM {froms}. A .csv, .tsv, .jsonl, .json "
+           "(array) or .parquet file is read where it lies, with its delimiter, header "
+           "and column types detected, so the reader's options are not needed. For "
+           "another extension (.out, .log, .txt with JSON) call dataset_register(path=..., "
+           "format='csv'|'tsv'|'jsonl'|'json'|'parquet') first and select FROM the ds_ id "
+           "it returns.")
+    if globbed:
+        msg += (" An input is one file: give each file its own alias (combine them with "
+                "UNION ALL BY NAME in the SQL); a glob or a list of paths is not read.")
+    return msg
+
 
 @dataclass
 class GuardResult:
@@ -111,6 +177,8 @@ def check_sql(
         if isinstance(target, exp.Func):
             name = _func_name(target)
             if name not in table_funcs or _DENY_FUNC_RE.search(name):
+                if _FILE_READER_RE.search(name):
+                    raise SqlRejected(_file_reader_refusal(root, name))
                 raise SqlRejected(
                     f"Table function {name!r} is not allowed. Use a registered "
                     f"input or one of: {', '.join(sorted(table_funcs))}."
@@ -153,5 +221,8 @@ def check_sql(
     for func in root.find_all(exp.Func):
         name = _func_name(func)
         if _DENY_FUNC_RE.search(name):
+            if _FILE_READER_RE.search(name):
+                raise SqlRejected(_file_reader_refusal(root, name).replace(
+                    "Table function", "Function", 1))
             raise SqlRejected(f"Function {name!r} is not allowed.")
     return result

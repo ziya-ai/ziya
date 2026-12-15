@@ -128,6 +128,36 @@ def _dataset_dir(dataset_id: str) -> Path:
 # Type inference
 # --------------------------------------------------------------------------- #
 
+_MIXED_ZONES_MESSAGE = r".*mixed time zones.*"
+
+
+def _to_datetime_mixed(values):
+    """``pd.to_datetime(values, errors="coerce", format="mixed")`` that does not
+    warn about, or (in a later pandas) fail on, mixed time zones.
+
+    A single zone, or none, parses exactly as before: same values, same dtype.
+    Values in several zones (or zoned mixed with unzoned) came back as an
+    object column of datetimes with a FutureWarning saying a later pandas will
+    raise; they are now converted to UTC (unzoned taken as UTC), which is what
+    the DuckDB route does with a time that has a zone.  Raises TypeError or
+    ValueError as ``pd.to_datetime`` does for anything else.
+    """
+    import warnings
+    import pandas as pd
+    try:
+        with warnings.catch_warnings():
+            # Scoped to this one message: other warnings are not touched.
+            warnings.filterwarnings("error", message=_MIXED_ZONES_MESSAGE, category=FutureWarning)
+            return pd.to_datetime(values, errors="coerce", format="mixed")
+    except FutureWarning:
+        pass
+    except ValueError as e:
+        # The later pandas raises instead of warning; anything else is the caller's.
+        if "utc=True" not in str(e) and "time zone" not in str(e).lower():
+            raise
+    return pd.to_datetime(values, errors="coerce", format="mixed", utc=True)
+
+
 def _vega_type_for(series) -> str:
     """Map a pandas Series to a Vega-Lite field type."""
     import pandas as pd
@@ -151,7 +181,7 @@ def _vega_type_for(series) -> str:
     if len(non_null) and non_null.map(lambda v: isinstance(v, str)).all():
         sample = non_null.head(50)
         try:
-            parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
+            parsed = _to_datetime_mixed(sample)
         except (TypeError, ValueError):
             parsed = pd.to_datetime(sample, errors="coerce")
         if parsed.notna().mean() > 0.9 and sample.str.contains(r"\d{4}|\d{1,2}[/-]\d{1,2}", regex=True).mean() > 0.9:
@@ -171,7 +201,7 @@ def _coerce_temporal_columns(df):
         text = ptypes.is_object_dtype(df[col]) or ptypes.is_string_dtype(df[col])
         if text and _vega_type_for(df[col]) == "temporal":
             try:
-                df[col] = pd.to_datetime(df[col], errors="coerce", format="mixed")
+                df[col] = _to_datetime_mixed(df[col])
             except (TypeError, ValueError):
                 try:
                     df[col] = pd.to_datetime(df[col], errors="coerce")
@@ -304,6 +334,96 @@ def _records_from_json_object(obj: Any, record_path: Optional[str], label: str):
 
 
 _SNIFF_LINE_MAX = 1 << 20
+_SNIFF_HEAD_BYTES = 4096
+
+
+def sniff_format(path: Path) -> tuple:
+    """``(format, what it looks like)`` from a file's first 4 KB.
+
+    ``format`` is the ``dataset_register`` format that reads it, or None when
+    the head is not recognisably tabular.  Used to word the refusal of an
+    unknown extension, never to read the file.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(_SNIFF_HEAD_BYTES)
+    except OSError:
+        return None, "could not be read"
+    if raw.startswith(b"PAR1"):
+        return "parquet", "a Parquet file"
+    if b"\x00" in raw:
+        return None, "binary, not text"
+    head = raw.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
+    if not head:
+        return None, "empty"
+    after = head[1:].lstrip()[:1]
+    # ``[stderr]`` and a Python dict repr ``{'a': 1}`` start like JSON and are not.
+    json_start = (head[0] == "[" and (not after or after in '{["-]tfn0123456789')) or (
+        head[0] == "{" and (not after or after in '"}'))
+    tail = _file_tail(path, len(raw))
+    if json_start and tail and tail[-1:] not in ("]", "}"):
+        # The rows and something else (a row count, ``time`` output) in one file.
+        return None, ("JSON followed by other text at the end (" + repr(tail[-60:]) + "), "
+                      "so it is not one JSON value. Write the rows to a file of their own "
+                      "and the rest to stderr or another file")
+    if head[0] in "[{" and not json_start:
+        return None, "text that is not CSV, TSV or JSON (log or report output?)"
+    if head[0] == "[":
+        return "json", "a JSON array"
+    lines = [ln for ln in head.splitlines() if ln.strip()]
+    if head[0] == "{":
+        try:
+            first = json.loads(lines[0])
+            nested = isinstance(first, dict) and any(
+                isinstance(v, (list, dict)) and v and isinstance(
+                    (v[0] if isinstance(v, list) else next(iter(v.values()))), dict)
+                for v in first.values())
+            if len(lines) == 1 and nested:
+                return "json", "a JSON document (an object; name its array member with record_path)"
+            return "jsonl", "JSON lines (one object per line)"
+        except ValueError:
+            return "json", "a JSON document (an object; name its array member with record_path)"
+    # Drop a possibly cut last line; a delimiter count constant over the rest.
+    rows = lines[:-1] if len(lines) > 1 and not raw.endswith(b"\n") else lines
+    rows = rows[:5]
+    for sep, fmt, label in (("\t", "tsv", "tab-separated"), (",", "csv", "comma-separated")):
+        counts = {ln.count(sep) for ln in rows}
+        if len(rows) >= 2 and len(counts) == 1 and counts.pop() > 0:
+            return fmt, f"{label} text with {rows[0].count(sep) + 1} columns"
+    return None, "text that is not CSV, TSV or JSON (log or report output?)"
+
+
+def _file_tail(path: Path, head_len: int) -> str:
+    """The file's last 4 KB (or what follows the head), stripped; "" when the
+    head was the whole file or the file cannot be read."""
+    try:
+        size = path.stat().st_size
+        if size <= head_len:
+            with open(path, "rb") as f:
+                data = f.read()
+        else:
+            with open(path, "rb") as f:
+                f.seek(max(0, size - _SNIFF_HEAD_BYTES))
+                data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", errors="replace").rstrip()
+
+
+def unsupported_type_message(path: Path, ext: str) -> str:
+    """The refusal of a file whose extension is not read by name: what the file
+    looks like, and the call that reads it when it is tabular."""
+    fmt, looks = sniff_format(path)
+    msg = (f"Unsupported dataset file type {ext!r}: the extension does not say how "
+           f"to read {path.name}. It looks like {looks}.")
+    if fmt:
+        msg += (f" Read it with dataset_register(path='{path}', format='{fmt}') and use "
+                "the ds_ id it returns (FROM ds_..., or as an analyze input).")
+    else:
+        msg += (" If it holds rows, convert or rename it to one of the extensions "
+                "below, or pass dataset_register its format (csv, tsv, json, jsonl or "
+                "parquet).")
+    return msg + " Extensions read by name: " + ", ".join(sorted(TABULAR_EXTENSIONS)) + "."
 
 
 def _sniff_csv_sep(path: Path) -> Optional[str]:
@@ -335,13 +455,7 @@ def _read_path(path: Path, sheet: Optional[str] = None,
         raise DatasetError(f"Unsupported explicit dataset format: {format!r}")
     ext = "." + format if format is not None else path.suffix.lower()
     if ext not in TABULAR_EXTENSIONS:
-        raise DatasetError(
-            f"Unsupported dataset file type {ext!r}. Supported: "
-            + ", ".join(sorted(TABULAR_EXTENSIONS))
-            + ". For tabular data under another name, register the file with "
-            "dataset_register(path=..., format=...) (csv, tsv, json, jsonl or "
-            "parquet) and query the dataset id it returns."
-        )
+        raise DatasetError(unsupported_type_message(path, ext))
     try:
         if ext == ".parquet":
             return pd.read_parquet(path), None, None

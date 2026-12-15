@@ -111,7 +111,10 @@ async def test_analyze_refusal_of_an_unlisted_extension_names_the_way_through(pr
     refused = await tools.AnalyzeTool().execute(
         sql=sql, inputs={"t": "result.out"}, _workspace_path=str(project))
     assert refused.get("error"), refused
-    assert "dataset_register(path=..., format=...)" in refused["message"]
+    # The refusal names the exact call: the file's own path and the format
+    # its first lines show (test_analyze_failure_messages.py covers the rest).
+    assert "dataset_register(path='" in refused["message"]
+    assert "result.out', format='csv')" in refused["message"]
     assert "pass format explicitly" not in refused["message"]
     registered = await tools.DatasetRegisterTool().execute(
         path="result.out", format="csv", _workspace_path=str(project))
