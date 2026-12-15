@@ -109,15 +109,16 @@ class DatasetRegisterTool(BaseMCPTool):
     name: str = "dataset_register"
     description: str = (
         "Make a dataset of a file, inline records or CSV text. A CSV, TSV, JSONL, JSON-array or "
-        "Parquet file is read where it lies: no copy, no row limit, column types taken from the "
-        "whole file; registering the same path again updates its one dataset. A workbook, another "
-        "JSON document, records and CSV text are copied (at most 1,000,000 rows). A job's declared "
-        "outputs are registered for you, and analyze reads a file by path without this call. "
+        "Parquet file needs no registration to be read or to see its columns: analyze(sql=..., "
+        "inputs={'t': path}) reads it where it lies, and a job's declared outputs are registered for "
+        "you. Registering such a file reads it where it lies too: no copy, no row limit, column types "
+        "taken from the whole file; registering the same path again updates its one dataset. A "
+        "workbook, another JSON document, records and CSV text are copied (at most 1,000,000 rows). "
         "Returns row count, per-column types (vega_type: quantitative/temporal/nominal/ordinal "
         "— trust these), null counts, ranges, a 5-row head, and vega_data: {url: "
         "'ziya://dataset/<id>'}. Put that object in a Vega-Lite spec's `data` field instead of "
         "inlining values, and use Vega-Lite `transform` (aggregate/bin/filter/window) for "
-        "computation. Never hand-copy numbers out of a file when you can register it."
+        "computation. Never hand-copy numbers out of a file."
     )
     InputSchema = DatasetRegisterInput
 

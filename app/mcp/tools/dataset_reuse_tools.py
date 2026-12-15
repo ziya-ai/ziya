@@ -54,6 +54,8 @@ class DatasetAppendInput(BaseModel):
                           "t0/t1 ISO 8601 with Z or an offset, half-open [t0, t1); entities a list of ids "
                           "(also those that returned nothing), \"@name\" for a saved entity set, or \"all\" only "
                           "if the fetch had no entity filter. One cover per request; a list for several. "
+                          "A missing item from dataset_search, {entities, windows}, is one cover per window, "
+                          "not a cover itself. "
                           "Shape follows the dataset: no t0/t1 without a time_col, no entities without an "
                           "entity_col.")
     remove_absent: Optional[bool] = Field(False, description="The source really returned nothing for part of a "
@@ -134,8 +136,10 @@ class DatasetSearchTool(BaseMCPTool):
         "when you expect nothing to be held. Finds datasets in this project that already hold what you "
         "need, by label, columns, time window (t0, t1; half-open, UTC) and entities. For each hit that "
         "records coverage it says which part of your window and entity list is covered and which is "
-        "missing: fetch only the missing part and add it to the dataset it found. Read a hit with "
-        "analyze (FROM its name or id)."
+        "missing: fetch only the missing part and add it to the dataset it found. covered and missing "
+        "are lists of {entities: [...], windows: [[t0, t1], ...]}; a cover you send is {t0, t1, "
+        "entities}, so record a fetch of a missing item as one cover per window: {t0: w[0], t1: w[1], "
+        "entities: item.entities}. Read a hit with analyze (FROM its name or id)."
     )
     InputSchema = DatasetSearchInput
 
