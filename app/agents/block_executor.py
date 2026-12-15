@@ -501,11 +501,16 @@ class _IterationScope:
     enclosing iteration's bindings and ancestor scopes beneath its own.
     """
 
-    __slots__ = _ITERATION_PRIVATE + ("_parent",)
+    __slots__ = _ITERATION_PRIVATE + ("_parent", "_private")
 
-    def __init__(self, parent: "ExecutionContext") -> None:
+    def __init__(self, parent: "ExecutionContext",
+                 private: Tuple[str, ...] = _ITERATION_PRIVATE) -> None:
+        # ``private``: which tree-position stores this view owns.  A name
+        # left out stays an unset slot, so reads and writes of it reach the
+        # parent through __getattr__ / __setattr__.
         object.__setattr__(self, "_parent", parent)
-        for _name in _ITERATION_PRIVATE:
+        object.__setattr__(self, "_private", frozenset(private))
+        for _name in private:
             _got = getattr(parent, _name)
             object.__setattr__(
                 self, _name,
@@ -536,13 +541,24 @@ class _IterationScope:
         return got
 
     def __setattr__(self, name: str, value) -> None:
-        if name in _ITERATION_PRIVATE:
+        if name in object.__getattribute__(self, "_private"):
             object.__setattr__(self, name, value)
             return
         # Scalar run state (infra_gated_reason, infra_fanout_width, ...)
         # must land on the shared parent, or the gate would close on a
         # copy discarded the moment the iteration ends.
         setattr(object.__getattribute__(self, "_parent"), name, value)
+
+
+# A Parallel child's view (_execute_parallel).  Each child pushes its own
+# scope onto ``scope_stack`` and awaits before ``effective_scope()`` reads
+# it, so on one shared stack a later sibling ran with an earlier sibling's
+# paths and context files, and a sibling's model_tier could replace
+# another's.  ``artifact_registry`` stays shared: the Parallel's gather
+# check and later ``{{sibling("id")}}`` lookups read the children's
+# artifacts from it after the children return.
+_PARALLEL_CHILD_PRIVATE = tuple(
+    n for n in _ITERATION_PRIVATE if n != "artifact_registry")
 
 
 class BlockExecutionCancelled(Exception):
@@ -2504,7 +2520,8 @@ async def _execute_parallel(
             try:
                 await _lane_preflight(child.id or block.id)
                 return await _hard_cancellable(
-                    execute_block(child, ctx), f"parallel child {child.id}")
+                    execute_block(child, _IterationScope(ctx, _PARALLEL_CHILD_PRIVATE)),
+                    f"parallel child {child.id}")
             except BaseException as exc:
                 # The watcher can only react to a fault it can see, and
                 # gather() surfaces one only after every sibling returns.
