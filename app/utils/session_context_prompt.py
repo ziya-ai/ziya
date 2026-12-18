@@ -336,7 +336,7 @@ def _format_jobs_section() -> List[str]:
     ]
 
 
-def _format_data_section() -> List[str]:
+def _format_data_section(project_root: Optional[str] = None) -> List[str]:
     """Steer record-shaped work to the dataset tools instead of ad-hoc JSON.
 
     Emitted when the ``datasets`` builtin category is enabled; the
@@ -405,7 +405,73 @@ def _format_data_section() -> List[str]:
             "  - Report numbers from `analyze` results and record them with "
             "`ledger_record`; do not transcribe, recount or re-aggregate by hand."
         )
+    lines.extend(_format_held_datasets(project_root))
     return lines
+
+
+# Keyed datasets named in the prompt, and what of each is shown.  Labels and
+# column names come from files and scripts, so only plain characters are
+# passed on and nothing longer than a short phrase.
+HELD_DATASETS_LISTED = 12
+_HELD_LABEL_CHARS = 80
+_HELD_COLUMNS = 8
+
+
+def _plain(text: Any, limit: int) -> str:
+    import re
+    return re.sub(r"[^\w .,:/%()+-]", " ", str(text or ""))[:limit].strip()
+
+
+def _format_held_datasets(project_root: Optional[str]) -> List[str]:
+    """Name the project's keyed datasets, so that rows already held are in
+    view before a fetch is planned.
+
+    The line "the first call … is `dataset_search`" was not enough for a
+    small model: haiku-4.5 planned a fetch without searching in 3 of 3
+    cold runs, before and after the tool descriptions were reworded
+    (.ziya/data-reuse/round3/usability.md, scenario A0), and searched 3 of
+    3 when the request named the dataset (A1).  A dataset the prompt
+    names is one the model has been told about.  Names, labels and
+    columns only (no row counts or time ranges), sorted by name, so the
+    text changes when a dataset is created and not on every append.
+    Nothing is added when the project holds none.
+    """
+    if not project_root:
+        return []
+    try:
+        import re
+        from app.utils import dataset_keyed as K
+        root = project_root
+        try:
+            from app.utils.evidence.service import ledger_root
+            root = ledger_root(project_root) or project_root   # the card's root in a cwd block
+        except Exception:  # noqa: BLE001
+            pass
+        names = K.names(root)
+        rows: List[str] = []
+        for name in names[:HELD_DATASETS_LISTED]:
+            meta = K.find(root, name)
+            if not meta:
+                continue
+            cols = [c.get("name") for c in (meta.get("columns") or []) if isinstance(c, dict)]
+            cols = [c for c in cols if isinstance(c, str) and re.fullmatch(r"[A-Za-z_]\w{0,40}", c)]
+            label = _plain(meta.get("label"), _HELD_LABEL_CHARS)
+            shown = ", ".join(cols[:_HELD_COLUMNS]) + (", …" if len(cols) > _HELD_COLUMNS else "")
+            rows.append(f"      - `{name}`" + (f" ({label})" if label else "")
+                        + (f": {shown}" if shown else ""))
+        if not rows:
+            return []
+        more = len(names) - HELD_DATASETS_LISTED
+        return [
+            "  - Keyed datasets this project already holds (rows fetched earlier, by any "
+            "conversation). If a request needs rows that one of them could hold, call "
+            "`dataset_search` with the window and entities before any fetch, fetch only what "
+            "it reports missing, and append that to the same dataset:",
+            *rows,
+            *([f"      - and {more} more: `dataset_list(kind='keyed')`"] if more > 0 else []),
+        ]
+    except Exception:  # noqa: BLE001 — this block never raises
+        return []
 
 
 def _format_developer_section() -> List[str]:
@@ -531,7 +597,7 @@ def build_session_context_section(
         _format_skills_section(task_scope),
         _format_shell_section(task_scope),
         _format_jobs_section(),
-        _format_data_section(),
+        _format_data_section(project_root),
         _format_fold_section(project_root),
         _format_developer_section(),
         _format_session_notes_section(project_root, conv_start_iso),

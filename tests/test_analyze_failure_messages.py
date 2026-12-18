@@ -107,6 +107,41 @@ def test_a_keyword_alias_without_as_names_the_keyword_and_the_fix(proj, word):
     assert fixed.get("rows") == [{word: 2}], fixed
 
 
+@pytest.mark.parametrize("bad,says,fixed", [
+    ("SELECT a,, a FROM {t}", "two commas in a row", "SELECT a, a AS b FROM {t}"),
+    ("SELECT , a FROM {t}", "a comma straight after SELECT", "SELECT a FROM {t}"),
+    ("SELECT sum(a,) AS s FROM {t}", 'straight before this ")"', "SELECT sum(a) AS s FROM {t}"),
+    ("SELECT a FROM {t} ORDER BY a, LIMIT 3", "straight before LIMIT", "SELECT a FROM {t} ORDER BY a LIMIT 3"),
+    ("WITH x AS (SELECT a FROM {t}), SELECT a FROM x", "straight before SELECT",
+     "WITH x AS (SELECT a FROM {t}) SELECT a FROM x"),
+])
+def test_a_stray_comma_is_named_and_removing_it_runs(proj, bad, says, fixed):
+    did = ds.register_dataset(records=[{"a": 1}, {"a": 2}], project_root=str(proj))["id"]
+    res = _analyze(proj, bad.format(t=did))
+    # The refusal's own text is kept: DuckDB's, or the guard's when it parses first.
+    assert res["error"] and ("syntax error" in res["message"]
+                             or "could not be parsed" in res["message"]), res
+    assert says in res["message"], res["message"]
+    # After a comma the parser stops at a keyword; it is not a name to quote.
+    assert "is a keyword" not in res["message"]
+    assert _analyze(proj, fixed.format(t=did)).get("rows"), fixed
+
+
+def test_commas_duckdb_accepts_and_commas_in_strings_get_no_comma_hint(proj):
+    from app.utils.analytics.engine import comma_hint
+    did = ds.register_dataset(records=[{"a": 1}], project_root=str(proj))["id"]
+    # A trailing comma in a select list is not an error at all.
+    assert _analyze(proj, f"SELECT a, FROM {did}").get("rows") == [{"a": 1}]
+    near = 'Parser Error: syntax error at or near "{}"'
+    assert comma_hint(near.format(","), "SELECT a,, b FROM t")                  # positive pair
+    assert comma_hint(near.format("rows"), "SELECT ',,' x, count(*) rows FROM t") is None
+    assert comma_hint(near.format(")"), "SELECT sum(a FROM t)") is None
+    assert comma_hint("Binder Error: x", "SELECT a,, b FROM t") is None
+    # The keyword hint still answers where no comma is involved.
+    res = _analyze(proj, f"SELECT ',,' AS s, count(*) rows FROM {did}")
+    assert '"rows" is a keyword' in res["message"]
+
+
 def test_a_syntax_error_that_is_not_at_a_keyword_gets_no_hint(proj):
     did = ds.register_dataset(records=[{"a": 1}], project_root=str(proj))["id"]
     res = _analyze(proj, f"SELECT a,, a FROM {did}")

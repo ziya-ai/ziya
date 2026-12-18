@@ -177,7 +177,8 @@ def run_query(
         try:
             referenced = check_sql(sql, list(resolved) + list(views), macro_names, macro_table_args)
         except SqlRejected as e:
-            raise AnalyticsError("rejected", str(e)) from None
+            hint = comma_hint(str(e), sql)
+            raise AnalyticsError("rejected", f"{e}\n{hint}" if hint else str(e)) from None
 
     scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="ziya-analyze-")))
     con = duckdb.connect(":memory:")
@@ -238,7 +239,7 @@ def run_query(
                 raise AnalyticsError(
                     "timeout", f"The query exceeded the {timeout_s:g}s limit and was stopped."
                 ) from None
-            raise _classify(e, con, referenced, {**resolved, **views}) from None
+            raise _classify(e, con, referenced, {**resolved, **views}, sql) from None
         finally:
             timer.cancel()
         elapsed = time.monotonic() - started
@@ -289,7 +290,7 @@ def duplicate_columns(columns: Sequence[str]) -> List[str]:
 
 
 def _classify(exc: Exception, con, referenced: GuardResult,
-              resolved: Mapping[str, Path]) -> AnalyticsError:
+              resolved: Mapping[str, Path], sql: str = "") -> AnalyticsError:
     import duckdb
 
     msg = str(exc).strip()
@@ -311,7 +312,9 @@ def _classify(exc: Exception, con, referenced: GuardResult,
     if isinstance(exc, duckdb.PermissionException):
         return AnalyticsError("rejected", msg)
     if isinstance(exc, duckdb.ParserException):
-        hint = keyword_hint(msg)
+        # The comma first: after a stray comma the parser stops at whatever
+        # follows, often a keyword (LIMIT, SELECT), which is not a name here.
+        hint = comma_hint(msg, sql) or keyword_hint(msg)
         if hint:
             return AnalyticsError("engine", f"{msg}\n{hint}")
     return AnalyticsError("engine", msg)
@@ -365,6 +368,51 @@ def binder_hint(message: str) -> Optional[str]:
 _NEAR_RE = re.compile(r'syntax error at or near "([^"]+)"')
 _KEYWORDS: Optional[frozenset] = None
 _KEYWORDS_LOCK = threading.Lock()
+
+
+def comma_hint(message: str, sql: str) -> Optional[str]:
+    """What to do when a parser error is a comma with nothing on one side.
+
+    DuckDB accepts a trailing comma in a select list, in GROUP BY and in an
+    IN list, so those are not errors.  What it refuses, with a message that
+    names only the token it stopped at: two commas in a row or a comma
+    straight after SELECT or ``(`` (stops at the comma); a comma before the
+    ``)`` of a call (stops at the parenthesis); a comma that ends ORDER BY
+    or a WITH list (stops at the next keyword, which ``keyword_hint`` would
+    then call a name).  Decided on the statement's tokens, so a comma
+    inside a string never counts.  None for anything else.
+    """
+    m = _NEAR_RE.search(message or "")
+    # The guard parses the statement before DuckDB sees it and refuses some
+    # of these itself ("could not be parsed", with no token): then the
+    # first such comma in the statement is taken.
+    if not sql or (not m and "could not be parsed" not in (message or "")):
+        return None
+    near = m.group(1).lower() if m else None
+    try:
+        import sqlglot
+        from sqlglot.tokens import TokenType as T
+        tokens = sqlglot.tokenize(sql, read="duckdb")
+    except Exception:  # noqa: BLE001 -- a hint never replaces the error
+        return None
+    for prev, tok in zip(tokens, tokens[1:]):
+        first = (tok.text or "").split(" ")[0].lower()
+        if near is not None and first != near:
+            continue
+        if tok.token_type == T.COMMA and prev.token_type in (T.COMMA, T.L_PAREN, T.SELECT):
+            what = ("two commas in a row" if prev.token_type == T.COMMA
+                    else f"a comma straight after {prev.text.upper()}")
+            return (f"The statement has {what}: an item is missing before the comma. "
+                    "Remove the extra comma or write the missing item.")
+        if prev.token_type != T.COMMA:
+            continue
+        if tok.token_type == T.R_PAREN:
+            return ("A comma comes straight before this \")\": the call's last argument is "
+                    "missing. Remove the comma or write the argument.")
+        if tok.token_type not in (T.COMMA, T.VAR, T.IDENTIFIER, T.STRING, T.NUMBER):
+            return (f"A comma comes straight before {tok.text.upper()}, with nothing after it. "
+                    f"Remove that comma ({tok.text.upper()} is not a name here).")
+    return None
 
 
 def _duckdb_keywords() -> frozenset:
