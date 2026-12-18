@@ -125,7 +125,12 @@ def cache_envelope(project_root: Optional[str], conversation_id: Optional[str] =
             from .service import task_context
             provenance = task_context(conversation_id)
         owner, owner_path = cache_owner(provenance)
-        root = os.path.join(os.path.realpath(str(project_root)), ".ziya", "cache")
+        # Inside a Task block with a scope ``cwd`` the caller's root is that
+        # subdirectory; the cache keys on the card's root, as the ledger and
+        # datasets do, so one run has one cache (task_executor grants it).
+        from .service import ledger_root
+        root = os.path.join(os.path.realpath(str(ledger_root(str(project_root)) or project_root)),
+                            ".ziya", "cache")
         return {"cache_dir": os.path.join(root, *owner_path.split("/")), "cache_owner": owner}
     except Exception:  # noqa: BLE001 -- never blocks a command
         return None

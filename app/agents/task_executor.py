@@ -961,6 +961,18 @@ async def execute_task_block(
         )
         writable_grant.append({"path": blackboard_dir, "is_dir": True})
         readable_grant.append({"path": blackboard_dir, "is_dir": True})
+        # The run's cache (``$ZIYA_CACHE_DIR``) is under the CARD root, as
+        # the ledger and datasets are (evidence.scope.cache_envelope).  With
+        # a scope ``cwd`` that is outside the tools' workspace, where the
+        # base write policy does not reach, so it is granted like the
+        # scratchpad.  Same owner path cache_envelope computes for the run.
+        from app.utils.evidence.scope import cache_owner as _cache_owner
+        _run_cache = os.path.join(
+            os.path.realpath(project_root), ".ziya", "cache",
+            *_cache_owner({"run_id": run_id})[1].split("/"),
+        )
+        writable_grant.append({"path": _run_cache, "is_dir": True})
+        readable_grant.append({"path": _run_cache, "is_dir": True})
     scope_token = set_task_writable_paths(writable_grant or None)
     read_token = set_task_readable_paths(readable_grant or None)
     # Cost-ledger attribution: rows written during this task body carry

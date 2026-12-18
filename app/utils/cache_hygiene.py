@@ -26,7 +26,10 @@ DEFAULT_PRUNE_GLOB = "conv:*"
 
 
 def cache_root(project_root: str) -> Path:
-    return Path(os.path.realpath(project_root)) / ".ziya" / "cache"
+    # The card root inside a Task block with a scope ``cwd``, where
+    # ``evidence.scope.cache_envelope`` puts the directories.
+    from app.utils.evidence.service import ledger_root
+    return Path(os.path.realpath(ledger_root(project_root) or project_root)) / ".ziya" / "cache"
 
 
 def is_purgeable(owner: str) -> bool:
