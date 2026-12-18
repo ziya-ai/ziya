@@ -48,6 +48,10 @@ _INGESTED_GUARD = threading.Lock()
 _INGEST_LOCKS: Dict[tuple, threading.Lock] = {}
 
 
+# Formats an input may name for a file whose extension does not say one.
+INPUT_FORMATS = ("csv", "tsv", "json", "jsonl", "parquet")
+
+
 def _ingest_key(path: Path, record_path: str, conversation_id: Optional[str]) -> tuple:
     st = path.stat()
     return (conversation_id, str(path.resolve()), record_path or "", st.st_mtime_ns, st.st_size)
@@ -71,13 +75,13 @@ def _ingested_dataset(key: tuple) -> Optional[str]:
 
 
 def _register_path_once(path: Path, record_path: str, project_root: Optional[str],
-                        conversation_id: Optional[str]) -> str:
+                        conversation_id: Optional[str], fmt: Optional[str] = None) -> str:
     """Dataset id for a file input: an earlier ingest of the same unchanged
     file by this conversation, else a new one.  Two calls that arrive
     together for one file make one dataset; the second waits for the first.
     Raises ``dataset_store.DatasetError``."""
     from app.utils import dataset_store as ds
-    key = _ingest_key(path, record_path, conversation_id)
+    key = _ingest_key(path, record_path, conversation_id) + ((fmt,) if fmt else ())
     with _INGESTED_GUARD:
         lock = _INGEST_LOCKS.setdefault(key, threading.Lock())
     try:
@@ -85,7 +89,7 @@ def _register_path_once(path: Path, record_path: str, project_root: Optional[str
             dataset_id = _ingested_dataset(key)
             if dataset_id is None:
                 dataset_id = ds.register_dataset(
-                    path=path, record_path=record_path or None,
+                    path=path, record_path=record_path or None, format=fmt,
                     project_root=project_root, conversation_id=conversation_id)["id"]
                 with _INGESTED_GUARD:
                     _INGESTED[key] = dataset_id
@@ -100,15 +104,34 @@ def _register_path_once(path: Path, record_path: str, project_root: Optional[str
 
 def _resolve_inputs(
     sql: str,
-    inputs: Mapping[str, str],
+    inputs: Mapping[str, Any],
     resolve_path: Callable[[str], Path],
     project_root: Optional[str],
     conversation_id: Optional[str],
 ) -> tuple:
-    """Return ({alias: data file}, [lineage entries]).  Raises ValueError."""
+    """Return ({alias: data file}, [lineage entries]).  Raises ValueError.
+
+    An input is a string (a ds_ id, a path, a keyed dataset's name, an
+    entity set ``@name``) or ``{"path": ..., "format": ...}`` for a file
+    whose extension does not say how to read it (a job's ``.out``: 426 of
+    1,963 analyze failures in Task Card runs)."""
     from app.utils import dataset_store as ds
 
-    spec: Dict[str, str] = {str(k): str(v) for k, v in (inputs or {}).items()}
+    spec: Dict[str, str] = {}
+    formats: Dict[str, str] = {}
+    for k, v in (inputs or {}).items():
+        alias = str(k)
+        if not isinstance(v, Mapping):
+            spec[alias] = str(v)
+            continue
+        fmt = str(v.get("format") or "").lower()
+        if set(v) - {"path", "format"} or not v.get("path") or fmt not in INPUT_FORMATS:
+            raise ValueError(
+                f"Input {alias!r}: an input written as an object is "
+                '{"path": ..., "format": ...} with format one of '
+                f"{', '.join(INPUT_FORMATS)}. Any other input is a string: a ds_ id, a "
+                "path, a keyed dataset's name or an entity set '@name'.")
+        spec[alias], formats[alias] = str(v["path"]), fmt
     for did in _DS_IN_SQL_RE.findall(sql):
         if did not in spec and ds.is_valid_dataset_id(did):
             spec[did] = did
@@ -124,6 +147,9 @@ def _resolve_inputs(
     lineage: List[Dict[str, Any]] = []
     for alias, ref in spec.items():
         ref = ref.strip()
+        fmt = formats.get(alias)
+        if fmt and (ref in keyed_names or ref.startswith("@") or ds.is_valid_dataset_id(ref)):
+            raise ValueError(f"Input {alias!r}: format is for a file path; {ref!r} is not one.")
         if ref in keyed_names:
             from app.utils import dataset_keyed as K
             meta = K.find(project_root, ref)
@@ -172,11 +198,12 @@ def _resolve_inputs(
             # dataset of this project for that path (design/dataset-reuse.md
             # §4): found again by path, re-read only when the file changed.
             # One file used 1,377 times was ingested 1,377 times before.
-            if project_root and ds.in_place_format(path, None, None, record_path):
+            if project_root and ds.in_place_format(path, fmt, None, record_path):
                 from app.utils import dataset_refs as R
                 from app.utils.dataset_io import DatasetIOError
                 try:
-                    by_ref = R.for_input(project_root, path, conversation_id=conversation_id)
+                    by_ref = R.for_input(project_root, path, conversation_id=conversation_id,
+                                         format=fmt)
                 except DatasetIOError as e:
                     raise ValueError(f"Input {alias!r}: {e}") from None
                 files[alias] = _view_input(by_ref)
@@ -185,7 +212,8 @@ def _resolve_inputs(
             # A workbook or a JSON document is copied into the store first,
             # so it has an id and a describe.
             try:
-                dataset_id = _register_path_once(path, record_path, project_root, conversation_id)
+                dataset_id = _register_path_once(path, record_path, project_root,
+                                                 conversation_id, fmt)
             except ds.DatasetError as e:
                 raise ValueError(f"Input {alias!r}: {e}") from None
             entry = {"alias": alias, "id": dataset_id, "path": str(path)}

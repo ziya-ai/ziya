@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -25,6 +26,7 @@ from app.utils.dataset_io import (DatasetIOError, check_path, column_stats, conn
 from app.utils.logging_utils import logger
 
 MAX_CONVERSATIONS = 20
+IDENTITY_WAIT_S = 1.0
 
 
 class RefError(DatasetIOError):
@@ -39,6 +41,48 @@ def _store():
 def _identity_path(pk: str, real: str) -> Path:
     h = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()[:32]
     return _store().store_root() / "refs" / pk / h
+
+
+def _claim_identity(ident: Path, did: str) -> Tuple[str, bool]:
+    """Make ``ident`` hold ``did`` if no one holds it yet.  Returns the id it
+    holds and whether this call wrote it.
+
+    The id is written to a private file that is then hard-linked to
+    ``ident``: the link fails if ``ident`` exists, and a reader never sees
+    the file without its id.  (Created empty and then filled, a second
+    registration of the path could read '' in between.)"""
+    tmp = ident.with_name(f".{ident.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(did)
+        try:
+            os.link(tmp, ident)
+            return did, True
+        except FileExistsError:
+            pass
+        except OSError:
+            # No hard links on this filesystem: exclusive create, as before.
+            try:
+                fd2 = os.open(ident, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd2, "w", encoding="utf-8") as f:
+                    f.write(did)
+                return did, True
+            except FileExistsError:
+                pass
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    # Held by another registration.  One made without a hard link (above, or
+    # an older server sharing the store) may not have written its id yet.
+    deadline = time.monotonic() + IDENTITY_WAIT_S
+    while True:
+        held = ident.read_text(encoding="utf-8").strip()
+        if held or time.monotonic() >= deadline:
+            return held, False
+        time.sleep(0.01)
 
 
 def _sha256(path: Path) -> str:
@@ -142,14 +186,8 @@ def register(project_root: Any, path: Any, *, name: Optional[str] = None,
     pk = project_key(project_root)
     ident = _identity_path(pk, str(real))
     ident.parent.mkdir(parents=True, exist_ok=True)
-    did = ds.new_dataset_id()
-    try:
-        fd = os.open(ident, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(did)
-        created = True
-    except FileExistsError:
-        did = ident.read_text(encoding="utf-8").strip()
+    did, created = _claim_identity(ident, ds.new_dataset_id())
+    if not created:
         created = not (ds.store_root() / did / "meta.json").is_file()
     ddir = ds.store_root() / did
     ddir.mkdir(parents=True, exist_ok=True)

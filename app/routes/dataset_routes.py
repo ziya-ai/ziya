@@ -17,10 +17,15 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response
 
+from app.api.datasets_v1 import router as _v1_router
 from app.utils import dataset_store as ds
 from app.utils.display_executor import encode_json, run_for_display
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
+# The interface for spawned processes (design/dataset-reuse.md §11), before
+# the routes below so that /v1/... is matched ahead of /{dataset_id}.
+router.include_router(_v1_router)
+
 
 
 def _validate_id(dataset_id: str) -> str:

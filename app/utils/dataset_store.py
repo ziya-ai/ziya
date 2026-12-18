@@ -418,7 +418,8 @@ def unsupported_type_message(path: Path, ext: str) -> str:
            f"to read {path.name}. It looks like {looks}.")
     if fmt:
         msg += (f" Read it with dataset_register(path='{path}', format='{fmt}') and use "
-                "the ds_ id it returns (FROM ds_..., or as an analyze input).")
+                "the ds_ id it returns (FROM ds_..., or as an analyze input). In analyze, one "
+                f'call does it: write the input as {{"path": "{path}", "format": "{fmt}"}}.')
     else:
         msg += (" If it holds rows, convert or rename it to one of the extensions "
                 "below, or pass dataset_register its format (csv, tsv, json, jsonl or "
@@ -965,9 +966,20 @@ def _file_sha256(path: Path) -> str:
 
 def _write_meta(dataset_id: str, meta: Dict[str, Any]) -> None:
     path = _dataset_dir(dataset_id) / "meta.json"
-    tmp = path.with_name("meta.json.tmp")
-    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    # A temporary file per writer.  Two registrations of one path (jobs that
+    # declare the same output and exit together) write this record at once;
+    # with one shared name their bytes interleaved and the slower rename
+    # found the file already moved.
+    tmp = path.with_name(f".meta.json.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     # Keep the listing index in step (design/dataset-reuse.md, section 6).
     # It is derived: a failure here is repaired by the next reconcile.
     from app.utils import dataset_catalog

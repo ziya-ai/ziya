@@ -554,10 +554,12 @@ def _analyze_description() -> str:
 
 class AnalyzeInput(BaseModel):
     sql: str = Field(..., description="One read-only SELECT (or WITH ... SELECT), DuckDB dialect.")
-    inputs: Optional[Dict[str, str]] = Field(
+    inputs: Optional[Dict[str, Union[str, Dict[str, str]]]] = Field(
         None,
         description="{alias: dataset id (ds_...), file path, or entity set '@name' / '@name@vN' "
-                    "(one column `id`)}. Datasets named in the SQL by id need no entry.",
+                    "(one column `id`)}. A file whose extension does not say its format is "
+                    "{path: ..., format: csv|tsv|json|jsonl|parquet}. Datasets named in the SQL "
+                    "by id need no entry.",
     )
     name: Optional[str] = Field(None, description="Name for the result dataset.")
     max_inline_rows: int = Field(200, ge=0, le=1000, description="Return rows inline up to this many (and 32 KB).")

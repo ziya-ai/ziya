@@ -225,3 +225,69 @@ def test_a_later_pandas_that_raises_on_mixed_zones_falls_back_and_other_errors_p
     with pytest.raises(ValueError, match="Unknown datetime"):
         ds._to_datetime_mixed(["x"])
     assert calls == [False]
+
+
+# ── 4. one call for a file whose extension does not say its format ────────
+
+def test_an_input_with_a_format_reads_an_out_file_in_one_call(proj):
+    out = proj / "result.out"
+    out.write_text("door,n\nd1,3\nd2,5\n")
+    refused = _analyze(proj, "SELECT sum(n) AS n FROM t", {"t": str(out)})
+    assert refused.get("error"), refused
+    # The refusal gives the one-call form, and following it runs the query.
+    assert json.dumps({"path": str(out), "format": "csv"}) in refused["message"], refused["message"]
+    got = _analyze(proj, "SELECT sum(n) AS n FROM t", {"t": {"path": str(out), "format": "csv"}})
+    assert got.get("rows") == [{"n": 8}], got
+    # Read in place, as a .csv would be: asked again, it is the same dataset.
+    (src,) = got["lineage"]["inputs"]
+    again = _analyze(proj, "SELECT count(*) AS c FROM t", {"t": {"path": str(out), "format": "csv"}})
+    assert again["lineage"]["inputs"][0]["id"] == src["id"] and again["rows"] == [{"c": 2}]
+
+
+@pytest.mark.parametrize("bad", [
+    {"path": "x.out"}, {"path": "x.out", "format": "xml"}, {"format": "csv"},
+    {"path": "x.out", "format": "csv", "sheet": "a"},
+])
+def test_a_malformed_object_input_says_what_an_input_is(proj, bad):
+    r = _analyze(proj, "SELECT 1 FROM t", {"t": bad})
+    assert r.get("error") and '{"path": ..., "format": ...}' in r["message"], r
+
+
+def test_a_format_on_something_that_is_not_a_path_is_refused(proj):
+    did = ds.register_dataset(records=[{"a": 1}], project_root=str(proj))["id"]
+    r = _analyze(proj, "SELECT a FROM t", {"t": {"path": did, "format": "csv"}})
+    assert r.get("error") and "format is for a file path" in r["message"], r
+    assert _analyze(proj, "SELECT a FROM t", {"t": did})["rows"] == [{"a": 1}]
+
+
+# ── 5. a binder error that is a type the query did not expect ─────────────
+
+@pytest.mark.parametrize("sql,fix", [
+    ("SELECT sum(usd) AS s FROM t", "SELECT sum(TRY_CAST(usd AS DOUBLE)) AS s FROM t"),
+    ("SELECT count(*) AS s FROM t WHERE usd > 1", "SELECT count(*) AS s FROM t WHERE TRY_CAST(usd AS DOUBLE) > 1"),
+    ("SELECT count(*) AS s FROM t WHERE day LIKE '2026-01%'",
+     "SELECT count(*) AS s FROM t WHERE strftime(day, '%Y-%m') = '2026-01'"),
+    ("SELECT substr(day, 1, 7) AS s FROM t", "SELECT substr(CAST(day AS VARCHAR), 1, 7) AS s FROM t"),
+])
+def test_a_type_binder_error_names_the_cast_and_the_cast_runs(proj, sql, fix):
+    f = proj / "p.csv"
+    f.write_text('usd,day\n"1.5x",2026-01-02\n"2.5",2026-01-03\n')
+    r = _analyze(proj, sql, {"t": str(f)})
+    assert r.get("error"), r
+    hint = "TRY_CAST(col AS DOUBLE)" if "usd" in sql else "CAST(col AS VARCHAR)"
+    assert hint in r["message"], r["message"]
+    assert r["columns"]["t"] == {"usd": "VARCHAR", "day": "DATE"}       # the types are still listed
+    done = _analyze(proj, fix, {"t": str(f)})
+    assert not done.get("error") and done["rows"], done
+
+
+def test_other_binder_errors_get_no_cast_hint(proj):
+    from app.utils.analytics.engine import binder_hint
+    f = proj / "p.csv"
+    f.write_text("usd,day\n1.5,2026-01-02\n")
+    r = _analyze(proj, "SELECT nope FROM t", {"t": str(f)})
+    assert r.get("error") and "TRY_CAST" not in r["message"] and "CAST(col" not in r["message"], r
+    assert binder_hint('Binder Error: Referenced column "nope" not found in FROM clause!') is None
+    assert binder_hint("Binder Error: No function matches the given name and argument types "
+                       "'substr(VARCHAR, VARCHAR)'.") is None            # text into a text function
+

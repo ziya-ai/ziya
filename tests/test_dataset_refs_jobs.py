@@ -260,3 +260,83 @@ def test_the_hint_lists_each_files_columns_so_nothing_is_registered_to_see_them(
 def test_no_hint_when_everything_is_declared(root):
     (root / "a.csv").write_text("a\n1\n")
     assert J.output_hint(job_meta(root, [root / "a.csv"])) is None
+
+
+# ── concurrent registration of one path ───────────────────────────────────
+def _together(n, fn):
+    """Run fn(i) on n threads released at once; return results in order."""
+    import threading
+    out, gate = [None] * n, threading.Barrier(n)
+
+    def work(i):
+        gate.wait()
+        try:
+            out[i] = fn(i)
+        except Exception as e:  # noqa: BLE001 -- the assertion reports it
+            out[i] = e
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return out
+
+
+def test_jobs_exiting_together_with_one_declared_output_all_register_it(root):
+    """Each job's reaper thread registers its outputs, so jobs that declare
+    the same file and exit together write one meta.json at once.  The
+    writers shared ``meta.json.tmp``: the losers' rename found it gone (the
+    output was reported skipped) and interleaved writes left a record that
+    could not be parsed."""
+    for r in range(25):
+        f = root / f"shared_{r}.csv"
+        f.write_text("a,b\n" + "".join(f"{i},{i * 2}\n" for i in range(50)))
+        res = _together(8, lambda j: J.register_outputs(
+            job_meta(root, [f], job_id=f"job_s{r}_{j}"), exit_code=0))
+        assert [x["registration"] for x in res] == ["done"] * 8, res
+        assert [x["outputs_skipped"] for x in res] == [[]] * 8, f"round {r}: {res}"
+        ids = {d["id"] for x in res for d in x["datasets"]}
+        assert len(ids) == 1 and all(len(x["datasets"]) == 1 for x in res), f"round {r}: {ids}"
+        meta = ds.load_meta(ids.pop())
+        assert meta["row_count"] == 50 and meta["source"]["job_id"].startswith(f"job_s{r}_")
+        assert [p.name for p in (ds.store_root() / meta["id"]).iterdir()] == ["meta.json"]
+
+
+def test_an_identity_file_seen_before_its_id_is_written_is_waited_for(root):
+    """The identity file used to be created empty and filled afterwards; a
+    second registration reading it in between got the id '' and was refused."""
+    import threading
+    from app.utils.entity_sets import project_key
+    f = root / "late.csv"
+    f.write_text("a\n1\n")
+    ident = R._identity_path(project_key(str(root)), os.path.realpath(f))
+    ident.parent.mkdir(parents=True)
+    ident.write_text("")
+    did = ds.new_dataset_id()
+    t = threading.Timer(0.15, lambda: ident.write_text(did))
+    t.start()
+    try:
+        rec = R.register(str(root), str(f))
+    finally:
+        t.join()
+    assert rec["id"] == did and ds.load_meta(did)["row_count"] == 1
+
+
+def test_a_new_identity_file_never_exists_without_its_id(root, monkeypatch):
+    """Positive side of the test above: the creator publishes the identity
+    file already holding the id, and leaves no temporary file beside it."""
+    seen = []
+    real_link = os.link
+
+    def link(src, dst, *a, **kw):
+        seen.append(Path(src).read_text())
+        return real_link(src, dst, *a, **kw)
+    monkeypatch.setattr(os, "link", link)
+    f = root / "fresh.csv"
+    f.write_text("a\n1\n")
+    rec = R.register(str(root), str(f))
+    assert seen == [rec["id"]]
+    from app.utils.entity_sets import project_key
+    ident = R._identity_path(project_key(str(root)), os.path.realpath(f))
+    assert ident.read_text() == rec["id"]
+    assert [p.name for p in ident.parent.iterdir()] == [ident.name]

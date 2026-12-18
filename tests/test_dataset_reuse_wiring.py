@@ -210,11 +210,16 @@ def test_a_job_token_names_its_job_and_lasts_its_runtime(proj):
 def test_the_v1_route(proj):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from app.api.datasets_v1 import router
+    # Mounted by the dataset router, ahead of /{dataset_id}: no other module
+    # includes it, so the committed route cannot depend on app/server.py.
+    from app.routes.dataset_routes import router
     from app.utils.evidence import scope
     app = FastAPI()
     app.include_router(router)
     c = TestClient(app)
+    server = (Path(__file__).resolve().parent.parent / "app" / "server.py").read_text()
+    assert "datasets_v1" not in server, "app/server.py mounts the v1 router a second time"
+    assert c.get("/api/datasets/ds_0000000000000000").status_code == 404     # the id route still answers
     h = {scope.HEADER: scope.issue(str(proj), {"conversation_id": "c1"})}
     r = c.post("/api/datasets/v1/append", headers=h,
                json={"name": "t", "records": [{"k": 1}], "key": ["k"]})

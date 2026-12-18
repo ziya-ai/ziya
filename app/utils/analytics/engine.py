@@ -306,7 +306,8 @@ def _classify(exc: Exception, con, referenced: GuardResult,
                     f"DESCRIBE {_quote_ident(alias)}").fetchall()}
             except Exception:  # noqa: BLE001
                 pass
-        return AnalyticsError("binder", msg, columns)
+        hint = binder_hint(msg)
+        return AnalyticsError("binder", f"{msg}\n{hint}" if hint else msg, columns)
     if isinstance(exc, duckdb.PermissionException):
         return AnalyticsError("rejected", msg)
     if isinstance(exc, duckdb.ParserException):
@@ -314,6 +315,51 @@ def _classify(exc: Exception, con, referenced: GuardResult,
         if hint:
             return AnalyticsError("engine", f"{msg}\n{hint}")
     return AnalyticsError("engine", msg)
+
+
+_ARG_TYPES_RE = re.compile(
+    r"""argument types '([^'(]+)\(([^']*)\)'|function call "([^"(]+)\(([^"]*)\)\"""")
+_TEXT_FUNCTIONS = frozenset({
+    "~~", "~~*", "!~~", "!~~*", "like", "ilike", "substr", "substring", "length", "lower", "upper",
+    "strpos", "contains", "starts_with", "ends_with", "prefix", "suffix", "split_part", "left",
+    "right", "regexp_matches", "regexp_extract", "regexp_replace", "replace", "trim",
+})
+_TIME_TYPES = ("DATE", "TIMESTAMP", "TIME")
+
+
+def binder_hint(message: str) -> Optional[str]:
+    """What to do about a binder error that is a type the query did not expect.
+
+    A file is read with the types it holds: a quoted number is text, a date
+    column is a DATE.  Queries written for the old reader's types fail here
+    (66 of 110 on real files: .ziya/reader-validation-1215), and DuckDB's
+    "add explicit type casts" does not say which cast.  None for any other
+    binder error (an unknown column, an ambiguous name).
+    """
+    msg = message or ""
+    text_cast = ("The column is text, as the file holds it. For a number use "
+                 "TRY_CAST(col AS DOUBLE); for a time, TRY_CAST(col AS TIMESTAMP) (TIMESTAMPTZ "
+                 "when the value carries an offset). A value that does not convert becomes NULL.")
+    if "Cannot compare values of type" in msg and "VARCHAR" in msg:
+        return text_cast
+    m = _ARG_TYPES_RE.search(msg)
+    if not m:
+        return None
+    fn = (m.group(1) or m.group(3) or "").strip().lower()
+    args = [a.strip() for a in (m.group(2) or m.group(4) or "").split(",")]
+    first = args[0] if args else ""
+    if fn in _TEXT_FUNCTIONS:
+        if first.startswith(_TIME_TYPES):
+            return (f"The column is a {first}, not text. Compare it as a time (col >= DATE "
+                    "'2026-01-01' AND col < DATE '2026-02-01'), take a part of it with "
+                    "date_trunc('month', col) or strftime(col, '%Y-%m'), or write "
+                    "CAST(col AS VARCHAR) to treat it as text.")
+        if first and first not in ("VARCHAR", "STRING_LITERAL"):
+            return f"The column is a {first}, not text: write CAST(col AS VARCHAR) to treat it as text."
+        return None
+    if "VARCHAR" in args:
+        return text_cast
+    return None
 
 
 _NEAR_RE = re.compile(r'syntax error at or near "([^"]+)"')

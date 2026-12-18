@@ -16,7 +16,9 @@ from typing import Optional
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
-router = APIRouter(prefix="/api/datasets/v1", tags=["datasets"])
+# Included by app/routes/dataset_routes.py under its /api/datasets prefix,
+# ahead of /{dataset_id}, so "v1" is never read as an id.
+router = APIRouter(prefix="/v1", tags=["datasets"])
 
 
 async def _run(call: str, body, token: Optional[str], method: str) -> JSONResponse:
