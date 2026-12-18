@@ -361,6 +361,13 @@ class MCPManager:
         # Check explicit configuration
         if config.get("workspace_scoped") is not None:
             return config["workspace_scoped"]
+
+        # Installed from the MCP registry: such tools resolve relative paths
+        # against the subprocess cwd and refuse anything outside it, so one
+        # global instance started in the first project rejects every other
+        # project's files.
+        if config.get("registry_provider"):
+            return True
         
         # Auto-detect based on server name for known filesystem tools
         filesystem_keywords = ['workspace', 'search', 'filesystem', 'file', 'code', 'git']
