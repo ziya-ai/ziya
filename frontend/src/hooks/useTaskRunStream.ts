@@ -10,11 +10,12 @@
  *
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TaskRun } from '../types/task_run';
-import { getTaskRun } from '../services/taskRunApi';
+import { getTaskRun, type RunValidator } from '../services/taskRunApi';
 import { notifyRunStatusChanged } from './taskRunEvents';
 import { registerFlightGauge } from '../utils/flightRecorder';
+import { singleFlight } from '../utils/singleFlight';
 import {
   emptyLagStats, foldSample, formatLagStats, isLagProbeEnabled, LAG_LOG_EVERY,
 } from './streamLagProbe';
@@ -399,21 +400,30 @@ export function useTaskRunStream(
   const announcedRef = useRef<{ runId?: string; status?: string }>({});
 
 
-  const fetchOnce = useCallback(async () => {
-    if (!projectId || !runId) return;
-    try {
-      const r = await getTaskRun(projectId, runId);
-      // Guarded rather than unconditional: concurrent in-flight GETs resolve
-      // in completion order, so an unguarded setRun can regress the snapshot.
-      // Applied inside the updater so the comparison reads the CURRENT state
-      // — reading ``run`` from the closure would compare against whatever was
-      // current when this callback was created, which is the same race again.
-      if (mountedRef.current) {
-        setRun(prev => (shouldAcceptFetchedRun(prev, r, runId) ? r : prev));
+  // One snapshot request at a time per run, and the validator of the last
+  // body received.  Each refetch-type event used to start its own request
+  // for the whole record (9 MB for a long run), so a parallel fan-out
+  // finishing held that many copies at once.  A request made while one is
+  // running now asks for a single trailing one.  With the validator, a
+  // record that has not changed costs a 304 instead of a body.
+  const { load: fetchOnce, validator } = useMemo(() => {
+    const validator: RunValidator = { etag: null };
+    const load = singleFlight(async () => {
+      if (!projectId || !runId) return;
+      try {
+        const r = await getTaskRun(projectId, runId, validator);
+        // Guarded rather than unconditional: a request for a previous
+        // attempt can still resolve after the run id changed.  Applied
+        // inside the updater so the comparison reads the CURRENT state.
+        // A null is "unchanged since the last body".
+        if (r && mountedRef.current) {
+          setRun(prev => (shouldAcceptFetchedRun(prev, r, runId) ? r : prev));
+        }
+      } catch (e) {
+        if (mountedRef.current) setError(String(e));
       }
-    } catch (e) {
-      if (mountedRef.current) setError(String(e));
-    }
+    });
+    return { load, validator };
   }, [projectId, runId]);
 
   const clearLive = useCallback(() => setLive(EMPTY_LIVE), []);
@@ -468,6 +478,8 @@ export function useTaskRunStream(
     // again once the new run's snapshot lands.  The tile then shows a
     // frozen view of the new attempt until a full remount.
     setRun(null);
+    // The snapshot in state is gone, so the next answer must carry a body.
+    validator.etag = null;
     mountedRef.current = true;
     terminalFetchedRef.current = false;
     lagRef.current = emptyLagStats();
@@ -480,7 +492,7 @@ export function useTaskRunStream(
       if (mountedRef.current) setLoading(false);
     })();
     return () => { mountedRef.current = false; };
-  }, [projectId, runId, fetchOnce]);
+  }, [projectId, runId, fetchOnce, validator]);
 
   useEffect(() => {
     if (!projectId || !runId || !run) return;

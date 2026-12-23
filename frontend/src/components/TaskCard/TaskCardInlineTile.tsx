@@ -579,7 +579,7 @@ const LaunchedCardTile: React.FC<Props> = ({ binding, hideWhenTerminal = false }
   useEffect(() => {
     if (!projectId || !shownRunId) return;
     let cancelled = false;
-    getRunLineage(projectId, shownRunId)
+    getRunLineage(projectId, shownRunId, { light: true })
       .then(l => { if (!cancelled) setLineage(l); })
       .catch(() => { if (!cancelled) setLineage([]); });
     return () => { cancelled = true; };

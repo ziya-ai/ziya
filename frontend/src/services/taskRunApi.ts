@@ -150,11 +150,25 @@ export async function getCalleeContext(
   return res.json();
 }
 
+/** The validator of the last body received for one run.  Pass the same
+ *  object to each getTaskRun call for that run. */
+export interface RunValidator { etag: string | null }
+
+export async function getTaskRun(projectId: string, runId: string): Promise<TaskRun>;
+/** With a validator: null when the record has not changed since the body
+ *  the validator came with (the server answers 304 and sends no body). */
 export async function getTaskRun(
-  projectId: string, runId: string,
-): Promise<TaskRun> {
-  const res = await fetch(`${runsBase(projectId)}/${encodeURIComponent(runId)}`, { headers: projectHeaders() });
+  projectId: string, runId: string, validator: RunValidator,
+): Promise<TaskRun | null>;
+export async function getTaskRun(
+  projectId: string, runId: string, validator?: RunValidator,
+): Promise<TaskRun | null> {
+  const headers: Record<string, string> = { ...projectHeaders() };
+  if (validator?.etag) headers['If-None-Match'] = validator.etag;
+  const res = await fetch(`${runsBase(projectId)}/${encodeURIComponent(runId)}`, { headers });
+  if (validator && res.status === 304) return null;
   if (!res.ok) throw new Error(`getTaskRun ${runId} failed: ${res.status}`);
+  if (validator) validator.etag = res.headers?.get?.('ETag') ?? null;
   return res.json();
 }
 
@@ -470,12 +484,17 @@ export async function deleteTaskRun(
  * The tile collapses a lineage to one threaded tile showing the newest
  * attempt; this feeds the attempt rail that lists the rest.  Always
  * contains at least the requested run.
+ *
+ * light keeps block statuses and iteration summaries and leaves out
+ * artifacts and snapshots, which is all the rail reads.  Whole records
+ * were 9.4 MB for one two-attempt lineage.
  */
 export async function getRunLineage(
-  projectId: string, runId: string,
+  projectId: string, runId: string, opts?: { light?: boolean },
 ): Promise<TaskRun[]> {
   const res = await fetch(
-    `${runsBase(projectId)}/${encodeURIComponent(runId)}/lineage`,
+    `${runsBase(projectId)}/${encodeURIComponent(runId)}/lineage`
+      + (opts?.light ? '?light=true' : ''),
     { headers: projectHeaders() },
   );
   if (!res.ok) {

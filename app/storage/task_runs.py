@@ -344,7 +344,30 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
-    def list_lineage(self, root_run_id: str) -> List[TaskRun]:
+    def lineage_root(self, run_id: str) -> Optional[str]:
+        """The lineage a run belongs to, read from its head; None when there
+        is no such run."""
+        for head in self.list_heads():
+            if head.get("id") == run_id:
+                return head.get("root_run_id") or run_id
+        return None
+
+    @staticmethod
+    def _without_bodies(run: TaskRun) -> TaskRun:
+        """``run`` with block statuses and iteration summaries kept and
+        everything large dropped: artifacts, snapshots, the progress trail."""
+        states = {
+            bid: st.model_copy(update={"artifact": None})
+            for bid, st in (run.block_states or {}).items()
+        }
+        return run.model_copy(update={
+            "artifact": None, "block_states": states,
+            "resume_iteration_artifacts": {}, "progress_notes": [],
+            "card_snapshot": None, "call_snapshots": {},
+            "permissions_snapshot": None,
+        })
+
+    def list_lineage(self, root_run_id: str, light: bool = False) -> List[TaskRun]:
         """Every attempt sharing a lineage, oldest attempt first.
 
         Drives the tile's attempt rail.  Sorted by ``attempt`` rather
@@ -352,12 +375,36 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         if two attempts land in the same millisecond.  Falls back to
         matching the id itself, so a run written before lineage tracking
         (``root_run_id`` absent) still returns itself rather than nothing.
+
+        The members are found from the run heads and only their records
+        are read.  This used ``list()``, which parses every run of the
+        project: 2.3 s for a two-attempt lineage in a project with 365
+        runs.  ``light`` drops the artifacts and snapshots, which the rail
+        does not show (9.4 MB for those two attempts).
         """
-        out = [
-            r for r in self.list()
-            if (r.root_run_id or r.id) == root_run_id
-        ]
+        out: List[TaskRun] = []
+        for head in self.list_heads():
+            rid = head.get("id")
+            if not rid or (head.get("root_run_id") or rid) != root_run_id:
+                continue
+            try:
+                run = self.get(rid)
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Skipping corrupt task run {rid}: {e}")
+                continue
+            if run is not None:
+                out.append(self._without_bodies(run) if light else run)
         return sorted(out, key=lambda r: (r.attempt or 1, r.created_at))
+
+    def record_etag(self, run_id: str) -> Optional[str]:
+        """A validator for the current content of a run record; None when
+        there is no record.  Every writer replaces the file by rename, so
+        the stamp changes with every write."""
+        try:
+            st = self._run_file(run_id).stat()
+        except OSError:
+            return None
+        return f'"{st.st_mtime_ns:x}-{st.st_size:x}-{st.st_ino:x}"'
 
     def update_status(
         self, run_id: str, status: str,

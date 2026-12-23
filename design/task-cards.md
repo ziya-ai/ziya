@@ -537,7 +537,16 @@ patterns" view is a group-by over this field.
 Runs are observable via both REST and WebSocket.
 
 - `GET /task-runs/{id}` — full snapshot.  Always available.  Used on
-  reload and after reconnect.  Source of truth.
+  reload and after reconnect.  Source of truth.  Carries an `ETag` (the
+  record file's stamp); a request with a matching `If-None-Match` is
+  answered `304` without reading the record.  The tile's hook
+  (`useTaskRunStream`) sends it, and makes one snapshot request at a
+  time: a request asked for while one is running becomes a single
+  trailing request (`utils/singleFlight.ts`).
+- `GET /task-runs/{id}/lineage?light=true` — the attempts of a run's
+  lineage with block statuses and iteration summaries, without artifacts
+  or snapshots.  What the attempt rail reads.  The members are found
+  from the run heads; only their records are read.
 - `WS /ws/task-runs/{id}` — incremental events pushed during
   execution.  Follows the pattern in `app/agents/delegate_stream_relay.py`.
 - `GET /task-runs?summary=true` — every run of the project as its

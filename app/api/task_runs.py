@@ -13,7 +13,7 @@ under ``list_task_runs`` (2026-10-09).  Only handlers that genuinely await
 
 import time
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any
@@ -155,7 +155,7 @@ def get_callee_context(project_id: str, card_id: str):
 
 
 @router.get("/{run_id}/lineage", response_model=List[TaskRun])
-def get_run_lineage(project_id: str, run_id: str):
+def get_run_lineage(project_id: str, run_id: str, light: bool = Query(False)):
     """Every attempt in this run's lineage, oldest attempt first.
 
     A resume creates a new run and leaves the source intact, so a card
@@ -166,19 +166,36 @@ def get_run_lineage(project_id: str, run_id: str):
 
     Always contains at least the run itself, including for records
     written before lineage tracking existed.
+
+    ``light=true`` keeps each attempt's block statuses and iteration
+    summaries and drops artifacts and snapshots: what the attempt rail
+    shows.
     """
     storage = _get_storage(project_id)
-    run = storage.get(run_id)
-    if not run:
+    root = storage.lineage_root(run_id)
+    if root is None:
         raise HTTPException(status_code=404, detail="Task run not found")
-    return storage.list_lineage(run.root_run_id or run.id)
+    return storage.list_lineage(root, light=light)
 
 
 @router.get("/{run_id}", response_model=TaskRun)
-def get_task_run(project_id: str, run_id: str):
-    run = _get_storage(project_id).get(run_id)
+def get_task_run(project_id: str, run_id: str, request: Request, response: Response):
+    """One run, whole.
+
+    Carries an ``ETag`` for the record as stored.  A request whose
+    ``If-None-Match`` names it is answered 304 without reading the record:
+    a tile polls a live run every 15 s, and a paused run or one waiting on
+    a long tool call does not change between polls.
+    """
+    storage = _get_storage(project_id)
+    etag = storage.record_etag(run_id)
+    if etag and request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    run = storage.get(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Task run not found")
+    if etag:
+        response.headers["ETag"] = etag
     return run
 
 
