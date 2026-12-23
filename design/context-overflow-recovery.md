@@ -288,6 +288,18 @@ which spender dominates for them.
      three times a turn. Done for server-started turns too.
    - A span holding a body that an elided earlier result points at is not
      folded mid-turn.
+   - **Built 2026-12-13**: this turn's own results. The live list holds them
+     as provider tool-result blocks, not as rendered spans, so the fold had
+     nothing to take and the only move was shedding the newest ones. The
+     results the model has already replied after (those before the last
+     assistant message) are now kept whole in the retained-result store and
+     replaced by a stub naming a `tr-` handle (`_turn_results`, step kind
+     `fold_turn_results`), oldest first, after the fold and the tool move
+     and before any shed. Text results from 2,000 characters; needs
+     `tool_result_read` in the request. `tests/test_overflow_turn_results.py`.
+     **Not built**: the planner does not price it (`Inputs` has no figure for
+     it), so the card's projections omit it, and neither the held turn's
+     resume (`overflow_hold`) nor the unattended ladder applies it.
    - When folding is not enough on a person's turn, the results the refused
      request added are replaced by a stub and the model is told to fetch
      smaller pieces. **Interim**: the design gives a person the card at this

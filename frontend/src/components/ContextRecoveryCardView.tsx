@@ -61,6 +61,7 @@ const SPENDERS: { key: keyof RecoveryRecord['breakdown']; label: string; color: 
 
 const STEP_LABEL: Record<string, string> = {
     fold: 'Folded', tools_within_reach: 'Moved within reach', shed_results: 'Removed results',
+    fold_turn_results: 'Set aside results',
 };
 
 const CHOICE_LABEL: Record<string, string> = { mute: 'muting', files: 'removing files' };

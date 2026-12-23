@@ -128,3 +128,14 @@ describe('ContextRecoveryCardView', () => {
         expect(pct('recovery-resume-pct')).toBe('67%');
     });
 });
+
+describe('ContextRecoveryCardView: results set aside by an earlier recovery', () => {
+    it('names the step on the strip instead of showing its kind', () => {
+        const r = fileHeavy();
+        r.attempts = [{ iteration: 3, tokens: 1_100_000, outcome: 'refused', recovery: 'fold+fold_turn_results' }, ...r.attempts];
+        setup(r);
+        const strip = screen.getByTestId('recovery-tried');
+        expect(strip).toHaveTextContent('Folded, Set aside results');
+        expect(strip).not.toHaveTextContent('fold_turn_results');
+    });
+});
