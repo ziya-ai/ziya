@@ -11,7 +11,9 @@
  *
  * `loaded` counts every conversation with a non-empty message list, which
  * includes shells (a blank first and last message, conversationShell.ts);
- * `full` leaves the shells out.
+ * `full` leaves the shells out.  `blankFull` counts the ones in `full` that
+ * hold one or two messages with no text: a shell that lost its marker,
+ * which every write filter then treats as a complete conversation.
  */
 import type { GaugeValues } from './flightRecorder';
 
@@ -48,13 +50,16 @@ export function chatGaugeValues(
     streamingCount: number,
     streamedContent: ReadonlyMap<string, string>,
 ): GaugeValues {
-    let loaded = 0, full = 0, msgs = 0, chars = 0;
+    let loaded = 0, full = 0, blankFull = 0, msgs = 0, chars = 0;
     let largest = '';
     for (const c of conversations) {
         const m = c?.messages;
         if (!Array.isArray(m) || m.length === 0) continue;
         loaded++;
-        if (!c._isShell) full++;
+        if (!c._isShell) {
+            full++;
+            if (m.length <= 2 && m.every((x: any) => x && x.content === '')) blankFull++;
+        }
         msgs += m.length;
         for (const x of m) {
             if (typeof x?.content !== 'string') continue;
@@ -77,6 +82,7 @@ export function chatGaugeValues(
         textKB: kb(chars),
         streaming: streamingCount,
         full,
+        blankFull,
         maxMsgKB: kb(largest.length),
         maxMsgImgs: largest.length >= IMAGE_SCAN_MIN_CHARS ? occurrences(largest, INLINE_IMAGE) : 0,
         streamKB: kb(streamChars),

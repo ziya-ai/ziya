@@ -232,15 +232,23 @@ function publishDeath(storage: Storage, r: DeathReport): void {
         storage.setItem(CRASH_LOG_KEY, JSON.stringify(log));
     } catch { /* quota: the server copy below still lands */ }
     console.warn(`🧨 Previous page session ended abnormally — ${entry.message}\n${entry.stack}`);
-    try {
-        if (typeof fetch === 'function') {
-            void fetch('/api/debug/client-death', {
-                method: 'POST', keepalive: true,
+}
+
+/** Post the reports to the server, one at a time and without `keepalive`.
+ *  A browser allows 64 KiB of keepalive request bodies in flight at once
+ *  and a report is about 39 KB, so of several sent together only the first
+ *  was accepted.  The page has just loaded: nothing here has to outlive it. */
+async function postDeaths(reports: DeathReport[]): Promise<void> {
+    if (typeof fetch !== 'function') return;
+    for (const r of reports) {
+        try {
+            await fetch('/api/debug/client-death', {
+                method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(r),
-            }).catch(() => { /* server down: the local copy stands */ });
-        }
-    } catch { /* non-fatal */ }
+            });
+        } catch { /* server down: the local copy stands */ }
+    }
 }
 
 const heapNow = (): { used: number; limit: number } => {
@@ -337,6 +345,7 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
     });
     remove.forEach(k => { try { ls.removeItem(k); } catch { /* non-fatal */ } });
     reports.forEach(r => publishDeath(ls, r));
+    void postDeaths(reports);
 
     const t0 = Date.now();
     const rec: FlightRecord = {
