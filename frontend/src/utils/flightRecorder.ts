@@ -62,6 +62,12 @@ const LOCK_PREFIX = 'ziya-flight:';
 const CRASH_LOG_KEY = 'ZIYA_CRASH_LOG';
 /** Without the Web Locks API a silent record counts as dead after this. */
 const STALE_WITHOUT_LOCKS_MS = 10 * 60 * 1000;
+/** Another tab whose last written beat is newer than this is running,
+ *  whatever the lock query says.  Live tabs were reported dead on every
+ *  load of any other tab (one session 8 times in two days): their lock was
+ *  not in the other tab's query.  A hidden tab ticks once a minute, so its
+ *  beat can be a minute or two old. */
+export const BEAT_ALIVE_MS = 5 * 60 * 1000;
 /** Heap share at or above which a death is attributed to heap exhaustion. */
 const HEAP_EXHAUSTION_PCT = 70;
 
@@ -190,9 +196,9 @@ export function scanForDeaths(
         const self = rec.tabId === o.selfTabId;
         if (self && !o.selfOwned) continue;
         if (!self) {
-            const alive = o.heldLocks
+            const alive = o.now - rec.beat < BEAT_ALIVE_MS || (o.heldLocks
                 ? o.heldLocks.has(LOCK_PREFIX + rec.tabId)
-                : o.now - rec.beat < STALE_WITHOUT_LOCKS_MS;
+                : o.now - rec.beat < STALE_WITHOUT_LOCKS_MS);
             if (alive) continue;
         }
         if (!rec.ended) {
@@ -352,6 +358,7 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
     } catch { /* unsupported */ }
 
     let lastTick = t0;
+    let lastRecPut = t0;
     let ticks = 0;
     let lastSlow = t0 - SLOW_MS + 3 * FINE_MS;   // first gauge sample ~15 s in
     const tick = () => {
@@ -365,7 +372,13 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
         longTasks = 0; lastTick = now; rec.beat = now;
         ticks++;
         const nearLimit = rec.limit > 0 && (h / rec.limit) * 100 >= PERSIST_ALWAYS_PCT;
-        if (nearLimit || ticks % PERSIST_EVERY === 0) put(REC_PREFIX + tabId, rec);
+        // By time as well as by count: a hidden tab ticks once a minute, and
+        // every third tick left its beat three minutes old.
+        if (nearLimit || ticks % PERSIST_EVERY === 0
+            || now - lastRecPut >= PERSIST_EVERY * FINE_MS) {
+            put(REC_PREFIX + tabId, rec);
+            lastRecPut = now;
+        }
         if (now - lastSlow >= SLOW_MS) {
             lastSlow = now;
             slow.push({ t: now, h, dom: document.getElementsByTagName('*').length, g: readFlightGauges() });
@@ -379,7 +392,7 @@ async function boot(ls: Storage, ss: Storage): Promise<void> {
     window.addEventListener('pageshow', (e: PageTransitionEvent) => {
         if (e.persisted) { rec.ended = false; put(REC_PREFIX + tabId, rec); }
     });
-    (window as any).flightStatus = () => ({ tabId, persistOk, record: rec, slow, gauges: readFlightGauges() });
+    (window as any).flightStatus = () => ({ tabId, lockHeld: owned, persistOk, record: rec, slow, gauges: readFlightGauges() });
     // Freezes the page recovers from leave no death to report; see freezeWatch.ts.
     const report = (body: Record<string, unknown>) => {
         try {
