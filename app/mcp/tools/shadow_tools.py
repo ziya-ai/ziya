@@ -682,9 +682,12 @@ class ShadowSpawnTool(BaseMCPTool):
             return {"ok": False, "error": "bad_request", "message": "argv is required"}
         try:
             from app.shadow import client
-            sid = client.spawn_headless(argv, label=kwargs.get("label"), ceiling="gated",
-                                        spawned_by={"conversation_id": str(conv)},
-                                        idle_timeout_s=kwargs.get("idle_timeout_s"))
+            # Off the loop: the spawn waits for the host to announce its
+            # session id, then reaps the intermediate process.
+            sid = await asyncio.to_thread(
+                client.spawn_headless, argv, label=kwargs.get("label"), ceiling="gated",
+                spawned_by={"conversation_id": str(conv)},
+                idle_timeout_s=kwargs.get("idle_timeout_s"))
             # Implicit lease at spawn (§6.2) — the human already approved this tool call.
             entry = client.resolve_one(sid)
             resp = client.control_acquire(sid, str(conv), restriction="strict",

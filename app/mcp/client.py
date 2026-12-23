@@ -1927,8 +1927,10 @@ class MCPClient:
                     result["error"] = True
                     result["message"] = content_list[0].get("text", "Unknown error") if content_list else "Unknown error"
 
-                # Validate and sanitize the remote response
-                result = self._validate_and_clean_response(result)
+                # Validate and sanitize the remote response, off the loop:
+                # the validator scans the whole body (hidden characters,
+                # injection patterns).
+                result = await asyncio.to_thread(self._validate_and_clean_response, result)
 
                 # Sign the result
                 if not result.get("error"):
@@ -2020,8 +2022,8 @@ class MCPClient:
             if isinstance(result, dict) and result.get("error") and "validation" in str(result.get("message", "")).lower():
                 return result
             
-            # Validate and clean the response
-            result = self._validate_and_clean_response(result)
+            # Validate and clean the response (off the loop, as above)
+            result = await asyncio.to_thread(self._validate_and_clean_response, result)
             
             # SECURITY: Sign the result before returning
             # This prevents model hallucination by cryptographically verifying

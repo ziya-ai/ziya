@@ -1829,7 +1829,10 @@ class StreamingToolExecutor:
         # conversation_id keys the gate hysteresis: an opened gate stays open
         # for the conversation so the tool list (head of the cached prefix)
         # never flips back and busts every cache breakpoint.
-        _signals = detect_session_signals(
+        # Off the loop: the signals probe the shadow-session registry and the
+        # project's PDF index on disk.
+        _signals = await run_on_turn_executor(
+            detect_session_signals,
             messages=messages, project_root=project_root, conversation_id=conversation_id)
         all_tools, _gated = filter_tools_by_session(
             all_tools, _signals, keep=effective_tool_names(tool_allowlist) or None,

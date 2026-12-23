@@ -47,6 +47,7 @@ is sent every turn, the pre-gating behaviour).
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -159,17 +160,22 @@ def _pdf_relevant(messages: Optional[Iterable[Any]], project_root: Optional[str]
 
 _STICKY_MAX_CONVERSATIONS = 1024
 _sticky_open: "Dict[str, Set[str]]" = {}
+# The signals are detected on the turn pool, and the lanes of a fan-out share
+# one conversation id: without the lock two lanes each took the record out,
+# and the one that put it back last dropped the gate the other had opened.
+_sticky_lock = threading.Lock()
 
 
 def _remember_and_widen(conversation_id: Optional[str], signals: SessionSignals) -> SessionSignals:
     if not conversation_id:
         return signals
     now_open = {f for f in signals.__dataclass_fields__ if getattr(signals, f)}
-    prior = _sticky_open.pop(conversation_id, set())
-    merged = prior | now_open
-    _sticky_open[conversation_id] = merged  # re-insert: most recent last
-    while len(_sticky_open) > _STICKY_MAX_CONVERSATIONS:
-        _sticky_open.pop(next(iter(_sticky_open)))
+    with _sticky_lock:
+        prior = _sticky_open.pop(conversation_id, set())
+        merged = prior | now_open
+        _sticky_open[conversation_id] = merged  # re-insert: most recent last
+        while len(_sticky_open) > _STICKY_MAX_CONVERSATIONS:
+            _sticky_open.pop(next(iter(_sticky_open)))
     if merged == now_open:
         return signals
     return SessionSignals(**{f: (f in merged) for f in signals.__dataclass_fields__})
