@@ -28,6 +28,7 @@ import {
   hierarchySpecToPlotly,
 } from './plotlyPreprocessor';
 import { classifyColor, namedColorToHex, isDarkBackground, ensureReadableFill, lightChartSurface } from './chartTheme';
+import { importWithRetry } from '../../utils/lazyWithRetry';
 
 declare global {
   interface Window {
@@ -113,49 +114,45 @@ function isPlotlySpec(spec: any): boolean {
 }
 
 /**
- * Lazy-load Plotly with timeout protection and CDN fallback.
- * Mirrors the loading strategy in mermaidPlugin.ts.
+ * Lazy-load Plotly from the bundle.
+ *
+ * There is no CDN fallback and no time limit on the import.  The
+ * Content-Security-Policy (script-src 'self' plus jsdelivr) blocks
+ * cdn.plot.ly, so the fallback could only fail, and it reported "Failed to
+ * load Plotly from CDN" in place of the real cause.  The 5 s limit gave up
+ * on a 4.6 MB chunk that was still arriving; webpack's own chunk timeout
+ * rejects an import that never completes.  A failed load is forgotten, so
+ * the next render tries again: the rejected promise used to stay in
+ * window.__plotlyLoading and fail every Plotly diagram until a reload.
+ * Exported for unit testing.
  */
-async function loadPlotly(): Promise<any> {
+export async function loadPlotly(): Promise<any> {
   if (typeof window !== 'undefined' && window.__plotlyLoaded && window.Plotly) {
     return window.Plotly;
   }
   if (window.__plotlyLoading) return window.__plotlyLoading;
 
-  const importWithTimeout = (ms = 5000): Promise<any> => Promise.race([
-    import(/* webpackChunkName: "plotly" */ 'plotly.js-dist-min'),
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Plotly import timeout after ${ms}ms`)), ms)
-    ),
-  ]);
-
-  const loadFromCDN = (): Promise<any> => new Promise((resolve, reject) => {
-    console.warn('⚠️ PLOTLY-LOAD: Loading from CDN fallback');
-    if (window.Plotly?.newPlot) return resolve({ default: window.Plotly });
-    const script = document.createElement('script');
-    script.src = 'https://cdn.plot.ly/plotly-2.35.2.min.js';
-    script.onload = () => {
-      if (window.Plotly?.newPlot) resolve({ default: window.Plotly });
-      else reject(new Error('Plotly script loaded but window.Plotly unavailable'));
-    };
-    script.onerror = () => reject(new Error('Failed to load Plotly from CDN'));
-    document.head.appendChild(script);
-  });
-
-  window.__plotlyLoading = importWithTimeout(5000)
-    .catch(err => {
-      console.error('❌ PLOTLY-LOAD: Chunk import failed:', err.message);
-      return loadFromCDN();
-    })
-    .then(module => {
+  // A chunk missing after a rebuild is recovered by importWithRetry's one
+  // hard reload, as for every other lazy chunk; other errors are not retried
+  // here, the next render retries.
+  const loading: Promise<any> = importWithRetry<any>(
+    () => import(/* webpackChunkName: "plotly" */ 'plotly.js-dist-min'), 0)
+    .then((module: any) => {
       const Plotly = module.default || module;
       window.Plotly = Plotly;
       window.__plotlyLoaded = true;
       console.log('✅ PLOTLY-LOAD: Module loaded');
       return Plotly;
+    })
+    .catch((err: any) => {
+      if (window.__plotlyLoading === loading) window.__plotlyLoading = undefined;
+      const why = err?.message || String(err);
+      console.error('❌ PLOTLY-LOAD: Chunk import failed:', why);
+      throw new Error(`Plotly could not be loaded from the Ziya server: ${why}`);
     });
 
-  return window.__plotlyLoading;
+  window.__plotlyLoading = loading;
+  return loading;
 }
 
 /**
