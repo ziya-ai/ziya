@@ -1732,7 +1732,8 @@ class MCPManager:
         """Connect to a single MCP server."""
         try:
             logger.debug(f"Attempting to connect to MCP server: {server_name}")
-            logger.debug(f"  Server config: {client.server_config}")
+            from app.utils.mcp_config_redact import redact_server_config
+            logger.debug(f"  Server config: {redact_server_config(client.server_config)}")
             
             success = await client.connect()
             if success:

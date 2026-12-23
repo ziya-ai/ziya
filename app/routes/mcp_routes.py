@@ -1395,13 +1395,9 @@ async def toggle_server(request: ServerToggleRequest):
         # inline bearer token under config["auth"]["token"]. Logging the
         # raw dict at INFO level persists that token into any captured
         # stdout/log storage on every toggle call [PenPal #145, CWE-532].
-        raw_config = mcp_manager.server_configs.get(request.server_name)
-        if raw_config:
-            safe_config = {k: v for k, v in raw_config.items() if k != "auth"}
-            if "auth" in raw_config:
-                safe_config["auth"] = "<redacted>"
-        else:
-            safe_config = None
+        # Also env values, headers and an inline OAuth client secret.
+        from app.utils.mcp_config_redact import redact_server_config
+        safe_config = redact_server_config(mcp_manager.server_configs.get(request.server_name))
         logger.info(f"Server config for {request.server_name}: {safe_config}")
         
         # PenPal #131 [CWE-667] Race 1: perform the enable/disable RMW as a
