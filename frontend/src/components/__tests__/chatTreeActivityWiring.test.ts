@@ -45,5 +45,7 @@ describe('activity under a conversation reaches the sidebar', () => {
     const row = slice('if (flat.hiddenChildren && flat.hiddenChildrenOf) {', 'if (flat.chainFold) {');
     expect(row).toContain('data-testid="hidden-children-latest"');
     expect(row).toContain('formatRelativeShort(flat.hiddenLatest.at)');
+    // Once: 2026-12-11 the block was duplicated and the row read "↳ 2m ↳ 2m".
+    expect(row.split('data-testid="hidden-children-latest"').length - 1).toBe(1);
   });
 });

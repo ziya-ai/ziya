@@ -5126,13 +5126,6 @@ const MUIChatHistory = () => {
                           ↳ {formatRelativeShort(flat.hiddenLatest.at)}
                         </span>
                       )}
-                      {flat.hiddenLatest && (
-                        <span data-testid="hidden-children-latest"
-                          title={`Newest activity among them: “${flat.hiddenLatest.title || 'untitled'}”, ${formatAbsolute(flat.hiddenLatest.at)}`}
-                          style={{ marginLeft: 'auto', color: 'var(--z-text-faint)', fontVariantNumeric: 'tabular-nums' }}>
-                          ↳ {formatRelativeShort(flat.hiddenLatest.at)}
-                        </span>
-                      )}
                     </div>
                   );
                 }
