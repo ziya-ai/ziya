@@ -11,6 +11,10 @@ import threading
 import pytest
 
 from app.utils import document_extractor as de
+# Loaded before any test patches `de`: file_utils binds
+# extract_document_text / is_document_file by name at import, so a first
+# import during a monkeypatch would keep the fake for the whole session.
+import app.utils.file_utils  # noqa: F401
 from app.mcp.tools.fileio import FileReadTool
 
 
