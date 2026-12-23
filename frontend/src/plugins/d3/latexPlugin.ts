@@ -24,6 +24,7 @@
  */
 import { D3RenderPlugin } from '../../types/d3';
 import { escapeHtml } from '../../utils/htmlSanitize';
+import { stripSvgActiveContent } from '../../utils/domSanitize';
 import { applyLatexDarkTheme, sizeLatexSvg } from '../../utils/latexSvgTheme';
 import { LATEX_PROFILE_KEYS } from '../../constants/latexProfiles';
 
@@ -172,7 +173,9 @@ function mount(container: HTMLElement, artifact: RenderedArtifact, isDarkMode: b
         'width:100%;max-width:100%;overflow:auto;padding:0.75em;display:flex;justify-content:center;';
 
     if (artifact.fmt === 'svg') {
-        wrapper.innerHTML = artifact.payload;
+        // dvisvgm copies some TeX macro text verbatim into the SVG, so the
+        // payload is model-influenced: handlers and script URLs are removed.
+        wrapper.innerHTML = stripSvgActiveContent(artifact.payload);
         const svg = wrapper.querySelector('svg');
         if (svg) {
             // Size to the diagram's own dimensions, capped at the container.

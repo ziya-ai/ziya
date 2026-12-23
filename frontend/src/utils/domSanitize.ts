@@ -131,4 +131,92 @@ export function sanitizeMathMl(raw: string): string {
     }) as unknown as string;
 }
 
+
+// ---------------------------------------------------------------------------
+// Neutralisers for renderers that cannot go through a DOMPurify string
+// profile: a React href prop, an SVG mounted as-is, a diagram label handed to
+// a third-party renderer that inserts it as markup.
+// ---------------------------------------------------------------------------
+
+// Browsers drop ASCII whitespace and control characters while reading a URL
+// scheme ("java\tscript:" runs), so they are removed before the scheme is read.
+const _URL_NOISE = /[\u0000-\u0020\u007f-\u009f]/g;
+const _DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml)[;,]/;
+
+/** True for a URL that runs script when followed or loaded: javascript:,
+ * vbscript:, or a data: URL that is not an image. */
+export function isScriptUrl(raw: unknown): boolean {
+    if (typeof raw !== 'string') return false;
+    const v = raw.replace(_URL_NOISE, '').toLowerCase();
+    if (v.startsWith('javascript:') || v.startsWith('vbscript:')) return true;
+    if (v.startsWith('data:')) return !_DATA_IMAGE.test(v);
+    return false;
+}
+
+/** The href to give a markdown link: unchanged, or undefined when following
+ * it would run script.  React 18 does not block javascript: hrefs itself.
+ * Relative paths, #anchors, ziya:// and file:// links are left alone. */
+export function safeLinkHref(href: unknown): string | undefined {
+    if (typeof href !== 'string') return undefined;
+    return isScriptUrl(href) ? undefined : href;
+}
+
+const _SVG_DROP_TAGS = new Set(['script', 'foreignobject', 'iframe', 'object', 'embed']);
+const _SVG_ANIMATIONS = new Set(['set', 'animate', 'animatemotion', 'animatetransform']);
+const _URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction']);
+
+/** Remove the script-bearing parts of an element subtree, in place: script,
+ * foreignObject, iframe, object and embed elements; every on* attribute;
+ * href/src values that are script URLs; and animations that would write an
+ * href or a handler.  Geometry, <use> references, <style> and embedded fonts
+ * are untouched. */
+export function neutralizeSvgElement(root: Element): void {
+    const all = [root, ...Array.from(root.querySelectorAll('*'))];
+    for (const el of all) {
+        const tag = el.localName.toLowerCase();
+        if (el !== root && _SVG_DROP_TAGS.has(tag)) { el.remove(); continue; }
+        if (_SVG_ANIMATIONS.has(tag)) {
+            const target = (el.getAttribute('attributeName') || '').toLowerCase();
+            if (target.startsWith('on') || target.endsWith('href')) { el.remove(); continue; }
+        }
+        for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith('on')) el.removeAttribute(attr.name);
+            else if (_URL_ATTRS.has(name) && isScriptUrl(attr.value)) el.removeAttribute(attr.name);
+        }
+    }
+}
+
+/** SVG (or HTML) markup with neutralizeSvgElement applied.  The markup is
+ * parsed into an inert <template>, so nothing in it runs while it is read. */
+export function stripSvgActiveContent(markup: string): string {
+    if (typeof markup !== 'string' || markup === '') return '';
+    const tpl = document.createElement('template');
+    tpl.innerHTML = markup;
+    for (const el of Array.from(tpl.content.children)) {
+        if (_SVG_DROP_TAGS.has(el.localName.toLowerCase())) { el.remove(); continue; }
+        neutralizeSvgElement(el);
+    }
+    return tpl.innerHTML;
+}
+
+// Diagram labels (draw.io) use the formatting HTML of their editor: <font>,
+// <b>, <br>, styled <div>s.  DOMPurify's default HTML profile keeps all of
+// that and removes scripts, handlers and script URLs.  maxGraph asks for a
+// label on every repaint, so results are cached.
+const _labelCache = new Map<string, string>();
+const _LABEL_CACHE_MAX = 5000;
+
+/** A diagram label safe to insert as HTML.  A label with no '<' cannot
+ * contain markup and is returned unchanged. */
+export function sanitizeDiagramLabelHtml(raw: string): string {
+    if (typeof raw !== 'string' || !raw.includes('<')) return raw;
+    const hit = _labelCache.get(raw);
+    if (hit !== undefined) return hit;
+    const clean = DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } }) as unknown as string;
+    if (_labelCache.size >= _LABEL_CACHE_MAX) _labelCache.clear();
+    _labelCache.set(raw, clean);
+    return clean;
+}
+
 export default { sanitizeModelHtml, sanitizeMockupHtml, sanitizeMathMl };

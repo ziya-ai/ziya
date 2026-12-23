@@ -5,6 +5,7 @@ import { enhanceSVGVisibility, isLightBackground, calculateContrastRatio, hexToR
 import { zoomIn, zoomOut, resetZoom, storeOriginalViewBox } from '../../utils/zoomUtils';
 import { downloadSvg } from '../../utils/svgUtils';
 import { escapeHtml } from '../../utils/htmlSanitize';
+import { neutralizeSvgElement } from '../../utils/domSanitize';
 import { getZoomScript, getDownloadSvgScript } from '../../utils/popupScriptUtils';
 import { lightChartSurface } from './chartTheme';
 
@@ -1448,6 +1449,8 @@ export const graphvizPlugin: D3RenderPlugin = {
                 justify-content: center;
             `;
 
+            // DOT `URL=`/`href=` become SVG anchors: drop script URLs first.
+            neutralizeSvgElement(element as Element);
             // Add the SVG to the wrapper
             wrapper.appendChild(element);
 

@@ -2168,3 +2168,27 @@ export function absorbFacetParentFilters(spec: any): number {
   });
   return absorbed.size;
 }
+
+/**
+ * Keep only the `usermeta.embedOptions` keys a chart spec may set.
+ *
+ * vega-embed merges `spec.usermeta.embedOptions` over the options the caller
+ * passes, so a model-authored spec could turn `actions` back on, replace the
+ * expression evaluator, or set `sourceHeader`/`sourceFooter` markup
+ * (GHSA-fhjj-hhxx-xwpp, fixed in vega-embed 7.5.0).  The one key a spec has a
+ * use for here is `theme` (sanitizeThemeTokens already drops unknown themes);
+ * every other key is dropped.  The spec is copied, not mutated.
+ */
+export function restrictEmbedUsermeta<T>(spec: T): T {
+  const s: any = spec;
+  if (!s || typeof s !== 'object' || !s.usermeta || typeof s.usermeta !== 'object') return spec;
+  if (!('embedOptions' in s.usermeta)) return spec;
+  const eo = s.usermeta.embedOptions;
+  const usermeta: any = { ...s.usermeta };
+  if (eo && typeof eo === 'object' && typeof eo.theme === 'string') {
+    usermeta.embedOptions = { theme: eo.theme };
+  } else {
+    delete usermeta.embedOptions;
+  }
+  return { ...s, usermeta } as T;
+}

@@ -8,6 +8,7 @@
  */
 
 import { hexToRgb } from '../../utils/colorUtils';
+import { escapeHtml } from '../../utils/htmlSanitize';
 import { contrastRatio, ensureReadableFill, CHART_DARK_BG, chartSurface } from './chartTheme';
 import { escapeSequenceMessageSemicolons } from './mermaidSequenceSemicolons';
 import { withUnzoomedMeasureHost } from '../../utils/uiScale';
@@ -5024,7 +5025,7 @@ export function initMermaidEnhancer(): void {
             border-radius: 4px;
             overflow: auto;
             max-height: 300px;
-          "><code>${definition.replace(/</g, '<').replace(/>/g, '>')}</code></pre>
+          "><code>${escapeHtml(definition)}</code></pre>
         </div>
       </div>
     `;

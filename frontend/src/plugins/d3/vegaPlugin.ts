@@ -2,7 +2,7 @@ import { type EmbedOptions } from 'vega-embed';
 import { D3RenderPlugin } from '../../types/d3';
 import { getZoomScript } from '../../utils/popupScriptUtils';
 import { sanitizeVegaSpec } from './vegaGraphSanitizer';
-import { tolerantParseVegaSpec, KNOWN_VEGA_SCHEMES, reconcileThemeColors, reconcileNativeVegaTextInk } from './vegaRecovery';
+import { tolerantParseVegaSpec, KNOWN_VEGA_SCHEMES, reconcileThemeColors, reconcileNativeVegaTextInk, restrictEmbedUsermeta } from './vegaRecovery';
 import { classifyColor, isDarkBackground } from './chartTheme';
 
 /**
@@ -1943,7 +1943,7 @@ export const vegaPlugin: D3RenderPlugin = {
     );
 
     const result = await Promise.race([
-      vegaEmbed(renderDiv, vegaSpec, embedOptions),
+      vegaEmbed(renderDiv, restrictEmbedUsermeta(vegaSpec), embedOptions),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('Vega render timeout after 15 seconds')), 15000),
       ),

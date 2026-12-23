@@ -160,17 +160,9 @@ export const DiffLine = React.memo(({
 
                 if (!window.Prism || content.length <= 1) return;
 
-                // If already has Prism tokens, use as-is
-                if (content.includes('<span class="token')) {
-                    if (contentRef.current) {
-                        lastGoodRenderRef.current = content;
-                        setHighlighted(content);
-                        languageLoadedRef.current = true;
-                        contentRef.current.innerHTML = content;
-                    }
-                    setIsLoading(false);
-                    return;
-                }
+                // Diff text is raw source, never Prism output: a line that
+                // contains `<span class="token` (source of this very file,
+                // say) is highlighted like any other line, never inserted as HTML.
 
                 // Handle whitespace-only lines before any other processing
                 if (!content.trim()) {

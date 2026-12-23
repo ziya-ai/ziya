@@ -1,5 +1,6 @@
 import { listenMouseDrag } from '../../utils/mouseDrag';
 import { D3RenderPlugin } from '../../types/d3';
+import { sanitizeDiagramLabelHtml } from '../../utils/domSanitize';
 
 // Import maxGraph CSS for proper rendering
 import '@maxgraph/core/css/common.css';
@@ -2161,6 +2162,15 @@ const renderDrawIO = async (container: HTMLElement, _d3: any, spec: DrawIOSpec, 
             // Configure graph for read-only viewing
             graph.setEnabled(false); // Disable editing
             graph.setHtmlLabels(true); // Enable HTML labels for better text rendering
+            // An HTML label is inserted as markup by maxGraph (TextShape), and
+            // the labels come from model-authored XML: sanitize every label on
+            // its way to the renderer.  getLabel is the one accessor it uses.
+            const rawGetLabel = graph.getLabel.bind(graph);
+            (graph as any).getLabel = (cell: any) => {
+                const label = rawGetLabel(cell);
+                return typeof label === 'string' && graph.isHtmlLabel(cell)
+                    ? sanitizeDiagramLabelHtml(label) : label;
+            };
             graph.centerZoom = true;
             graph.setTooltips(true);
             graph.autoSizeCells = true; // Ensure labels are sized properly
@@ -5175,7 +5185,7 @@ const renderDrawIO = async (container: HTMLElement, _d3: any, spec: DrawIOSpec, 
                     color: ${isDarkMode ? '#ff7875' : '#cf1322'};
                 ">
                     <strong>DrawIO Rendering Error:</strong>
-                    <pre style="margin: 10px 0; white-space: pre-wrap;">${error instanceof Error ? error.message : 'Unknown error'}</pre>
+                    <pre style="margin: 10px 0; white-space: pre-wrap;">${escapeHtml(error instanceof Error ? error.message : 'Unknown error')}</pre>
                     <details>
                         <summary style="
                             cursor: pointer;

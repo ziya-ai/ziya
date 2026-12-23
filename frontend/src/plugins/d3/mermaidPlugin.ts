@@ -1279,7 +1279,11 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
             theme: isDarkMode ? 'dark' : 'default',
             look: 'classic',
             layout: MERMAID_LAYOUT_BY_TYPE[diagramType] ?? 'dagre',
-            securityLevel: 'loose',
+            // 'strict' runs mermaid's URL sanitiser on `click ... href` and a
+            // DOMPurify pass over the finished SVG.  HTML labels are treated
+            // the same as under 'loose' (scripts removed either way); 'loose'
+            // only adds `click ... call` callbacks, which this plugin never binds.
+            securityLevel: 'strict',
             // G-961e2c / D-425 (edge-count-over-500-refused-empty-svg): mermaid's
             // stock maxEdges=500 security cap makes any graph with more edges
             // return an empty SVG (a blank surface, not a legible diagram). We

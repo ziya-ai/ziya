@@ -27,7 +27,8 @@ import {
 } from '../utils/documentDownload';
 import { loadPrismLanguage, type PrismStatic } from '../utils/prismLoader';
 import { useTheme } from '../context/ThemeContext';
-import { sanitizeModelHtml, sanitizeMathMl } from '../utils/domSanitize';
+import { sanitizeModelHtml, sanitizeMathMl, safeLinkHref } from '../utils/domSanitize';
+import { escapeHtml } from '../utils/htmlSanitize';
 import { remediateInlineStyleContrast } from '../utils/inlineStyleContrast';
 import { coalesceInlineHtmlTokens } from '../utils/inlineHtmlCoalesce';
 import { detectFileOperationSyntax, renderFileOperationSafely } from '../utils/fileOperationParser';
@@ -947,8 +948,9 @@ const GenericToolBlock: React.FC<ToolBlockProps> = ({
         if (shouldRenderAsMarkdown && bodyShown) {
             const result = marked.parse(content, { breaks: true, gfm: true });
             if (typeof result === 'string') {
-                // Post-process HTML to add link styling for dark mode
-                let styledHtml = result;
+                // Tool results carry fetched pages, files and MCP payloads:
+                // sanitize before the (constant) dark-mode link styling is added.
+                let styledHtml = sanitizeModelHtml(result);
                 if (isDarkMode) {
                     // Add inline styles to links for dark mode readability
                     styledHtml = styledHtml.replace(
@@ -965,9 +967,8 @@ const GenericToolBlock: React.FC<ToolBlockProps> = ({
 
                 setRenderedHtml(styledHtml);
             } else {
-                result.then(setRenderedHtml);
                 result.then(html => {
-                    let styledHtml = html;
+                    let styledHtml = sanitizeModelHtml(html);
                     if (isDarkMode) {
                         styledHtml = styledHtml.replace(/<a href=/g, '<a style="color: #58a6ff; text-decoration: none;" onmouseover="this.style.color=\'#79c0ff\'; this.style.textDecoration=\'underline\';" onmouseout="this.style.color=\'#58a6ff\'; this.style.textDecoration=\'none\';" href=');
                     }
@@ -993,9 +994,9 @@ const GenericToolBlock: React.FC<ToolBlockProps> = ({
             // Use parseInline for header text to avoid block elements
             const result = marked.parseInline(headerText, { breaks: false, gfm: true });
             if (typeof result === 'string') {
-                setRenderedHeaderHtml(result);
+                setRenderedHeaderHtml(sanitizeModelHtml(result));
             } else {
-                result.then(setRenderedHeaderHtml);
+                result.then(h => setRenderedHeaderHtml(sanitizeModelHtml(h)));
             }
         } else {
             setRenderedHeaderHtml('');
@@ -4397,7 +4398,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ token, index, isStreaming 
 
         // If not loaded yet, or no content, return escaped text
         if (!isLanguageLoaded || !prismInstance || !codeToHighlight) {
-            return codeToHighlight.replace(/</g, '<').replace(/>/g, '>');
+            return escapeHtml(codeToHighlight);
         }
 
         // Get the grammar, fallback to plaintext if specific language not found
@@ -4406,7 +4407,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ token, index, isStreaming 
         if (!grammar) {
             console.warn(`Grammar not found for ${normalizedLang}, rendering plain text.`);
             // Fallback to basic escaping if even plaintext grammar is missing (shouldn't happen)
-            return codeToHighlight.replace(/</g, '<').replace(/>/g, '>');
+            return escapeHtml(codeToHighlight);
         }
 
         try {
@@ -4415,7 +4416,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ token, index, isStreaming 
         } catch (error) {
             console.warn(`Highlighting failed for language ${normalizedLang}:`, error);
             // Fallback to basic escaping on highlighting error
-            return codeToHighlight.replace(/</g, '<').replace(/>/g, '>');
+            return escapeHtml(codeToHighlight);
         }
     }, [normalizedLang, isLanguageLoaded, prismInstance]);
 
@@ -6242,7 +6243,7 @@ export const renderTokens = (tokens: (Tokens.Generic | TokenWithText)[], enableC
                         return <FilePathLink key={sk} path={linkedFilePath} title={linkToken.title ?? undefined}
                         >{renderTokens(linkToken.tokens || [], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig)}</FilePathLink>;
                     }
-                    return <a key={sk} href={linkToken.href}
+                    return <a key={sk} href={safeLinkHref(linkToken.href)}
                         className={isInAppLink ? 'ziya-link' : undefined}
                         title={linkToken.title ?? (isInAppLink ? 'Open in Ziya' : undefined)}
                     >{isInAppLink && '↪ '}{renderTokens(linkToken.tokens || [], enableCodeApply, isDarkMode, isSubRender, isStreaming, onOpenShellConfig)}</a>;

@@ -1,5 +1,6 @@
 import type { dia, shapes } from '@joint/core';
 import JSON5 from 'json5';
+import { escapeHtml } from '../../utils/htmlSanitize';
 
 import { D3RenderPlugin } from '../../types/d3';
 import { isDiagramDefinitionComplete } from '../../utils/diagramUtils';
@@ -3376,10 +3377,10 @@ export const jointPlugin: D3RenderPlugin = {
                     color: ${isDarkMode ? '#ff7875' : '#cf1322'};
                 ">
                     <strong>Joint.js Rendering Error:</strong>
-                    <p>${error instanceof Error ? error.message : 'Unknown error'}</p>
+                    <p>${escapeHtml(error instanceof Error ? error.message : 'Unknown error')}</p>
                     <details>
                         <summary>Show Definition</summary>
-                    <pre><code>${spec.definition || JSON.stringify(spec, null, 2)}</code></pre>
+                    <pre><code>${escapeHtml(spec.definition || JSON.stringify(spec, null, 2))}</code></pre>
                 </details>
             </div>
             `;

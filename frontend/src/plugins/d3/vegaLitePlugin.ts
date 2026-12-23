@@ -1,5 +1,6 @@
 import { type EmbedOptions } from 'vega-embed';
 import { D3RenderPlugin } from '../../types/d3';
+import { escapeHtml } from '../../utils/htmlSanitize';
 import { applyHeightFloor, applySizing, isCompositeSpec, resolveAutosize, resolveSpecWidth } from './vegaSizing';
 import { estimateChartWidthPx, fitNarrowConcatCellLegends, legendWidthPx, relocateOverflowingSideLegend, repairTinyLegendLabelLimits } from './vegaLegendPlacement';
 import { fixUnparsedDateFormatting } from './vegaDateExpr';
@@ -40,6 +41,7 @@ import {
   liftLowOpacityLightCategorical,
   sanitizeThemeTokens,
   fixBogusColorNameValues,
+  restrictEmbedUsermeta,
 } from './vegaRecovery';
 
 // SSRF hardening (PenPal #83, CWE-918). A Vega-Lite spec's `data.url`
@@ -1908,7 +1910,7 @@ export const vegaLitePlugin: D3RenderPlugin = {
                   font-size: 13px;
                   line-height: 1.45;
                   color: ${isDarkMode ? '#e6edf3' : '#24292f'};
-                "><code>${sourceDefinition}</code></pre>
+                "><code>${escapeHtml(sourceDefinition)}</code></pre>
                 <div style="margin-top: 12px; font-size: 13px; color: ${isDarkMode ? '#8b949e' : '#656d76'};">
                   <strong>Debug Info:</strong><br>
                   • Streaming: ${spec.isStreaming ? 'Yes' : 'No'}<br>
@@ -5979,7 +5981,7 @@ export const vegaLitePlugin: D3RenderPlugin = {
       console.info('🔧 VEGA-EMBED:', isVegaV5 ? 'Preserved $schema for Vega v5' : 'Removed $schema for compatibility');
 
       // Add timeout to detect hanging renders
-      const embedPromise = vegaEmbed(renderContainer, embedSpec, embedOptions);
+      const embedPromise = vegaEmbed(renderContainer, restrictEmbedUsermeta(embedSpec), embedOptions);
       const timeoutPromise = new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('Vega-Lite render timeout after 15 seconds')), 15000)
       );
@@ -6209,11 +6211,11 @@ export const vegaLitePlugin: D3RenderPlugin = {
             <div style="display:flex; align-items:baseline; gap:8px; margin-bottom:6px;">
               <span style="
                 display:inline-block; width:12px; height:12px; min-width:12px;
-                border-radius:3px; background:${swatchColor}; margin-top:3px;
+                border-radius:3px; background:${escapeHtml(String(swatchColor))}; margin-top:3px;
               "></span>
               <span>
-                <strong style="color:${isDarkMode ? '#eee' : '#222'}">${label}:</strong>
-                ${details}
+                <strong style="color:${isDarkMode ? '#eee' : '#222'}">${escapeHtml(String(label))}:</strong>
+                ${escapeHtml(details)}
               </span>
             </div>`;
         }).join('');
@@ -6544,6 +6546,9 @@ export const vegaLitePlugin: D3RenderPlugin = {
                     target.style.cssText = 'position:absolute;inset:0;visibility:hidden;';
                     container.appendChild(target);
 
+                    // vega-embed merges spec.usermeta.embedOptions over the options
+                    // below (GHSA-fhjj-hhxx-xwpp); the popup sets its own theme.
+                    if (vegaSpec && vegaSpec.usermeta) delete vegaSpec.usermeta.embedOptions;
                     import('https://cdn.jsdelivr.net/npm/vega-embed@6').then(vegaEmbedModule => {
                         const vegaEmbed = vegaEmbedModule.default || vegaEmbedModule;
                         return vegaEmbed(target, vegaSpec, {
@@ -6709,7 +6714,7 @@ ${svgData}`;
           color: ${isDarkMode ? '#58a6ff' : '#0366d6'};
           margin-bottom: 12px;
           font-size: 14px;
-        ">📊 Vega-Lite Specification:</div><code>${JSON.stringify(vegaSpec, null, 2)}</code>`;
+        ">📊 Vega-Lite Specification:</div><code>${escapeHtml(JSON.stringify(vegaSpec, null, 2))}</code>`;
 
           container.innerHTML = '';
           container.appendChild(sourceView);
@@ -6744,7 +6749,7 @@ ${svgData}`;
             const renderContainer = document.createElement('div');
             renderContainer.style.cssText = 'width: 100%; max-width: 100%; overflow: hidden; box-sizing: border-box;';
             container.appendChild(renderContainer);
-            vegaEmbed(renderContainer, vegaSpec, embedOptions);
+            vegaEmbed(renderContainer, restrictEmbedUsermeta(vegaSpec), embedOptions);
           }
           // Re-add the actions container
           container.insertBefore(actionsContainer, container.firstChild);
@@ -7051,7 +7056,7 @@ ${svgData}`;
         ">🔍 Debug Source</button>
       </div>
       <div style="margin-top: 10px; font-size: 12px; color: ${isDarkMode ? '#8b949e' : '#656d76'};">
-        Error: ${error instanceof Error ? error.message : String(error)}
+        Error: ${escapeHtml(error instanceof Error ? error.message : String(error))}
       </div>
     `;
 
@@ -7166,7 +7171,7 @@ ${svgData}`;
     ">
       <div style="margin-bottom: 15px;">
         <strong>Vega-Lite Rendering Error:</strong>
-        <p>${error.message || 'Unknown error'}</p>
+        <p>${escapeHtml(error.message || 'Unknown error')}</p>
       </div>
       
       <div style="margin-bottom: 15px;">
@@ -7284,7 +7289,7 @@ ${svgData}`;
           margin-bottom: 15px;
         ">
           <strong style="color: ${isDarkMode ? '#ff7875' : '#cf1322'};">Error Details:</strong><br>
-          <code style="color: ${isDarkMode ? '#ffa7cc' : '#d1242f'};">${error.message}</code>
+          <code style="color: ${isDarkMode ? '#ffa7cc' : '#d1242f'};">${escapeHtml(error.message)}</code>
         </div>
       ` : ''}
       
@@ -7318,7 +7323,7 @@ ${svgData}`;
           font-size: 13px;
           line-height: 1.45;
           color: ${isDarkMode ? '#e6edf3' : '#24292f'};
-        "><code>${sourceDefinition}</code></pre>
+        "><code>${escapeHtml(sourceDefinition)}</code></pre>
       </details>
     </div>
   `;
