@@ -930,6 +930,95 @@ export function selectVisibleLabels(
   return vis;
 }
 
+/** Sides a node label may be drawn on, in the order placeLabels tries them. */
+export type LabelSide = 'right' | 'left' | 'below' | 'above';
+export const FORCE_LABEL_SIDES: readonly LabelSide[] = ['right', 'left', 'below', 'above'];
+
+export interface LabelRect { x0: number; y0: number; x1: number; y1: number }
+
+/** Gap (user units) between a node's rim and its label. */
+const LABEL_GAP = 4;
+
+/**
+ * The box (user space) a label of estimated `width` occupies when drawn on
+ * `side` of a disc centred at (cx, cy) with radius `r`. Consistent with
+ * labelAttrsForSide: the right/left boxes span [baseline - fontSize, baseline]
+ * with the baseline 3 below the centre, as the original right-side box did.
+ */
+export function labelBoxForSide(
+  side: LabelSide, cx: number, cy: number, r: number, width: number, fontSize: number,
+): LabelRect {
+  switch (side) {
+    case 'left':
+      return { x0: cx - r - LABEL_GAP - width, y0: cy + 3 - fontSize, x1: cx - r - LABEL_GAP, y1: cy + 3 };
+    case 'below':
+      return { x0: cx - width / 2, y0: cy + r + LABEL_GAP, x1: cx + width / 2, y1: cy + r + LABEL_GAP + fontSize };
+    case 'above':
+      return { x0: cx - width / 2, y0: cy - r - LABEL_GAP - fontSize, x1: cx + width / 2, y1: cy - r - LABEL_GAP };
+    default:
+      return { x0: cx + r + LABEL_GAP, y0: cy + 3 - fontSize, x1: cx + r + LABEL_GAP + width, y1: cy + 3 };
+  }
+}
+
+/** The <text> x / y / text-anchor (relative to the node centre) for `side`. */
+export function labelAttrsForSide(
+  side: LabelSide, r: number, fontSize: number,
+): { x: number; y: number; anchor: 'start' | 'end' | 'middle' } {
+  switch (side) {
+    case 'left': return { x: -(r + LABEL_GAP), y: 3, anchor: 'end' };
+    case 'below': return { x: 0, y: r + LABEL_GAP + fontSize * 0.8, anchor: 'middle' };
+    case 'above': return { x: 0, y: -(r + LABEL_GAP) - fontSize * 0.2, anchor: 'middle' };
+    default: return { x: r + LABEL_GAP, y: 3, anchor: 'start' };
+  }
+}
+
+/**
+ * Choose a side for every node label, or null to hide it.
+ *
+ * selectVisibleLabels (D-093/D-395) had one candidate per label, the right side,
+ * so a node sitting just left of a larger node lost its label to that node's
+ * disc although the space on its other sides was empty (force-directed
+ * "Worker 2" left of "API"). Here labels are taken in priority order (larger
+ * nodes first, then index) and each is drawn on the first side in
+ * FORCE_LABEL_SIDES whose box overlaps no kept label, no OTHER node's disc,
+ * and lies inside `bounds` (the visible frame in user space, when given).
+ * Right is tried first, so every label the old declutter showed keeps its
+ * position. A label is hidden only when all four sides are blocked.
+ * Pure/testable.
+ */
+export function placeLabels(
+  labels: Array<{ cx: number; cy: number; r: number; width: number; priority: number }>,
+  fontSize: number,
+  bounds?: LabelRect | null,
+): Array<LabelSide | null> {
+  const out: Array<LabelSide | null> = new Array(labels.length).fill(null);
+  const discs: LabelRect[] = labels.map((l) => ({
+    x0: l.cx - l.r, y0: l.cy - l.r, x1: l.cx + l.r, y1: l.cy + l.r,
+  }));
+  const overlaps = (a: LabelRect, b: LabelRect) =>
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+  const inside = (a: LabelRect) => !bounds ||
+    (a.x0 >= bounds.x0 && a.y0 >= bounds.y0 && a.x1 <= bounds.x1 && a.y1 <= bounds.y1);
+  const order = labels
+    .map((_, i) => i)
+    .sort((a, b) => (labels[b].priority - labels[a].priority) || (a - b));
+  const shown: LabelRect[] = [];
+  for (const i of order) {
+    const l = labels[i];
+    if (![l.cx, l.cy, l.r, l.width].every(Number.isFinite)) continue;
+    for (const side of FORCE_LABEL_SIDES) {
+      const box = labelBoxForSide(side, l.cx, l.cy, l.r, l.width, fontSize);
+      if (!inside(box)) continue;
+      if (shown.some((s) => overlaps(box, s))) continue;
+      if (discs.some((d, j) => j !== i && overlaps(box, d))) continue;
+      out[i] = side;
+      shown.push(box);
+      break;
+    }
+  }
+  return out;
+}
+
 /**
  * Coerce an arbitrary value to a finite number, or return `undefined` when it
  * cannot be (non-numeric string, NaN, +/-Infinity, null, object). Numeric
@@ -1653,38 +1742,36 @@ export const forceDirectedPlugin: D3RenderPlugin = {
     link.attr('stroke-width', (d: any) => effectiveLinkStrokeWidth(Math.sqrt(d.value || 1), fit.k));
     selfLoop.attr('stroke-width', (d: any) => effectiveLinkStrokeWidth(Math.sqrt(d.value || 1), fit.k));
 
-    // Declutter overlapping labels (D-093): at density every label was drawn
-    // unconditionally, overprinting into an unreadable mat. Keep a label only
-    // when its box does not overlap an already-kept, higher-priority
-    // (larger-node) label; a hidden label keeps its hover <title>. A sparse
-    // graph has no overlaps and shows every label, so low-density output is
-    // unchanged. Boxes are built in the same user space the labels live in, so
-    // the overlap test is scale-invariant with the fit zoom. No geometry moves.
-    const declutterBoxes = nodes.map((d) => {
-      const rr = radiusOf(d);
-      const chars = Math.min(String(d.label || d.id).length, FORCE_MAX_LABEL_CHARS);
-      const x0 = (d.x as number) + rr + 4;
-      const y1 = (d.y as number) + 3;
-      return {
-        x0,
-        y0: y1 - appliedFont,
-        x1: x0 + chars * appliedFont * 0.6,
-        y1,
-        priority: rr,
-      };
-    });
-    // Disc bounding boxes (in the same user space as the label boxes) so the
-    // declutter can also hide a label overprinting an ADJACENT node's disc (D-395),
-    // not only another label. Uses the DRAWN (counter-scaled) radius so the test
-    // matches what is painted.
-    const discBoxes = nodes.map((d) => {
-      const rr = drawRadius(d);
-      const cx = d.x as number;
-      const cy = d.y as number;
-      return { x0: cx - rr, y0: cy - rr, x1: cx + rr, y1: cy + rr };
-    });
-    const labelVisible = selectVisibleLabels(declutterBoxes, discBoxes);
-    labelText.attr('display', (_d: any, i: number) => (labelVisible[i] ? null : 'none'));
+    // Label placement (D-093 declutter, D-395 disc avoidance). Each label is
+    // tried right of its node, then left, below and above, and drawn on the
+    // first side whose box overlaps no kept label and no other node's disc
+    // and stays inside the visible frame; only when every side is blocked is
+    // it hidden (its hover <title> remains). With the right side as the only
+    // candidate, a node just left of a bigger node lost its label although
+    // the space beside it was empty. Boxes use the DRAWN radius and applied
+    // font in the zoom group's user space; `visible` is the SVG frame mapped
+    // back through the fit transform, inset by the label halo.
+    const halo = 2 / fit.k;
+    const visible = {
+      x0: -fit.x / fit.k + halo,
+      y0: -fit.y / fit.k + halo,
+      x1: (frame.width - fit.x) / fit.k - halo,
+      y1: (frame.height - fit.y) / fit.k - halo,
+    };
+    const labelSides = placeLabels(nodes.map((d) => ({
+      cx: d.x as number,
+      cy: d.y as number,
+      r: drawRadius(d),
+      width: Math.min(String(d.label || d.id).length, FORCE_MAX_LABEL_CHARS) * appliedFont * 0.6,
+      priority: radiusOf(d),
+    })), appliedFont, visible);
+    const sideAttrs = (d: any, i: number) =>
+      labelAttrsForSide(labelSides[i] || 'right', drawRadius(d), appliedFont);
+    labelText
+      .attr('display', (_d: any, i: number) => (labelSides[i] ? null : 'none'))
+      .attr('x', (d: any, i: number) => sideAttrs(d, i).x)
+      .attr('y', (d: any, i: number) => sideAttrs(d, i).y)
+      .attr('text-anchor', (d: any, i: number) => sideAttrs(d, i).anchor);
 
     // Open / Source / Save, as on the other SVG plugins.  Guarded for the
     // unit tests that drive this render with a mock d3 and a bare {} container.
