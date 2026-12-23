@@ -323,8 +323,37 @@ def create_project(data: ProjectCreate):
                 ensure_project_dir(data.path)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
+    else:
+        # No directory given (the form marks it optional).  A project's path
+        # is its working directory everywhere -- X-Project-Root, the file
+        # tree, the write policy, _require_project_dir -- so a record with
+        # an empty path can never be opened.  Give it its own directory.
+        from ..utils.project_root_advice import (
+            ensure_project_dir, scratch_project_dir,
+        )
+        data.name = data.name or "Unnamed Project"
+        data.path = scratch_project_dir(data.name)
+        try:
+            ensure_project_dir(data.path)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     storage = get_project_storage()
     return storage.create(data)
+
+
+def _repair_pathless(storage: ProjectStorage, project: Project) -> Project:
+    """Give a project stored with an empty path (created before pathless
+    creation got a directory) one now, so it can be opened."""
+    if project.path:
+        return project
+    from ..utils.project_root_advice import ensure_project_dir, scratch_project_dir
+    path = scratch_project_dir(project.name)
+    try:
+        ensure_project_dir(path)
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return storage.update(project.id, ProjectUpdate(path=path)) or project
+
 
 @router.get("/{project_id}", response_model=Project)
 def get_project(project_id: str):
@@ -333,6 +362,7 @@ def get_project(project_id: str):
     project = storage.get(project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    project = _repair_pathless(storage, project)
     _require_project_dir(project)
     storage.touch(project_id)
     return project

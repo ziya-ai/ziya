@@ -592,8 +592,10 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
             // Save project root path if changed
             const currentProj = projects.find(p => p.id === settingsId);
             const trimmedPath = editProjectPath.trim();
-            if (currentProj && trimmedPath !== currentProj.path) {
-                await updateProject(settingsId, { path: trimmedPath || undefined });
+            // An empty field is not a path: every project needs a working
+            // directory, so clearing the field leaves the current one.
+            if (currentProj && trimmedPath && trimmedPath !== currentProj.path) {
+                await updateProject(settingsId, { path: trimmedPath });
                 // If this is the active project, notify the rest of the app
                 if (currentProject?.id === settingsId) {
                     (window as any).__ZIYA_CURRENT_PROJECT_PATH__ = trimmedPath;
@@ -685,11 +687,10 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
                         <strong>Project Root Path</strong>
                         <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>
                             The absolute filesystem path that serves as the working directory for this project.
-                            Leave empty for idea/scratch projects with no directory.
                         </div>
                         <Input.Group compact>
                             <Input
-                                placeholder="/path/to/project (optional)"
+                                placeholder="/path/to/project"
                                 value={editProjectPath}
                                 onChange={e => setEditProjectPath(e.target.value)}
                                 style={{ width: 'calc(100% - 80px)', fontFamily: 'monospace', fontSize: 12 }}
@@ -1380,7 +1381,7 @@ const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({ visible, onCl
 
                     <div style={{ marginBottom: 12 }}>
                         <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>
-                            Directory Path <span style={{ fontStyle: 'italic' }}>(optional — leave empty for idea/scratch projects)</span>
+                            Directory Path <span style={{ fontStyle: 'italic' }}>(optional — leave empty to create a folder under ~/ziya-projects)</span>
                         </div>
                         <Input.Group compact>
                             <Input

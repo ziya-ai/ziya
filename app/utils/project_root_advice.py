@@ -17,6 +17,7 @@ or name a better root; the first-run dialog shows the advice and lets the
 user choose.
 """
 import os
+import re
 from typing import Optional
 
 HOME = "home"
@@ -132,19 +133,41 @@ def _occupied(path: str) -> bool:
         return True
 
 
+def _free_dir(parent: str, base: str) -> str:
+    """``parent/base``, or ``base-2`` and so on when that name already holds
+    something (an empty directory counts as free)."""
+    candidate = os.path.join(parent, base)
+    suffix = 2
+    while _occupied(candidate) and suffix <= 100:
+        candidate = os.path.join(parent, f"{base}-{suffix}")
+        suffix += 1
+    return candidate
+
+
 def suggested_project_dir() -> str:
     """A directory under the home directory to offer for a first project.
 
     ``~/ziya-projects/my-project``, or ``my-project-2`` and so on when that
     name already holds something.  Nothing is created.
     """
-    parent = os.path.join(home_dir(), SUGGESTED_PARENT)
-    candidate = os.path.join(parent, SUGGESTED_NAME)
-    suffix = 2
-    while _occupied(candidate) and suffix <= 100:
-        candidate = os.path.join(parent, f"{SUGGESTED_NAME}-{suffix}")
-        suffix += 1
-    return candidate
+    return _free_dir(os.path.join(home_dir(), SUGGESTED_PARENT), SUGGESTED_NAME)
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+    return s[:60].rstrip("-") or SUGGESTED_NAME
+
+
+def scratch_project_dir(name: Optional[str]) -> str:
+    """The directory for a project created with no directory path:
+    ``~/ziya-projects/<slug of name>`` (``-2`` and so on when taken).
+
+    A project's path is its working directory everywhere (the
+    X-Project-Root header, the file tree, the write policy), so a project
+    with an empty path cannot be opened.  Nothing is created here; call
+    ``ensure_project_dir`` on the result.
+    """
+    return _free_dir(os.path.join(home_dir(), SUGGESTED_PARENT), _slug(name or ""))
 
 
 def ensure_project_dir(path: str) -> None:
