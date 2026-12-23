@@ -60,6 +60,21 @@ def payload_text_chars(*parts: Any) -> int:
             c = p.get('content')
             if c is not None:
                 stack.append(c)
+            # Google-native messages store turns under 'parts' with
+            # _function_call / _function_response entries instead of 'content'.
+            pts = p.get('parts')
+            if isinstance(pts, list):
+                stack.extend(pts)
+            fr = p.get('_function_response')
+            if isinstance(fr, dict):
+                resp = fr.get('response')
+                if isinstance(resp, dict) and resp.get('content') is not None:
+                    stack.append(resp.get('content'))
+            fc = p.get('_function_call')
+            if isinstance(fc, dict):
+                args = fc.get('args')
+                if isinstance(args, dict) and args:
+                    total += len(json.dumps(args))
         else:
             c = getattr(p, 'content', None)
             if c is not None:

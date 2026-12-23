@@ -553,6 +553,7 @@ ENDPOINT_DEFAULTS = {
             "top_p": {"min": 0.0, "max": 1.0, "default": 0.9},
         },
         "convert_system_message_to_human": True,
+        "supports_assistant_prefill": False,
         "enforce_size_limit": True,
         "max_request_size_mb": 10
     },

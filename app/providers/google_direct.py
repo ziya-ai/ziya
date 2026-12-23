@@ -8,6 +8,7 @@ StreamEvent output) into Google Gemini's generate_content_stream API.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -181,6 +182,7 @@ class GoogleDirectProvider(LLMProvider):
         self.thinking_level = thinking_level
         # Maps synthetic tool_use_id -> actual function name so
         # build_tool_result_message can reconstruct FunctionResponse.name.
+        self._tool_call_counter = 0
         self._tool_id_to_name: Dict[str, str] = {}
         # Map tool_use_id -> thought_signature bytes (Gemini 3+ requirement).
         # Gemini returns an opaque per-turn signature on the Part that carries
@@ -309,15 +311,76 @@ class GoogleDirectProvider(LLMProvider):
             # during streaming; fall back to the id itself if not found.
             fn_name = self._tool_id_to_name.get(tool_id, tool_id)
             content = tr["content"]
-            if not isinstance(content, str):
+            image_parts: List[Dict[str, str]] = []
+            if isinstance(content, list):
+                text_parts: List[str] = []
+                for blk in content:
+                    if isinstance(blk, str):
+                        text_parts.append(blk)
+                    elif isinstance(blk, dict):
+                        btype = blk.get("type")
+                        if btype == "text":
+                            text_parts.append(blk.get("text", ""))
+                        elif btype == "image":
+                            src = blk.get("source", {})
+                            if src.get("type") == "base64" and src.get("data"):
+                                image_parts.append({
+                                    "mime_type": src.get("media_type", "image/png"),
+                                    "data": src["data"],
+                                })
+                        elif btype == "image_url":
+                            url = blk.get("image_url", {}).get("url", "")
+                            if url.startswith("data:") and "," in url:
+                                header, data = url.split(",", 1)
+                                mime = header.split(":")[1].split(";")[0]
+                                image_parts.append({"mime_type": mime, "data": data})
+                content = "\n".join(text_parts)
+            elif not isinstance(content, str):
                 content = json.dumps(content)
-            parts.append({
-                "_function_response": {
-                    "name": fn_name,
-                    "response": {"content": content},
-                }
-            })
+            fr_entry: Dict[str, Any] = {
+                "name": fn_name,
+                "response": {"content": content},
+            }
+            if image_parts:
+                fr_entry["parts"] = image_parts
+                fr_entry["_tool_use_id"] = tool_id
+            parts.append({"_function_response": fr_entry})
         return {"role": "user", "parts": parts, "_google_native": True}
+
+    def supports_feature(self, feature_name: str) -> bool:
+        if feature_name == "image_tool_results":
+            return True
+        if feature_name == "thinking":
+            return bool(
+                self.thinking_level or (self.model_config or {}).get("supports_thinking")
+            )
+        return False
+
+    def measure_baseline_tokens(
+        self,
+        system_text: str,
+        tools: List[Dict[str, Any]],
+    ) -> Optional[int]:
+        """Measure system prompt + tool-schema tokens via Gemini's count_tokens API."""
+        try:
+            types = self._types
+            cfg_kwargs: Dict[str, Any] = {}
+            if system_text:
+                cfg_kwargs["system_instruction"] = system_text
+            if tools:
+                declarations = self._convert_tools(tools)
+                if declarations:
+                    cfg_kwargs["tools"] = [types.Tool(function_declarations=declarations)]
+            resp = self.client.models.count_tokens(
+                model=self.model_id,
+                contents="Hello",
+                config=types.CountTokensConfig(**cfg_kwargs) if cfg_kwargs else None,
+            )
+            total = getattr(resp, "total_tokens", None)
+            return int(total) if total is not None and int(total) > 0 else None
+        except Exception as e:
+            logger.debug(f"GoogleDirectProvider: count_tokens baseline probe failed: {e}")
+            return None
 
     @property
     def provider_name(self) -> str:
@@ -366,11 +429,17 @@ class GoogleDirectProvider(LLMProvider):
         mid = self.model_id.lower()
         # The family names the API surface: gemini-helium carries no
         # generation in its id but takes thinking_level like the rest.
-        if self.thinking_level and (
+        _valid_levels = {"MINIMAL", "LOW", "MEDIUM", "HIGH"}
+        _level_aliases = {"XHIGH": "HIGH", "MAX": "HIGH"}
+        req_effort = (config.thinking.effort or "").strip().upper() if config.thinking is not None else ""
+        req_effort = _level_aliases.get(req_effort, req_effort)
+        fallback_level = self.thinking_level.strip().upper() if self.thinking_level else ""
+        effective_level = req_effort if req_effort in _valid_levels else fallback_level
+        if effective_level and (
             "gemini-3" in mid or "gemini-4" in mid or "thinking" in mid
             or (self.model_config or {}).get("family") == "gemini-3"
         ):
-            thinking_kwargs["thinking_level"] = self.thinking_level.upper()
+            thinking_kwargs["thinking_level"] = effective_level
         if config.thinking is not None and (
             thinking_kwargs or self.model_config.get("supports_thinking")
         ):
@@ -383,9 +452,14 @@ class GoogleDirectProvider(LLMProvider):
             declarations = self._convert_tools(tools)
             if declarations:
                 google_tool = types.Tool(function_declarations=declarations)
+                fc_mode = (
+                    types.FunctionCallingConfigMode.NONE
+                    if config.tool_choice == "none"
+                    else types.FunctionCallingConfigMode.AUTO
+                )
                 gen_config_params["tool_config"] = types.ToolConfig(
                     function_calling_config=types.FunctionCallingConfig(
-                        mode=types.FunctionCallingConfigMode.AUTO
+                        mode=fc_mode
                     )
                 )
                 gen_config = types.GenerateContentConfig(**gen_config_params)
@@ -418,11 +492,28 @@ class GoogleDirectProvider(LLMProvider):
                         parts.append(types.Part(**part_kwargs))
                     elif "_function_response" in p:
                         fr = p["_function_response"]
+                        fr_kwargs: Dict[str, Any] = {
+                            "name": fr["name"],
+                            "response": fr.get("response", {}),
+                        }
+                        if fr.get("parts"):
+                            fr_parts = []
+                            for ip in fr["parts"]:
+                                raw_data = ip.get("data", "")
+                                blob_bytes = (
+                                    base64.b64decode(raw_data)
+                                    if isinstance(raw_data, str)
+                                    else raw_data
+                                )
+                                fr_parts.append(types.FunctionResponsePart(
+                                    inline_data=types.FunctionResponseBlob(
+                                        mime_type=ip.get("mime_type", "image/png"),
+                                        data=blob_bytes,
+                                    )
+                                ))
+                            fr_kwargs["parts"] = fr_parts
                         parts.append(types.Part(
-                            function_response=types.FunctionResponse(
-                                name=fr["name"],
-                                response=fr.get("response", {}),
-                            )
+                            function_response=types.FunctionResponse(**fr_kwargs)
                         ))
                     elif "text" in p:
                         parts.append({"text": p["text"]})
@@ -506,8 +597,9 @@ class GoogleDirectProvider(LLMProvider):
             config=gen_config,
         )
 
-        tool_index = 0
         last_usage = None
+        last_finish_reason = None
+        had_tool_calls = False
         # Carry any thought_signature seen on a thought/text part forward to the
         # next function_call part in the same stream.  Gemini thinking models may
         # place the signature on the preceding thought Part rather than directly
@@ -522,6 +614,11 @@ class GoogleDirectProvider(LLMProvider):
             um = getattr(chunk, "usage_metadata", None)
             if um is not None:
                 last_usage = um
+            candidates = getattr(chunk, "candidates", None)
+            if isinstance(candidates, (list, tuple)) and candidates:
+                fr = getattr(candidates[0], "finish_reason", None)
+                if fr is not None:
+                    last_finish_reason = fr
             if not chunk.parts:
                 continue
             for part in chunk.parts:
@@ -539,8 +636,10 @@ class GoogleDirectProvider(LLMProvider):
                     yield ThinkingDelta(content=part.text)
                 if hasattr(part, "function_call") and part.function_call:
                     fc = part.function_call
+                    tool_index = self._tool_call_counter
                     tool_id = f"google_tool_{tool_index}"
-                    tool_index += 1
+                    self._tool_call_counter += 1
+                    had_tool_calls = True
                     args = dict(fc.args) if hasattr(fc, "args") and fc.args else {}
                     self._tool_id_to_name[tool_id] = fc.name
                     # Use the signature from this Part directly if available;
@@ -552,13 +651,14 @@ class GoogleDirectProvider(LLMProvider):
                     if effective_sig:
                         self._tool_id_to_signature[tool_id] = effective_sig
                         pending_thought_signature = None  # consumed
-                    yield ToolUseStart(id=tool_id, name=fc.name, index=tool_index)
+                    ev_index = tool_index + 1
+                    yield ToolUseStart(id=tool_id, name=fc.name, index=ev_index)
                     if args:
                         yield ToolUseInput(
                             partial_json=json.dumps(args),
-                            index=tool_index,
+                            index=ev_index,
                         )
-                    yield ToolUseEnd(id=tool_id, name=fc.name, input=args, index=tool_index)
+                    yield ToolUseEnd(id=tool_id, name=fc.name, input=args, index=ev_index)
 
         if last_usage is not None:
             # Gemini's prompt_token_count already includes cached tokens, so
@@ -570,15 +670,32 @@ class GoogleDirectProvider(LLMProvider):
                     return 0
             prompt = _as_int(getattr(last_usage, "prompt_token_count", 0))
             cached = _as_int(getattr(last_usage, "cached_content_token_count", 0))
-            output = _as_int(getattr(last_usage, "candidates_token_count", 0))
+            candidates_out = _as_int(getattr(last_usage, "candidates_token_count", 0))
+            thoughts = _as_int(getattr(last_usage, "thoughts_token_count", 0))
             yield UsageEvent(
                 input_tokens=max(0, prompt - cached),
-                output_tokens=output,
+                output_tokens=candidates_out + thoughts,
                 cache_read_tokens=cached,
                 cache_write_tokens=0,  # Gemini implicit caching has no write counter
+                thinking_tokens=thoughts,
             )
 
-        yield StreamEnd(stop_reason="end_turn")
+        stop_reason = self._map_finish_reason(last_finish_reason, had_tool_calls)
+        yield StreamEnd(stop_reason=stop_reason)
+
+    @staticmethod
+    def _map_finish_reason(finish_reason: Any, had_tool_calls: bool) -> str:
+        name = getattr(finish_reason, "name", None) or (
+            str(finish_reason) if finish_reason is not None else ""
+        )
+        name = name.upper()
+        if "MAX_TOKENS" in name:
+            return "max_tokens"
+        if any(k in name for k in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION")):
+            return "refusal"
+        if had_tool_calls:
+            return "tool_use"
+        return "end_turn"
 
     # ------------------------------------------------------------------
     # Helpers

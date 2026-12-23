@@ -328,6 +328,51 @@ def _image_result_blocks(
     return found
 
 
+def _google_image_fr_blocks(
+    conversation: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Every Google-native ``_function_response`` dict still carrying image
+    ``parts``, in document (oldest-first) order."""
+    found: List[Dict[str, Any]] = []
+    for msg in conversation:
+        if not (isinstance(msg, dict) and msg.get("_google_native")):
+            continue
+        pts = msg.get("parts")
+        if not isinstance(pts, list):
+            continue
+        for part in pts:
+            if not isinstance(part, dict):
+                continue
+            fr = part.get("_function_response")
+            if isinstance(fr, dict) and fr.get("parts"):
+                found.append(fr)
+    return found
+
+
+def _google_fr_to_standard_blocks(fr: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Convert a Google-native ``_function_response`` with image ``parts``
+    into Anthropic-style content blocks for byte counting, stashing, and
+    summary formatting."""
+    blocks: List[Dict[str, Any]] = []
+    resp = fr.get("response")
+    if isinstance(resp, dict) and isinstance(resp.get("content"), str) and resp["content"]:
+        blocks.append({"type": "text", "text": resp["content"]})
+    for ip in fr.get("parts") or []:
+        if not isinstance(ip, dict):
+            continue
+        data = ip.get("data", "")
+        if data:
+            blocks.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": ip.get("mime_type", "image/png"),
+                    "data": data,
+                },
+            })
+    return blocks
+
+
 def compact_prior_image_results(
     conversation: List[Dict[str, Any]],
     keep_recent: int = 0,
@@ -362,31 +407,41 @@ def compact_prior_image_results(
     compacted.
     """
     blocks = _image_result_blocks(conversation)
-    if not blocks:
+    google_frs = _google_image_fr_blocks(conversation)
+    if not blocks and not google_frs:
         return 0
+
+    # Unified list of (kind, obj, tool_use_id, standard_blocks) in document order.
+    entries = [
+        ("anthropic", blk, blk.get("tool_use_id"), blk["content"])
+        for blk in blocks
+    ] + [
+        ("google", fr, fr.get("_tool_use_id"), _google_fr_to_standard_blocks(fr))
+        for fr in google_frs
+    ]
 
     keep: Set[int] = set()
     budget = max_bytes
     # Newest-first: the window is anchored at the present, not the past.
-    for blk in reversed(blocks):
+    for _, obj, _, std_blocks in reversed(entries):
         if len(keep) >= max(keep_recent, 0):
             break
-        cost = image_payload_bytes(blk.get("content"))
+        cost = image_payload_bytes(std_blocks)
         if budget is not None and cost > budget:
             break
-        keep.add(id(blk))
+        keep.add(id(obj))
         if budget is not None:
             budget -= cost
 
     if pinned_tool_use_ids:
         pins = set(pinned_tool_use_ids)
-        for blk in blocks:
-            if blk.get("tool_use_id") in pins:
-                keep.add(id(blk))
+        for _, obj, tid, _ in entries:
+            if tid in pins:
+                keep.add(id(obj))
 
     compacted = 0
-    for blk in blocks:
-        if id(blk) in keep:
+    for kind, obj, _, std_blocks in entries:
+        if id(obj) in keep:
             continue
         handle = None
         if recall_scope:
@@ -395,13 +450,22 @@ def compact_prior_image_results(
             # promises a lookup that would fail.
             from app.utils import image_recall
             handle = image_recall.stash(
-                blk["content"], scope=recall_scope,
-                label=image_blocks_to_text(blk["content"], "")[:120],
+                std_blocks, scope=recall_scope,
+                label=image_blocks_to_text(std_blocks, "")[:120],
             )
-        blk["content"] = image_blocks_to_text(
-            blk["content"],
+        summary = image_blocks_to_text(
+            std_blocks,
             notice=IMAGE_SEEN_PLACEHOLDER + recall_hint(handle),
         )
+        if kind == "anthropic":
+            obj["content"] = summary
+        else:
+            obj.pop("parts", None)
+            resp = obj.get("response")
+            if isinstance(resp, dict):
+                resp["content"] = summary
+            else:
+                obj["response"] = {"content": summary}
         compacted += 1
     return compacted
 
@@ -425,12 +489,21 @@ def image_result_counts(conversation: List[Dict[str, Any]]) -> Dict[int, int]:
     """Number of image-carrying tool_result blocks per message index."""
     counts: Dict[int, int] = {}
     for i, msg in enumerate(conversation):
-        mc = msg.get("content") if isinstance(msg, dict) else None
-        if not isinstance(mc, list):
+        if not isinstance(msg, dict):
             continue
-        n = sum(1 for blk in mc
-                if isinstance(blk, dict) and blk.get("type") == "tool_result"
-                and has_image_blocks(blk.get("content")))
+        n = 0
+        mc = msg.get("content")
+        if isinstance(mc, list):
+            n += sum(1 for blk in mc
+                     if isinstance(blk, dict) and blk.get("type") == "tool_result"
+                     and has_image_blocks(blk.get("content")))
+        if msg.get("_google_native") and isinstance(msg.get("parts"), list):
+            n += sum(
+                1 for part in msg["parts"]
+                if isinstance(part, dict)
+                and isinstance(part.get("_function_response"), dict)
+                and bool(part["_function_response"].get("parts"))
+            )
         if n:
             counts[i] = n
     return counts
