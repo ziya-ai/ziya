@@ -49,10 +49,13 @@ def _read(path: str) -> str:
 def _straggler_region() -> str:
     """The teardown recovery block, located by name rather than line number."""
     src = _read(EXECUTOR)
-    start = src.index("FEEDBACK_STRAGGLER")
+    # From the teardown drain that opens the block, not a fixed number of
+    # characters before the log line: one added line pushed the drain out of
+    # a 2000-character window.
+    start = src.rindex("_leftover = _drain_pending_feedback()", 0, src.index("FEEDBACK_STRAGGLER"))
     # The block ends at the autocompaction hook that follows it.
     end = src.index("Autocompaction hook", start)
-    return src[start - 2000:end]
+    return src[start:end]
 
 
 # ── backend: no re-enqueue ────────────────────────────────────────────────
@@ -104,7 +107,10 @@ def test_relay_still_breaks_on_stream_end():
     """The premise of the test above; if this changes, re-evaluate the design."""
     src = _read("app/server.py")
     idx = src.index("chunk.get('type') == 'stream_end'")
-    assert "break" in src[idx:idx + 120], (
+    # The branch itself, up to the next one, not a fixed-size slice: a comment
+    # added inside the branch pushed `break` out of a 120-character window.
+    branch = src[idx:src.index("elif chunk.get('type')", idx + 1)]
+    assert re.search(r"^\s*break\s*$", branch, re.M), (
         "relay no longer breaks on stream_end — teardown-emitted chunks may "
         "now be deliverable, so the backend could carry the recovery itself"
     )
@@ -116,7 +122,8 @@ def test_store_is_keyed_by_conversation():
     """A single slot silently discarded one conversation's text when another
     conversation sent feedback."""
     src = _read(STORE)
-    assert re.search(r"new Map<string,\s*string\[\]>\(\)", src), (
+    # Each retained entry is {id, text}: the id is what a delivery ack names.
+    assert re.search(r"new Map<string,\s*RetainedFeedback\[\]>\(\)", src), (
         "the retention store is not a per-conversation Map; a single slot "
         "loses one conversation's retained feedback as soon as feedback is "
         "sent in another"

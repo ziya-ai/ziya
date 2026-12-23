@@ -3230,7 +3230,10 @@ class StreamingToolExecutor:
                             logger.info(f"🔄 FEEDBACK_MONITOR: Captured interrupt for {conv_id}")
                         elif data.get('type') == 'tool_feedback':
                             msg = data.get('message', '')
-                            _pending_feedback.append({'type': 'feedback', 'message': msg})
+                            # The sender's id rides along so the delivery ack
+                            # can name the message instead of an 80-char preview.
+                            _pending_feedback.append({'type': 'feedback', 'message': msg,
+                                                      'feedback_id': data.get('feedback_id', '')})
                             logger.info(f"🔄 FEEDBACK_MONITOR: Captured feedback for {conv_id}: {msg[:60]}")
 
                             # Best-effort ack over every live socket for this
@@ -3280,7 +3283,8 @@ class StreamingToolExecutor:
         # inlined a substring scan, which drifted (one checked 'interrupt',
         # another didn't) and mis-fired on redirection like "stop reading that
         # file and check the tests instead".
-        from app.utils.feedback_directives import is_stop_directive, is_stop_feedback
+        from app.utils.feedback_directives import (
+            delivered_feedback_ids, is_stop_directive, is_stop_feedback)
 
         def _drain_pending_feedback() -> List[dict]:
             """Atomically drain all pending feedback messages."""
@@ -3844,6 +3848,7 @@ class StreamingToolExecutor:
                     yield track_yield({
                         'type': 'feedback_delivered',
                         'message': feedback_message[:80],
+                        'feedback_ids': delivered_feedback_ids(fb),
                     })
             
             # Log last 2 messages to debug conversation state
@@ -5797,15 +5802,16 @@ Please retry the tool call with valid JSON. Ensure:
                         # previously the only turn-ending path with no feedback
                         # check at all (see ASR: feedback loss investigation).
                         await asyncio.sleep(0)
-                        _halluc_fb = [
-                            fb.get('message', '') for fb in _drain_pending_feedback()
+                        _halluc_items = [
+                            fb for fb in _drain_pending_feedback()
                             if fb['type'] == 'feedback'
                         ]
-                        if not _halluc_fb:
-                            _halluc_fb = [
-                                fb.get('message', '') for fb in await _poll_for_feedback(self._FEEDBACK_GRACE_SECONDS)
+                        if not _halluc_items:
+                            _halluc_items = [
+                                fb for fb in await _poll_for_feedback(self._FEEDBACK_GRACE_SECONDS)
                                 if fb['type'] == 'feedback'
                             ]
+                        _halluc_fb = [fb.get('message', '') for fb in _halluc_items]
                         if _halluc_fb:
                             _combined_halluc_fb = ' '.join(_halluc_fb)
                             logger.info(f"🔄 PRE-END FEEDBACK (hallucination path): Processing {len(_halluc_fb)} feedback message(s) before stream end")
@@ -5819,7 +5825,7 @@ Please retry the tool call with valid JSON. Ensure:
                                 'type': 'text',
                                 'content': f"\n\n**📝 Feedback received:** {_combined_halluc_fb}\n\n"
                             })
-                            yield track_yield({'type': 'feedback_delivered', 'message': _combined_halluc_fb[:80]})
+                            yield track_yield({'type': 'feedback_delivered', 'message': _combined_halluc_fb[:80], 'feedback_ids': delivered_feedback_ids(_halluc_items)})
                             hallucination_retries = 0
                             continue
                         yield track_yield({
@@ -5923,7 +5929,7 @@ Please retry the tool call with valid JSON. Ensure:
                         logger.info(f"🔄 FEEDBACK_PRE_CONTINUE: Injecting feedback before next iteration: {fb_msg[:60]}")
                         conversation.append({"role": "user", "content": f"[User feedback]: {fb_msg}"})
                         yield track_yield({'type': 'text', 'content': f"\n\n**📝 Feedback received:** {fb_msg}\n\n"})
-                        yield track_yield({'type': 'feedback_delivered', 'message': fb_msg[:80]})
+                        yield track_yield({'type': 'feedback_delivered', 'message': fb_msg[:80], 'feedback_ids': delivered_feedback_ids(fb)})
 
                     logger.debug(f"🔍 CONTINUING_ROUND: Tool results added, model will continue in same stream (round {iteration + 1})")
                     # Yield heartbeat to flush stream before next iteration
@@ -6070,8 +6076,8 @@ Please retry the tool call with valid JSON. Ensure:
                     # items that are in the asyncio Queue but haven't been
                     # transferred to _pending_feedback yet.
                     await asyncio.sleep(0)
-                    pending_feedback_before_end = [
-                        fb.get('message', '') for fb in _drain_pending_feedback()
+                    _pre_end_items = [
+                        fb for fb in _drain_pending_feedback()
                         if fb['type'] == 'feedback'
                     ]
 
@@ -6083,11 +6089,12 @@ Please retry the tool call with valid JSON. Ensure:
                     # decision — a single fixed short sleep silently stranded
                     # feedback that arrived a beat late (see ASR: feedback
                     # loss investigation).
-                    if not pending_feedback_before_end:
-                        pending_feedback_before_end = [
-                            fb.get('message', '') for fb in await _poll_for_feedback(self._FEEDBACK_GRACE_SECONDS)
+                    if not _pre_end_items:
+                        _pre_end_items = [
+                            fb for fb in await _poll_for_feedback(self._FEEDBACK_GRACE_SECONDS)
                             if fb['type'] == 'feedback'
                         ]
+                    pending_feedback_before_end = [fb.get('message', '') for fb in _pre_end_items]
                     
                     # If we found pending feedback, deliver it before ending
                     if pending_feedback_before_end:
@@ -6126,6 +6133,7 @@ Please retry the tool call with valid JSON. Ensure:
                         yield track_yield({
                             'type': 'feedback_delivered',
                             'message': combined_feedback[:80],
+                            'feedback_ids': delivered_feedback_ids(_pre_end_items),
                         })
                         # Same as the diff-wait resume: the feedback notice
                         # cleared the spinner; the model call is next.
@@ -6817,8 +6825,8 @@ Please retry the tool call with valid JSON. Ensure:
                     logger.warning(
                         f"🔄 FEEDBACK_STRAGGLER: {len(_msgs)} feedback item(s) "
                         f"captured during turn teardown for {conversation_id}; "
-                        f"the composer auto-submits its retained copy as a new "
-                        f"turn."
+                        f"the browser's FeedbackRecoveryWatcher resubmits its "
+                        f"retained copy as a new turn."
                     )
                 # These used to be re-enqueued onto the conversation's feedback
                 # queue "for the next turn".  Nothing drains that queue until a
@@ -6826,7 +6834,8 @@ Please retry the tool call with valid JSON. Ensure:
                 # user was shown a "deferred to next turn" chip for feedback
                 # that was never going to arrive.  Emitting a chunk here does
                 # not help either: the SSE relay has already broken on
-                # stream_end.  The composer owns the recovery, and a re-enqueued
+                # stream_end.  The browser owns the recovery (FeedbackRecoveryWatcher,
+                # from the feedbackRetention store), and a re-enqueued
                 # copy would now be injected a SECOND time if another turn did
                 # start, so the item is deliberately dropped here.
         

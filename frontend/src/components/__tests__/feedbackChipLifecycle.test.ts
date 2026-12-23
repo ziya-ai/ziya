@@ -26,18 +26,21 @@ type Status = 'idle' | 'pending' | 'queued' | 'delivered' | 'resubmitting';
 
 /** Stand-in for the module-level feedbackRetention store, keyed per conversation. */
 class RetentionStub {
-    private retained = new Map<string, string[]>();
-    record(conversationId: string, text: string): void {
+    private retained = new Map<string, { id: string; text: string }[]>();
+    record(conversationId: string, text: string, id = ''): void {
         const existing = this.retained.get(conversationId);
-        if (existing) existing.push(text);
-        else this.retained.set(conversationId, [text]);
+        if (existing) existing.push({ id, text });
+        else this.retained.set(conversationId, [{ id, text }]);
     }
-    retire(conversationId: string, ackMessage: string): void {
-        const texts = this.retained.get(conversationId);
-        if (!texts) return;
-        const remaining = ackMessage.length >= 80
-            ? []
-            : texts.filter(t => !ackMessage.includes(t));
+    /** `ids` given: retire exactly those. Omitted (older backend): by text. */
+    retire(conversationId: string, ackMessage: string, ids?: string[]): void {
+        const entries = this.retained.get(conversationId);
+        if (!entries) return;
+        const remaining = ids
+            ? entries.filter(e => !(e.id && ids.includes(e.id)))
+            : ackMessage.length >= 80
+                ? []
+                : entries.filter(e => !ackMessage.includes(e.text));
         if (remaining.length === 0) this.retained.delete(conversationId);
         else this.retained.set(conversationId, remaining);
     }
@@ -45,7 +48,7 @@ class RetentionStub {
         return (this.retained.get(conversationId)?.length ?? 0) > 0;
     }
     peek(conversationId: string): string[] {
-        return [...(this.retained.get(conversationId) ?? [])];
+        return (this.retained.get(conversationId) ?? []).map(e => e.text);
     }
 }
 
@@ -63,10 +66,14 @@ class ChipSim {
     constructor(public viewing: string) { }
 
     /** sendToolFeedback, success branch */
-    send(text: string): void {
-        this.store.record(this.viewing, text);
+    send(text: string): string {
+        this.seq += 1;
+        const id = `fb-${this.seq}`;   // newFeedbackId()
+        this.store.record(this.viewing, text, id);
         this.status = 'queued';
+        return id;
     }
+    private seq = 0;
 
     /** WebSocket feedback_status ack (backend stamps conversation_id) */
     wsQueuedAck(convId: string | undefined): void {
@@ -75,10 +82,16 @@ class ChipSim {
     }
 
     /** SSE feedbackDelivered ack. Retirement keys off the ACK's conversation. */
-    deliveredAck(convId: string, message: string): void {
+    deliveredAck(convId: string, message: string, ids?: string[]): void {
         const ack = message.slice(0, 80); // executor caps at [:80]
-        this.store.retire(convId, ack);
+        this.store.retire(convId, ack, ids);   // ids = event.detail.feedbackIds
         if (convId === this.viewing) this.status = 'delivered';
+    }
+
+    /** The 4 s timer handleDelivered starts: settle on what is still waiting. */
+    deliveredTimeout(): void {
+        if (this.status !== 'delivered') return;
+        this.status = this.store.has(this.viewing) ? 'queued' : 'idle';
     }
 
     /** FEEDBACK_RESUBMITTED_EVENT from the watcher. */
@@ -221,6 +234,83 @@ describe('feedback chip: delivered ack retires the retained copy', () => {
         sim.send('for A');
         sim.deliveredAck('conv-B', 'for A');   // same text, different conversation
         expect(sim.store.peek('conv-A')).toEqual(['for A']);
+    });
+});
+
+describe('feedback chip: delivered ack that names ids', () => {
+    it('keeps a short message another delivered message contains', () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('ok');
+        const second = sim.send('look at the other index');
+        sim.deliveredAck('conv-A', 'look at the other index', [second]);
+        expect(sim.store.peek('conv-A')).toEqual(['ok']);
+        sim.deliveredTimeout();
+        expect(sim.status).toBe('queued');
+    });
+
+    it('a long delivered message leaves the rest of the queue', () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        const long = sim.send('x'.repeat(120));
+        sim.send('still waiting');
+        sim.deliveredAck('conv-A', 'x'.repeat(120), [long]);
+        expect(sim.store.peek('conv-A')).toEqual(['still waiting']);
+    });
+
+    it('an ack with no ids of ours shows delivered but retires nothing', () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('ok');
+        sim.deliveredAck('conv-A', 'looks ok to me', []);   // e.g. a task steer
+        expect(sim.store.peek('conv-A')).toEqual(['ok']);
+        sim.deliveredTimeout();
+        expect(sim.status).toBe('queued');
+    });
+});
+
+describe('feedback chip: after the delivered confirmation', () => {
+    it("returns to 'queued' when the ack retired only part of the queue", () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('first note');
+        sim.send('second note');
+        sim.send('third note');
+        sim.deliveredAck('conv-A', 'first note');
+        expect(sim.status).toBe('delivered');
+        sim.deliveredTimeout();
+        expect(sim.status).toBe('queued');
+        expect(sim.store.peek('conv-A')).toHaveLength(2);
+    });
+
+    it('goes idle when the ack retired everything', () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('only note');
+        sim.deliveredAck('conv-A', 'only note');
+        sim.deliveredTimeout();
+        expect(sim.status).toBe('idle');
+    });
+
+    it("does not wipe 'queued' set by feedback sent during the confirmation", () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('first note');
+        sim.deliveredAck('conv-A', 'first note');
+        sim.send('second note');          // within the 4 s window
+        expect(sim.status).toBe('queued');
+        sim.deliveredTimeout();
+        expect(sim.status).toBe('queued');
+    });
+
+    it('the legacy timer always went idle (the reported defect)', () => {
+        const sim = new ChipSim('conv-A');
+        sim.settle(true);
+        sim.send('first note');
+        sim.send('second note');
+        sim.deliveredAck('conv-A', 'first note');
+        sim.status = 'idle';               // setTimeout(() => setFeedbackStatus('idle'))
+        expect(sim.store.has('conv-A')).toBe(true);   // still waiting, chip blank
     });
 });
 

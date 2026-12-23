@@ -26,7 +26,47 @@ import {
     discardRetainedFeedback,
     EXECUTOR_ACK_CAP,
     __resetFeedbackRetentionForTests,
+    queuedChipLabel,
+    newFeedbackId,
+    subscribeFeedbackRetention,
+    retainedFeedbackCount,
 } from '../feedbackRetention';
+import * as fs from 'fs';
+import * as path from 'path';
+
+describe('queued chip label', () => {
+    beforeEach(() => __resetFeedbackRetentionForTests());
+
+    it('has no counter for zero or one queued item', () => {
+        expect(queuedChipLabel('conv-A')).toBe('📤 Queued — awaiting model…');
+        recordSentFeedback('conv-A', 'one');
+        expect(queuedChipLabel('conv-A')).toBe('📤 Queued — awaiting model…');
+    });
+
+    it('shows the count once more than one item is queued', () => {
+        recordSentFeedback('conv-A', 'one');
+        recordSentFeedback('conv-A', 'two');
+        recordSentFeedback('conv-A', 'three');
+        expect(queuedChipLabel('conv-A')).toBe('📤 Queued (3) — awaiting model…');
+    });
+
+    it('counts per conversation and follows delivery acks', () => {
+        recordSentFeedback('conv-A', 'one');
+        recordSentFeedback('conv-A', 'two');
+        recordSentFeedback('conv-A', 'three');
+        recordSentFeedback('conv-B', 'other');
+        expect(queuedChipLabel('conv-B')).not.toContain('(');
+        retireDeliveredFeedback('conv-A', 'one');
+        expect(queuedChipLabel('conv-A')).toContain('Queued (2)');
+    });
+
+    it('is what the composer chip renders', () => {
+        const src = fs.readFileSync(
+            path.join(__dirname, '../../components/SendChatContainer.tsx'), 'utf8');
+        expect(src).toMatch(/feedbackStatus === 'queued' \? queuedChipLabel\(currentConversationId\)/);
+        expect(src).not.toContain("'📤 Queued — awaiting model…'");
+    });
+});
 
 beforeEach(() => {
     __resetFeedbackRetentionForTests();
@@ -101,6 +141,119 @@ describe('retiring on a delivery ack', () => {
         recordSentFeedback('conv-A', 'alpha');
         retireDeliveredFeedback('conv-A', 'something else entirely');
         expect(peekRetainedFeedback('conv-A')).toEqual(['alpha']);
+    });
+});
+
+describe('retiring by feedback id', () => {
+    it('does not retire a short text contained in another delivered text (the lost "ok")', () => {
+        recordSentFeedback('conv-A', 'ok', 'fb-1');
+        recordSentFeedback('conv-A', 'look at the other index', 'fb-2');
+        retireDeliveredFeedback('conv-A', 'look at the other index', ['fb-2']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['ok']);
+    });
+
+    it('text matching DID retire it (the defect, on an ack without ids)', () => {
+        recordSentFeedback('conv-A', 'ok', 'fb-1');
+        recordSentFeedback('conv-A', 'look at the other index', 'fb-2');
+        retireDeliveredFeedback('conv-A', 'look at the other index');
+        expect(hasRetainedFeedback('conv-A')).toBe(false);
+    });
+
+    it('a long delivered message no longer clears the rest of the queue', () => {
+        const long = 'x'.repeat(200);
+        recordSentFeedback('conv-A', long, 'fb-1');
+        recordSentFeedback('conv-A', 'not delivered yet', 'fb-2');
+        retireDeliveredFeedback('conv-A', long.slice(0, EXECUTOR_ACK_CAP), ['fb-1']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['not delivered yet']);
+    });
+
+    it('retires every id of a batched ack', () => {
+        recordSentFeedback('conv-A', 'alpha', 'fb-1');
+        recordSentFeedback('conv-A', 'beta', 'fb-2');
+        recordSentFeedback('conv-A', 'gamma', 'fb-3');
+        retireDeliveredFeedback('conv-A', 'alpha beta', ['fb-1', 'fb-2']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['gamma']);
+    });
+
+    it('distinguishes two messages with the same text', () => {
+        recordSentFeedback('conv-A', 'again', 'fb-1');
+        recordSentFeedback('conv-A', 'again', 'fb-2');
+        retireDeliveredFeedback('conv-A', 'again', ['fb-1']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['again']);
+        expect(queuedChipLabel('conv-A')).not.toContain('(');
+    });
+
+    it('an empty id list retires nothing (feedback from another sender)', () => {
+        recordSentFeedback('conv-A', 'ok', 'fb-1');
+        // e.g. a chat_post or a task steer whose text happens to contain "ok"
+        retireDeliveredFeedback('conv-A', 'looks ok to me', []);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['ok']);
+    });
+
+    it('an id this window never sent retires nothing', () => {
+        recordSentFeedback('conv-A', 'ok', 'fb-1');
+        retireDeliveredFeedback('conv-A', 'ok', ['someone-elses-id']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['ok']);
+    });
+
+    it('stays within the ack\'s conversation', () => {
+        recordSentFeedback('conv-A', 'ok', 'fb-1');
+        retireDeliveredFeedback('conv-B', 'ok', ['fb-1']);
+        expect(peekRetainedFeedback('conv-A')).toEqual(['ok']);
+    });
+
+    it('take and peek still return plain texts in send order', () => {
+        recordSentFeedback('conv-A', 'first', 'fb-1');
+        recordSentFeedback('conv-A', 'second', 'fb-2');
+        expect(peekRetainedFeedback('conv-A')).toEqual(['first', 'second']);
+        expect(takeRetainedFeedback('conv-A')).toEqual(['first', 'second']);
+    });
+
+    it('mints distinct ids, including within one millisecond', () => {
+        const ids = new Set(Array.from({ length: 500 }, () => newFeedbackId()));
+        expect(ids.size).toBe(500);
+    });
+});
+
+describe('change notification', () => {
+    it('tells a subscriber about every change to the queue', () => {
+        const seen: number[] = [];
+        subscribeFeedbackRetention(() => seen.push(retainedFeedbackCount('conv-A')));
+        recordSentFeedback('conv-A', 'one', 'fb-1');
+        recordSentFeedback('conv-A', 'two', 'fb-2');
+        retireDeliveredFeedback('conv-A', 'one', ['fb-1']);
+        takeRetainedFeedback('conv-A');
+        expect(seen).toEqual([1, 2, 1, 0]);
+    });
+
+    it('is silent when nothing changed', () => {
+        recordSentFeedback('conv-A', 'one', 'fb-1');
+        const listener = jest.fn();
+        subscribeFeedbackRetention(listener);
+        retireDeliveredFeedback('conv-A', 'unrelated', ['not-held']);
+        retireDeliveredFeedback('conv-B', 'one', ['fb-1']);
+        takeRetainedFeedback('never-seen');
+        discardRetainedFeedback('never-seen');
+        recordSentFeedback('conv-A', '');
+        expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('notifies on discard, and stops after unsubscribe', () => {
+        recordSentFeedback('conv-A', 'one');
+        const listener = jest.fn();
+        const unsubscribe = subscribeFeedbackRetention(listener);
+        discardRetainedFeedback('conv-A');
+        expect(listener).toHaveBeenCalledTimes(1);
+        unsubscribe();
+        recordSentFeedback('conv-A', 'two');
+        expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it('is what the composer subscribes to', () => {
+        const src = fs.readFileSync(
+            path.join(__dirname, '../../components/SendChatContainer.tsx'), 'utf8');
+        expect(src).toMatch(
+            /useSyncExternalStore\(\s*subscribeFeedbackRetention,\s*\(\) => retainedFeedbackCount\(currentConversationId\)\)/);
     });
 });
 

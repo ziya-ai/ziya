@@ -142,7 +142,7 @@ class FeedbackWebSocket {
         return this.connectionPromise;
     }
 
-    sendFeedback(toolId: string, feedback: string): boolean {
+    sendFeedback(toolId: string, feedback: string, feedbackId?: string): boolean {
         // Guard against sending on closed/closing WebSocket. Returns false
         // when the message was NOT handed to the socket — callers must treat
         // that as delivery failure, not fire-and-forget.
@@ -155,7 +155,9 @@ class FeedbackWebSocket {
             type: 'tool_feedback',
             tool_id: toolId,
             message: feedback,
-            feedback_id: (window as any).__lastFeedbackId || Date.now().toString()
+            // The caller's id comes back in the feedback_delivered ack, which
+            // is how the retention store knows which message was delivered.
+            feedback_id: feedbackId || (window as any).__lastFeedbackId || Date.now().toString()
         }));
         console.log('🔄 FEEDBACK: Sent feedback:', feedback);
         return true;
@@ -2002,6 +2004,9 @@ export const sendPayload = async (
                         detail: {
                             message: unwrappedData.message,
                             conversationId,
+                            // Absent from an older backend: the store then
+                            // falls back to matching the text preview.
+                            feedbackIds: unwrappedData.feedback_ids,
                             timestamp: Date.now()
                         }
                     }));

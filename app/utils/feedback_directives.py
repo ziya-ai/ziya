@@ -78,6 +78,26 @@ def is_stop_directive(message: str) -> bool:
     return " ".join(tokens) in _STOP_PHRASES
 
 
+def delivered_feedback_ids(items) -> list:
+    """The ``feedback_id`` of each pending-feedback item an ack covers.
+
+    *items* is one drained item or a list of them.  The result goes in a
+    ``feedback_delivered`` chunk as ``feedback_ids``, so the sender retires
+    exactly the messages that were delivered.  The chunk's ``message`` is an
+    80-character preview and cannot identify them: matched as text, a short
+    message was retired by any longer one that contained it, and a long one
+    could not be matched at all.  Items without an id contribute nothing.
+    """
+    if isinstance(items, dict):
+        items = [items]
+    ids = []
+    for item in items or ():
+        fid = item.get("feedback_id") if isinstance(item, dict) else None
+        if fid is not None and str(fid) != "":
+            ids.append(str(fid))
+    return ids
+
+
 def is_stop_feedback(item: dict) -> bool:
     """True for a pending-feedback item that should end the turn.
 

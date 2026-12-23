@@ -1,7 +1,7 @@
 /**
  * SendChatContainer - Handles sending messages with context
  */
-import React, { useState, useRef, useCallback, useEffect, KeyboardEvent, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, KeyboardEvent, useMemo, useSyncExternalStore } from 'react';
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useScrollContext } from '../context/ScrollContext';
 import { useProject } from '../context/ProjectContext';
@@ -60,7 +60,11 @@ import { cancelTranscriptionJob, runTranscriptionJob } from '../utils/transcript
 import {
   recordSentFeedback,
   retireDeliveredFeedback,
+  newFeedbackId,
   hasRetainedFeedback,
+  retainedFeedbackCount,
+  subscribeFeedbackRetention,
+  queuedChipLabel,
   FEEDBACK_RESUBMITTED_EVENT,
 } from '../utils/feedbackRetention';
 
@@ -118,6 +122,9 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   // Conversation the status chip below the composer currently describes. The
   // chip is one shared slot, so a conversation switch must re-derive it.
   const feedbackChipConvRef = useRef<string | null>(null);
+  // The pending return from 'delivered' to queued/idle. One at a time: a
+  // second ack restarts it instead of being cut short by the first one's timer.
+  const deliveredTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Up/Down input-history browsing. `recalled` is the serialized text the
   // editor held when the entry was recalled; once the editor text differs
   // (the user edited it), browsing ends and arrows behave normally.
@@ -140,6 +147,13 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   // transcription job); a closure only holds the id it was created with.
   const liveConversationIdRef = useRef(currentConversationId);
   liveConversationIdRef.current = currentConversationId;
+
+  // The "Queued (N)" chip reads the retention store, which is not React
+  // state. Subscribing re-renders the composer whenever this conversation's
+  // queue changes, whatever changed it.
+  useSyncExternalStore(
+    subscribeFeedbackRetention,
+    () => retainedFeedbackCount(currentConversationId));
 
   useEffect(() => {
     historyNavRef.current = { index: null, recalled: '' };
@@ -269,17 +283,22 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
       // Gating the prune on the viewed conversation meant an ack arriving
       // while the user was looking elsewhere pruned nothing, so the turn-end
       // recovery re-sent feedback the model had already been given.
-      // The backend joins the whole drained batch into one injection, so an
-      // untruncated ack retires exactly the texts it names; a truncated one
-      // (>= 80 chars, the executor's cap) cannot be matched, so clear all —
-      // over-clearing loses a recovery, under-clearing duplicates a send.
+      // The ack names the delivered messages by id (feedbackIds), so exactly
+      // those are retired. Its 80-character text preview is used only when an
+      // older backend sends no ids.
       const ack: string = event.detail.message || '';
-      retireDeliveredFeedback(ackConvId, ack);
+      retireDeliveredFeedback(ackConvId, ack, event.detail.feedbackIds);
       // The chip is a single shared slot — only the viewed conversation lights it.
       if (ackConvId === currentConversationId) {
         setFeedbackStatus('delivered');
-        // Auto-clear after 4s
-        setTimeout(() => setFeedbackStatus('idle'), 4000);
+        // After 4s, settle on what is still waiting rather than always idle:
+        // an ack can retire only part of the queue, and feedback sent in the
+        // meantime has already moved the chip off 'delivered'.
+        if (deliveredTimerRef.current) clearTimeout(deliveredTimerRef.current);
+        deliveredTimerRef.current = setTimeout(() => setFeedbackStatus(prev => (
+          prev !== 'delivered' ? prev
+            : hasRetainedFeedback(liveConversationIdRef.current) ? 'queued' : 'idle'
+        )), 4000);
       }
     };
     document.addEventListener('feedbackDelivered', handleDelivered as unknown as EventListener);
@@ -1245,6 +1264,9 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
       // Use the global WebSocket if available
       const feedbackWebSocket = (window as any).feedbackWebSocket;
       let sent = false;
+      // One id for this message across both send attempts; the delivery ack
+      // returns it and the retention store retires by it.
+      const feedbackId = newFeedbackId();
       if (feedbackWebSocket) {
         const toolId = currentToolId || 'streaming_tool';
         // The singleton follows whichever conversation most recently started
@@ -1257,7 +1279,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
             console.warn('🔄 FEEDBACK: Rebind to current conversation failed:', e);
           }
         }
-        sent = feedbackWebSocket.sendFeedback(toolId, feedbackText) === true;
+        sent = feedbackWebSocket.sendFeedback(toolId, feedbackText, feedbackId) === true;
         if (!sent) {
           // The socket can die silently mid-stream (idle timeout, server
           // restart, reload race) — nothing tells the user until they try
@@ -1265,7 +1287,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
           try {
             await feedbackWebSocket.connect(currentConversationId);
             (window as any).feedbackWebSocketReady = true;
-            sent = feedbackWebSocket.sendFeedback(toolId, feedbackText) === true;
+            sent = feedbackWebSocket.sendFeedback(toolId, feedbackText, feedbackId) === true;
           } catch (reconnectErr) {
             console.error('🔄 FEEDBACK: Reconnect attempt failed:', reconnectErr);
           }
@@ -1277,7 +1299,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
         // consuming the text can resubmit it. Keyed rather than a single slot:
         // the slot this replaces was overwritten whenever feedback was sent in
         // a different conversation, discarding the first one's only copy.
-        recordSentFeedback(currentConversationId, feedbackText);
+        recordSentFeedback(currentConversationId, feedbackText, feedbackId);
         setFeedbackStatus('queued');
         console.log('🔄 FEEDBACK:', feedbackText);
 
@@ -1920,7 +1942,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
                   ? 'pulse 1.2s ease-in-out infinite' : 'none',
               }}>
                 {feedbackStatus === 'pending' ? '⏳ Sending…'
-                  : feedbackStatus === 'queued' ? '📤 Queued — awaiting model…'
+                  : feedbackStatus === 'queued' ? queuedChipLabel(currentConversationId)
                   : feedbackStatus === 'resubmitting' ? '↩️ Turn ended — sending as a new message'
                   : '✅ Delivered to model'}
               </span>

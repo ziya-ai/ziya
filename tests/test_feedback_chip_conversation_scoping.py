@@ -1,8 +1,10 @@
 """The feedback status chip must describe the conversation on screen.
 
-`feedbackStatus` and `pendingFeedbackRef` are single slots on one
-SendChatContainer instance shared by every conversation — the component is not
-remounted per conversation.  Two defects came out of that:
+`feedbackStatus` is a single slot on one SendChatContainer instance shared by
+every conversation — the component is not remounted per conversation.  The
+texts themselves live in the per-conversation retention store
+(frontend/src/utils/feedbackRetention.ts) and recovery lives in
+FeedbackRecoveryWatcher; the composer only presents.  Defects this file pins:
 
   * The only reset (`setFeedbackStatus('idle')`) required
     `!isCurrentlyStreaming`, so switching into a conversation that WAS
@@ -12,6 +14,9 @@ remounted per conversation.  Two defects came out of that:
   * The delivered-ack prune was gated on the VIEWED conversation, so an ack
     arriving while the user was looking elsewhere pruned nothing and the
     turn-end recovery re-sent feedback the model had already been given.
+  * The "delivered" chip always went idle after 4 s, even when the ack retired
+    only part of the queue, so the "Queued (N)" counter vanished while items
+    were still waiting.
 
 These tests pin the guards at the seams: the effect must re-derive the chip on
 a conversation switch, the prune must key off the ack's conversation, and the
@@ -23,6 +28,7 @@ frontend/src/components/__tests__/feedbackChipLifecycle.test.ts.
 import re
 
 COMPOSER = "frontend/src/components/SendChatContainer.tsx"
+WATCHER = "frontend/src/components/FeedbackRecoveryWatcher.tsx"
 EXECUTOR = "app/streaming_tool_executor.py"
 
 
@@ -30,9 +36,9 @@ def _composer() -> str:
     return open(COMPOSER).read()
 
 
-def _turn_end_effect(src: str) -> str:
-    """The [isCurrentlyStreaming, currentConversationId] effect, by content."""
-    start = src.index("const stranded = pendingFeedbackRef.current;")
+def _chip_effect(src: str) -> str:
+    """The [isCurrentlyStreaming, currentConversationId] chip effect, by content."""
+    start = src.index("const retainedHere = hasRetainedFeedback(")
     end = src.index("[isCurrentlyStreaming, currentConversationId]", start)
     return src[start:end]
 
@@ -50,9 +56,9 @@ def test_effect_tracks_which_conversation_the_chip_describes():
         "nothing records which conversation the status chip currently "
         "describes, so a switch cannot tell a stale chip from a live one"
     )
-    effect = _turn_end_effect(src)
+    effect = _chip_effect(src)
     assert "feedbackChipConvRef.current !== currentConversationId" in effect, (
-        "the turn-end effect does not detect a conversation switch"
+        "the chip effect does not detect a conversation switch"
     )
 
 
@@ -62,7 +68,7 @@ def test_reset_is_not_gated_solely_on_not_streaming():
     `if (!isCurrentlyStreaming && ...)` as the ONLY reset means switching into
     a streaming conversation can never clear another conversation's chip.
     """
-    effect = _turn_end_effect(_composer())
+    effect = _chip_effect(_composer())
     assert re.search(r"if \(switched \|\|", effect), (
         "the chip reset still requires !isCurrentlyStreaming, so switching "
         "into a streaming conversation leaves the previous conversation's "
@@ -70,28 +76,50 @@ def test_reset_is_not_gated_solely_on_not_streaming():
     )
 
 
-def test_stranded_check_is_scoped_before_it_suppresses_the_reset():
+def test_retained_check_is_scoped_to_the_viewed_conversation():
     """Feedback held for conversation A must not pin conversation B's chip."""
-    effect = _turn_end_effect(_composer())
-    assert "strandedHere" in effect, (
-        "the reset tests the unscoped pendingFeedbackRef, so feedback retained "
-        "for another conversation suppresses this conversation's reset"
+    effect = _chip_effect(_composer())
+    assert "hasRetainedFeedback(currentConversationId)" in effect, (
+        "the reset does not ask the retention store about the viewed "
+        "conversation, so feedback retained for another conversation can "
+        "suppress this conversation's reset"
     )
-    assert "!stranded)" not in effect, (
-        "an unscoped !stranded test remains in the reset condition"
+    assert "retainedHere ? 'queued' : 'idle'" in effect, (
+        "a switch does not restore 'queued' for a conversation whose feedback "
+        "is still in flight"
     )
-    # The auto-submit path must still refuse to send A's text into B.
-    assert "stranded.conversationId === currentConversationId" in effect
+
+
+def test_composer_does_not_recover_and_the_watcher_takes_per_conversation():
+    """The composer sees one conversation; recovery there fires on navigating back."""
+    src = _composer()
+    assert "pendingFeedbackRef" not in src, (
+        "the single-slot pendingFeedbackRef is back: sending feedback in one "
+        "conversation discards another's retained copy"
+    )
+    assert "takeRetainedFeedback" not in src, (
+        "the composer claims retained feedback, so it resubmits; that belongs "
+        "to FeedbackRecoveryWatcher, which is not gated on the viewed conversation"
+    )
+    # Positive half: the path that does recover exists and is keyed.
+    watcher = open(WATCHER).read()
+    assert "takeRetainedFeedback(conversationId)" in watcher
 
 
 # ── delivered ack prunes by the ACK's conversation, not the viewed one ────
 
 def test_delivered_prune_keys_off_the_ack_conversation():
     handler = _delivered_handler(_composer())
-    assert "pf.conversationId === ackConvId" in handler, (
-        "the delivered ack prunes the retained copy only when the ack's "
-        "conversation is the one on screen; an ack arriving while the user is "
-        "elsewhere prunes nothing and the text is re-sent at turn end"
+    prune = handler.find("retireDeliveredFeedback(ackConvId")
+    assert prune != -1, (
+        "the delivered ack does not retire the retained copy under the ack's "
+        "own conversation; an ack arriving while the user is elsewhere prunes "
+        "nothing and the text is re-sent at turn end"
+    )
+    gate = handler.find("ackConvId === currentConversationId")
+    assert gate != -1 and prune < gate, (
+        "the prune sits inside the viewed-conversation gate, so it only runs "
+        "for the conversation on screen"
     )
 
 
@@ -102,6 +130,46 @@ def test_delivered_chip_update_is_still_scoped_to_the_viewed_conversation():
         "a delivery ack for a background conversation now lights the chip of "
         "whichever conversation is on screen"
     )
+
+
+def test_delivered_chip_settles_on_what_is_still_queued():
+    """A partial ack leaves items waiting; the chip must go back to 'queued'."""
+    handler = _delivered_handler(_composer())
+    assert "setFeedbackStatus('delivered')" in handler  # the path exists at all
+    assert not re.search(r"setTimeout\(\(\) => setFeedbackStatus\('idle'\)", handler), (
+        "the delivered chip goes idle unconditionally after its timeout: with "
+        "feedback still retained the 'Queued (N)' counter disappears, and "
+        "feedback sent during the timeout has its 'queued' chip wiped"
+    )
+    timeout = handler[handler.index("setTimeout("):]
+    assert "hasRetainedFeedback(" in timeout and "'queued'" in timeout, (
+        "the delivered timeout does not consult the retention store"
+    )
+    assert "prev !== 'delivered'" in timeout, (
+        "the delivered timeout overwrites a chip that has since moved on"
+    )
+
+
+def test_a_second_ack_restarts_the_delivered_timer():
+    """Two acks inside the window: the first timer must not end the second
+    confirmation early."""
+    handler = _delivered_handler(_composer())
+    clear = handler.find("clearTimeout(deliveredTimerRef.current)")
+    arm = handler.find("deliveredTimerRef.current = setTimeout(")
+    assert arm != -1, "the delivered timer's handle is not kept, so it cannot be restarted"
+    assert clear != -1 and clear < arm, (
+        "a new delivery ack does not cancel the previous ack's timer"
+    )
+
+
+def test_teardown_names_the_component_that_recovers():
+    """The executor's comment sent readers to the composer, which no longer
+    recovers anything."""
+    src = open(EXECUTOR).read()
+    start = src.index("FEEDBACK_STRAGGLER")
+    region = src[start:src.index("Autocompaction hook", start)]
+    assert "FeedbackRecoveryWatcher" in region
+    assert "composer owns the recovery" not in region and "composer auto-submits" not in region
 
 
 # ── the WebSocket queued ack must be attributable ─────────────────────────
