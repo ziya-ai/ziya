@@ -72,7 +72,8 @@ def test_executor_baseline_is_keyed_and_measured_on_in_context_tools():
     src = _executor_source()
     # Invalidation check.
     check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
-    assert "current_tool_count = len(in_context_tools(bedrock_tools))" in check
+    assert "calibrator.recall_baseline(" in check
+    assert "in_context_tools(bedrock_tools))" in check
     assert "len(bedrock_tools)" not in check
 
     # Measurement block.

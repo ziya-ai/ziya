@@ -232,6 +232,19 @@ def test_executor_records_the_names_with_the_baseline():
     start = src.index("if should_establish_baseline:")
     block = src[start:src.index("calibrator.request_save()", start)]
     assert "calibrator.record_baseline_tool_names(model_family, _baseline_tools)" in block
-    # A baseline measured before names were kept is re-measured once.
+    # The decision is the calibrator's, per tool set (recall_baseline).
     check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
-    assert "or calibrator.get_baseline_tool_names(model_family) is None" in check
+    assert "should_establish_baseline = not calibrator.recall_baseline(" in check
+
+
+def test_a_baseline_measured_before_names_were_kept_is_measured_again(tmp_path):
+    from app.utils.token_calibrator import TokenCalibrator
+    tools = [{"name": "file_read"}]
+    cal = TokenCalibrator(cache_file=str(tmp_path / "cal.json"))
+    cal.baseline_overhead_tokens["claude"] = 40_000
+    cal.baselines_measured.add("claude")
+    cal.baseline_tool_counts["claude"] = 1
+    assert cal.get_baseline_tool_names("claude") is None
+    assert cal.recall_baseline("claude", tools) is False       # the caller probes
+    cal.record_baseline_tool_names("claude", tools)
+    assert cal.recall_baseline("claude", tools) is True        # and then it holds

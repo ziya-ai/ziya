@@ -3481,21 +3481,18 @@ class StreamingToolExecutor:
                 calibrator = get_token_calibrator()
                 
                 from app.agents.models import ModelManager
-                endpoint = ziya_env("ZIYA_ENDPOINT")
+                endpoint = getattr(self, 'endpoint', None) or ziya_env("ZIYA_ENDPOINT")
                 model_name = ziya_env("ZIYA_MODEL")
                 model_config = ModelManager.get_model_config(endpoint, model_name)
                 model_family = model_config.get('family', 'claude')
                 
-                # Only establish baseline if not already measured
-                # Also re-establish if the MCP tool count has changed since last measurement
+                # Probe only for a tool set that has not been measured.  One
+                # measured before is restored from the calibrator: conversations
+                # with different tool sets share the family's baseline, and
+                # each used to invalidate the other's and probe again.
                 from app.utils.mcp_ondemand import in_context_tools
-                current_tool_count = len(in_context_tools(bedrock_tools))
-                previous_tool_count = calibrator.baseline_tool_counts.get(model_family, 0)
-                should_establish_baseline = (
-                    model_family not in calibrator.baselines_measured
-                    or current_tool_count != previous_tool_count
-                    or calibrator.get_baseline_tool_names(model_family) is None
-                )
+                should_establish_baseline = not calibrator.recall_baseline(
+                    model_family, in_context_tools(bedrock_tools))
             except (ImportError, KeyError, AttributeError) as e:
                 logger.debug(f"Could not check baseline status: {e}")
         
@@ -3713,6 +3710,9 @@ class StreamingToolExecutor:
                     calibrator.baselines_measured.add(model_family)
                     calibrator.baseline_tool_counts[model_family] = mcp_tool_count
                     calibrator.record_baseline_tool_names(model_family, _baseline_tools)
+                    # Kept per tool set, so a turn with this set does not
+                    # probe again after another set has replaced the figure.
+                    calibrator.remember_baseline(model_family, _baseline_tools, baseline_tokens)
                     # Off the event loop: the save is a synchronous file write
                     # and this runs inside the stream (see token_calibrator).
                     calibrator.request_save()

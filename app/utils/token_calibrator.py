@@ -117,6 +117,11 @@ class TokenCalibrator:
         # difference for a project or conversation whose tool set differs.
         self.baseline_tool_names = {}
         self.baselines_measured = set()  # Set of model families with measured baselines
+        # model_family -> {tool-set key: {tokens, tool_count, tool_names, at}}.
+        # The fields above hold one baseline per family (the last tool set
+        # measured or restored); this keeps the others, so a conversation
+        # whose tool set differs restores its figure instead of probing.
+        self.baseline_by_toolset = {}
         
         # Persistence strategy
         if cache_file:
@@ -211,6 +216,7 @@ class TokenCalibrator:
                     self.baselines_measured = set(data.get('baselines_measured', []))
                     self.baseline_tool_counts = data.get('baseline_tool_counts', {})
                     self.baseline_tool_names = data.get('baseline_tool_names', {}) or {}
+                    self.baseline_by_toolset = self._valid_toolsets(data.get('baseline_by_toolset'))
                 
                     # Count total samples and types
                     total_models = len(self.stats_by_model_and_type)
@@ -253,6 +259,7 @@ class TokenCalibrator:
                 'baselines_measured': set(self.baselines_measured),
                 'baseline_tool_counts': dict(self.baseline_tool_counts),
                 'baseline_tool_names': dict(self.baseline_tool_names),
+                'baseline_by_toolset': dict(self.baseline_by_toolset),
             })
 
     # ── background writer ────────────────────────────────────────────────
@@ -336,6 +343,7 @@ class TokenCalibrator:
                 on_disk_measured = set()
                 on_disk_tool_counts = {}
                 on_disk_tool_names = {}
+                on_disk_toolsets = {}
                 try:
                     if os.path.exists(self.cache_file):
                         with open(self.cache_file, 'r') as existing:
@@ -344,6 +352,7 @@ class TokenCalibrator:
                         on_disk_measured = set(existing_data.get('baselines_measured', []) or [])
                         on_disk_tool_counts = existing_data.get('baseline_tool_counts', {}) or {}
                         on_disk_tool_names = existing_data.get('baseline_tool_names', {}) or {}
+                        on_disk_toolsets = self._valid_toolsets(existing_data.get('baseline_by_toolset'))
                 except (json.JSONDecodeError, OSError, ValueError) as merge_err:
                     logger.debug(f"📊 SAVE: Could not read existing baselines for merge: {merge_err}")
                 
@@ -363,6 +372,8 @@ class TokenCalibrator:
                     'baselines_measured': list(merged_measured),
                     'baseline_tool_counts': merged_tool_counts,
                     'baseline_tool_names': {**on_disk_tool_names, **snap['baseline_tool_names']},
+                    'baseline_by_toolset': self._merge_toolsets(
+                        on_disk_toolsets, snap['baseline_by_toolset']),
                     'last_updated': time.time(),
                     'version': '1.1'
                 }
@@ -463,6 +474,103 @@ class TokenCalibrator:
         from app.utils.task_tool_floor import normalize_tool_name
         names = {normalize_tool_name(str((t or {}).get("name") or "")) for t in (tools or [])}
         self.baseline_tool_names[model_family] = sorted(names - {""})
+
+    # ── baselines per tool set ───────────────────────────────────────────
+    # Tool sets kept per family; the least recently used goes first.
+    BASELINE_TOOLSETS_KEPT = 16
+
+    @staticmethod
+    def _toolset_names(tools) -> List[str]:
+        from app.utils.task_tool_floor import normalize_tool_name
+        names = {normalize_tool_name(str((t or {}).get("name") or "")) for t in (tools or [])}
+        return sorted(names - {""})
+
+    @staticmethod
+    def _toolset_key(names: List[str]) -> str:
+        import hashlib
+        return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _valid_toolsets(raw) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """The persisted per-tool-set baselines, dropping anything malformed."""
+        out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if not isinstance(raw, dict):
+            return out
+        for family, sets in raw.items():
+            if not isinstance(sets, dict):
+                continue
+            good = {k: v for k, v in sets.items()
+                    if isinstance(v, dict) and isinstance(v.get("tool_names"), list)
+                    and isinstance(v.get("tokens"), (int, float)) and v["tokens"] > 0}
+            if good:
+                out[str(family)] = good
+        return out
+
+    @classmethod
+    def _trim_toolsets(cls, sets: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        if len(sets) <= cls.BASELINE_TOOLSETS_KEPT:
+            return sets
+        keep = sorted(sets, key=lambda k: float(sets[k].get("at") or 0), reverse=True)
+        return {k: sets[k] for k in keep[:cls.BASELINE_TOOLSETS_KEPT]}
+
+    @classmethod
+    def _merge_toolsets(cls, on_disk, mine) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        """Union per family; for a tool set both hold, the newer entry."""
+        out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for family in set(on_disk) | set(mine):
+            sets = dict(on_disk.get(family) or {})
+            for key, entry in (mine.get(family) or {}).items():
+                old = sets.get(key)
+                if old is None or float(entry.get("at") or 0) >= float(old.get("at") or 0):
+                    sets[key] = entry
+            out[family] = cls._trim_toolsets(sets)
+        return out
+
+    def remember_baseline(self, model_family: str, tools, tokens: int) -> None:
+        """Keep ``tokens`` as the baseline of this tool set, so a later turn
+        with the same set restores it (:meth:`recall_baseline`) after another
+        set has replaced the family's current figure."""
+        if not tokens or tokens <= 0:
+            return
+        names = self._toolset_names(tools)
+        with self.lock:
+            sets = self.baseline_by_toolset.setdefault(model_family, {})
+            sets[self._toolset_key(names)] = {"tokens": int(tokens), "tool_count": len(tools or []),
+                                              "tool_names": names, "at": time.time()}
+            self.baseline_by_toolset[model_family] = self._trim_toolsets(sets)
+
+    def recall_baseline(self, model_family: str, tools) -> bool:
+        """True when the family's current baseline is the one for ``tools``,
+        restoring it from the per-tool-set store if another set replaced it.
+        False means this set has not been measured: the caller probes.
+
+        Tool sets are compared by name.  A baseline measured before names
+        were recorded cannot be matched and is measured again."""
+        names = self._toolset_names(tools)
+        key = self._toolset_key(names)
+        with self.lock:
+            sets = self.baseline_by_toolset.setdefault(model_family, {})
+            entry = sets.get(key)
+            current = self.baseline_tool_names.get(model_family)
+            tokens = self.baseline_overhead_tokens.get(model_family, 0)
+            if (model_family in self.baselines_measured and isinstance(current, list)
+                    and current == names and tokens and tokens > 0):
+                # Current already; also covers a baseline saved before the
+                # per-tool-set store existed.
+                sets[key] = {"tokens": int(tokens), "tool_names": names, "at": time.time(),
+                             "tool_count": self.baseline_tool_counts.get(model_family, len(names))}
+                self.baseline_by_toolset[model_family] = self._trim_toolsets(sets)
+                return True
+            if entry is None:
+                return False
+            entry["at"] = time.time()
+            self.baseline_overhead_tokens[model_family] = int(entry["tokens"])
+            self.baseline_tool_counts[model_family] = int(entry.get("tool_count") or len(names))
+            self.baseline_tool_names[model_family] = list(entry["tool_names"])
+            self.baselines_measured.add(model_family)
+            logger.info(f"📊 BASELINE: restored {int(entry['tokens']):,} tokens for {model_family} "
+                        f"({len(names)} tools) without a probe")
+            return True
 
     def get_baseline_tool_names(self, model_family: str):
         """Normalized tool names the baseline was measured with, or None when
