@@ -31,7 +31,7 @@ import { importWithRetry } from '../utils/lazyWithRetry';
 // antd export (addMessageToConversation takes a Message argument named
 // `message`).  One import statement, to satisfy no-duplicate-imports.
 import { message, message as uiMessage } from 'antd';
-import { recoverShellMessages, isKnownCompleteShell, partitionHeldMessages, composerTextFromHeld } from '../utils/shellRecovery';
+import { recoverShellMessages, isKnownCompleteShell, heldBodyCount, partitionHeldMessages, composerTextFromHeld } from '../utils/shellRecovery';
 import { loadHeldMessages, saveHeldMessages, clearHeldMessages, heldMessagesKey } from '../utils/heldMessageStore';
 import { dispatchComposerInject } from '../utils/composerInject';
 import { foreignHomeProject, appendToHomeProject } from '../utils/foreignConversation';
@@ -1310,7 +1310,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 const inFlight = shellRecoveryInFlight.current;
                 if (!inFlight.has(conversationId)) {
                     inFlight.add(conversationId);
-                    const localCount = existingConversation.messages.length;
+                    // Blank placeholders are not held messages: a stored
+                    // copy of the same length must still be adopted.
+                    const localCount = heldBodyCount(existingConversation.messages);
                     const pid = (existingConversation as any).projectId || currentProject?.id;
                     recoverShellMessages(conversationId, pid, localCount, {
                         getIdbRecord: (id) => db.getConversation(id),

@@ -54,13 +54,38 @@ export interface ShellRecoveryDeps {
     getServerChat: (projectId: string, id: string) => Promise<any | null>;
 }
 
+/** Whether any message in the array holds text. */
+function holdsText(messages: unknown[]): boolean {
+    return messages.some(m => {
+        const content = (m as { content?: unknown } | null)?.content;
+        return typeof content === 'string' && content.length > 0;
+    });
+}
+
+/**
+ * How many messages of a record count as held for recovery: its length, or
+ * 0 when none of them holds text.  A stripped shell is first and last with
+ * blank content, so for a conversation of one or two messages it is as long
+ * as the record while holding none of it; counted by length, a stored copy
+ * of the same length was not adopted over it.
+ */
+export function heldBodyCount(messages: unknown[] | null | undefined): number {
+    const held = Array.isArray(messages) ? messages : [];
+    return holdsText(held) ? held.length : 0;
+}
+
 /**
  * True only with POSITIVE proof that a shell's in-state messages are
- * complete: a known, non-zero _fullMessageCount the array already meets.
+ * complete: a known, non-zero _fullMessageCount the array already meets,
+ * with text in at least one of those messages.
  *
  * "Unknown" and "zero" are deliberately NOT complete.  Defaulting an absent
  * count to 0 (`_fullMessageCount || 0`) made every countless shell look
  * complete, which is how a truncated record reached a blind append.
+ *
+ * Meeting the count is not proof either.  The stripped shell of a one- or
+ * two-message conversation meets it with blank placeholders; called
+ * complete, it was appended to and saved as the conversation.
  */
 export function isKnownCompleteShell(conv: {
     messages?: unknown[];
@@ -69,7 +94,7 @@ export function isKnownCompleteShell(conv: {
     if (!conv) return false;
     const full = conv._fullMessageCount;
     if (typeof full !== 'number' || !Number.isFinite(full) || full <= 0) return false;
-    return (conv.messages?.length ?? 0) >= full;
+    return heldBodyCount(conv.messages) >= full;
 }
 
 /** Extract a real message array, or null when the record has none. */
