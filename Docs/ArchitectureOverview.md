@@ -303,7 +303,11 @@ one.  The model recovers a folded span with `recall_tributary(handle,
 mode=full|commands|results, grep=, max_chars=)`
 (`app/utils/tributary_recall.py`, tool in the `chat_history` category),
 which re-reads the conversation's own record — a since-muted message still
-resolves, a handle from another conversation does not — and the Session
+resolves, a handle from another conversation does not.  Each run of muted
+messages leaves a short note on the replayed message before it, giving the
+record indices for `chat_read` and the `tb-…` handles of the tool hunts in
+the run (`app/utils/muted_handles.py`), so muted work stays readable on
+demand.  The Session
 Context block carries a "Folded tool turns" paragraph telling the model
 that its own hunts will be replayed folded, so anything a later step needs
 from the middle of a search belongs in its final text or a store.

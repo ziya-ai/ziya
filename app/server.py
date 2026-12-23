@@ -598,6 +598,22 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
     except Exception as e:
         logger.warning(f"Last reply's images not found (non-fatal): {e}")
 
+    # Muted messages are not sent, but they stay on the record, where
+    # chat_read and recall_tributary read them.  Plan a short note for each
+    # muted run (record indices, tb-… handles of its tool hunts) against the
+    # history as the browser sent it, before the rewrite below changes the
+    # text the alignment probes; apply it after.  See
+    # app/utils/muted_handles.py.
+    _muted_notes: Dict[int, List[str]] = {}
+    try:
+        from app.utils import muted_handles as _muted_handles
+        _record_msgs = _muted_handles.load_record_messages(conversation_id)
+        if _record_msgs:
+            _muted_notes = _muted_handles.plan_notes(
+                conversation_id, _record_msgs, processed_chat_history)
+    except Exception as e:
+        logger.warning(f"Muted-message notes not planned (non-fatal): {e}")
+
     # Rewrite rendered tool-result blocks in assistant history.  The
     # ````tool:…|…|syntax fences and TOOL_BLOCK_START JSON the frontend
     # persists into message.content are a display encoding; replayed
@@ -618,6 +634,16 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
             record_savings=not background)
     except Exception as e:
         logger.warning(f"Tool-history rewrite failed (non-fatal): {e}")
+
+    # The rewrite keeps one entry per message, so the planned indices still
+    # hold.  Applied before task-result injection, which inserts entries.
+    if _muted_notes:
+        try:
+            from app.utils.muted_handles import apply_notes as _apply_muted_notes
+            processed_chat_history = _apply_muted_notes(
+                processed_chat_history, _muted_notes)
+        except Exception as e:
+            logger.warning(f"Muted-message notes not applied (non-fatal): {e}")
 
     # Inject task-run results as synthetic system messages so the model
     # can see what task cards were launched in this chat and how they

@@ -139,6 +139,24 @@ error that reads as a verdict on the earlier work.
 This is the recall tool Tier 1 specified and never shipped; a fold is a
 stronger reason to build it than aging was, and Tier 1 can reuse it.
 
+**Muted runs keep handles** (`app/utils/muted_handles.py`, Dec 2026).  A
+handle resolves for a muted message, but the model only ever learned a
+handle from a fold placeholder in replay, and a muted message is never
+replayed.  So `build_messages_for_streaming` now leaves one note per run of
+muted record messages: the record indices for `chat_read`, how the run
+opens, and the `tb-…` handle and call count of each tool hunt inside it
+(up to 8, then a count).  The note is appended to the end of the replayed
+message before the run (or the first one after a run at the start).  It is
+never a message of its own, so turn numbering and role alternation do not
+change, and it never prefixes a human message, so turn previews still match.
+It is planned on the history as sent, before the rewrite, and applied after
+it.  Record messages are aligned to the history in order, by timestamp or by
+an opening probe.  A muted record message that the history still contains
+is treated as sent, because the browser unmuted it first.  A history that
+matches nothing gets no notes.  The bytes depend only on the record, so a
+note costs one cache break when it first appears and none after that.  It
+can appear one turn after the mute, if the record lags the browser.
+
 ## Where it lives
 
 A third planner in `tool_history_rewrite.py`, `plan_folds(history, settings)
