@@ -1548,6 +1548,7 @@ const MUIChatHistory = () => {
   const isAwaitingConsent = useConsentWaitLookup();
   const {
     currentConversationId,
+    selectingConversationId,
     setCurrentConversationId,
     startNewChat,
     promoteEphemeralToRetained,
@@ -1558,6 +1559,10 @@ const MUIChatHistory = () => {
     conversationTaskBindings,
     getProcessingActivityAt,
   } = useActiveChat();
+  // The row to highlight: the conversation a click is moving to, before the
+  // view switches to it (loadConversation reads its messages first), else
+  // the open one.
+  const highlightedConversationId = selectingConversationId || currentConversationId;
   // Assigned during render.  Nothing nested in this component may read
   // `conversations` or the tree built from it directly: memoised callbacks
   // keep older renders' closure scopes alive, and a scope that holds one of
@@ -3175,8 +3180,8 @@ const MUIChatHistory = () => {
   const handleConversationClick = useCallback(async (conversationId: string) => {
     try {
       setIsLoading(true);
-      // Only load if it's a different conversation
-      if (conversationId !== currentConversationId) {
+      // Only load if it's a different conversation (or not already loading)
+      if (conversationId !== highlightedConversationId) {
         console.log('Loading conversation:', conversationId);
         await loadConversation(conversationId);
       }
@@ -3185,7 +3190,7 @@ const MUIChatHistory = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [currentConversationId, loadConversation]);
+  }, [highlightedConversationId, loadConversation]);
 
   // Export/import functionality
 
@@ -5194,7 +5199,7 @@ const MUIChatHistory = () => {
                   ? pinnedFolders.has(nodeId)
                   : nodeId.startsWith('conv-') && pinnedConversations.has(nodeId.substring(5));
                 const isCurrentItem = isFolder
-                  ? false : nodeId.startsWith('conv-') && nodeId.substring(5) === currentConversationId;
+                  ? false : nodeId.startsWith('conv-') && nodeId.substring(5) === highlightedConversationId;
                 const isTargetFolder = isTargetFolderRow(isFolder, nodeId, currentFolderId);
                 // Effective-global: the globe affordance and "This project only"
                 // menu label reflect inherited globalness (own flag OR any
@@ -5216,7 +5221,7 @@ const MUIChatHistory = () => {
                 const isGlobalByInheritanceOnly = isGlobalItem && !ownGlobalFlag;
                 const isEphemeralItem = !isFolder && node.conversation?.isEphemeral === true;
                 const hasUnreadResponse = !isFolder && nodeId.startsWith('conv-') &&
-                  node.conversation?.hasUnreadResponse && nodeId.substring(5) !== currentConversationId;
+                  node.conversation?.hasUnreadResponse && nodeId.substring(5) !== highlightedConversationId;
                 const rowUnreadMark = hasUnreadResponse ? conversationUnreadMark(node.conversation) : null;
                 const convId = !isFolder && nodeId.startsWith('conv-') ? nodeId.substring(5) : null;
                 const isStreamingConv = !!(convId && streamingConversations.has(convId));

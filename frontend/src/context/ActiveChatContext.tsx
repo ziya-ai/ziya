@@ -23,6 +23,12 @@ import type { TaskBinding } from '../types/task_binding';
 
 export interface ActiveChatContextValue {
   currentConversationId: string;
+  /**
+   * The conversation a click is moving to while its messages load; the
+   * sidebar highlights it before currentConversationId changes.  null or
+   * absent when no load is in flight.
+   */
+  selectingConversationId?: string | null;
   currentMessages: Message[];
   setCurrentConversationId: (id: string) => void;
   addMessageToConversation: (message: Message, targetConversationId: string, isNonCurrentConversation?: boolean) => void;
@@ -82,6 +88,7 @@ export const ActiveChatProvider: React.FC<
   const memoized = useMemo(
     () => ({
       currentConversationId: value.currentConversationId,
+      selectingConversationId: value.selectingConversationId ?? null,
       currentMessages: value.currentMessages,
       setCurrentConversationId: value.setCurrentConversationId,
       addMessageToConversation: value.addMessageToConversation,
@@ -116,6 +123,7 @@ export const ActiveChatProvider: React.FC<
     }),
     [
       value.currentConversationId,
+      value.selectingConversationId,
       value.currentMessages,
       value.editingMessageIndex,
       value.isStreaming,

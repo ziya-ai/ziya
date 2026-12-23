@@ -59,6 +59,7 @@ import { continuesHeldTurn, heldTurnSeam } from '../utils/holdBoundary';
 import { turnMarkFor } from '../utils/researchMode';
 import { TurnModeMark } from './TurnModeMark';
 import { hasRenderableBody, contentWithDocuments } from '../utils/messageBody';
+import { isAwaitingBody } from '../utils/switchHydration';
 const TaskCardInlineTile = lazyWithRetry(() => import('./TaskCard/TaskCardInlineTile'));
 // --- Deferred markdown rendering ---------------------------------------------
 // Rendering MarkdownRenderer for a single large message (heavy diffs, syntax
@@ -911,7 +912,14 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
         return currentMessages.slice(-effectiveWindow);
     }, [currentMessages, effectiveWindow]);
 
-    const displayMessages = isTopToBottom ? windowedMessages : [...windowedMessages].reverse();
+    // A shell's messages are stripped placeholders, not the transcript:
+    // rendering them showed an empty conversation until the body arrived.
+    // A loading placeholder (below) stands in instead.  Not while streaming:
+    // a live turn's messages are real.
+    const awaitingBody = isAwaitingBody(conversations.find(c => c.id === currentConversationId) as any)
+        && !streamingConversations.has(currentConversationId);
+    const displayMessages = awaitingBody ? []
+        : isTopToBottom ? windowedMessages : [...windowedMessages].reverse();
     const peerRuns = useMemo(() => {
         const byId = new Map(conversations.map(c => [c.id, c]));
         const spawner = (id: string): string | undefined => (byId.get(id) as any)?.spawnedBy;
@@ -1435,7 +1443,19 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                 />
 
                 {/* Fallback for when no messages to display */}
-                {(!displayMessages || displayMessages.length === 0) && (
+                {(!displayMessages || displayMessages.length === 0) && (awaitingBody ? (
+                    <div className="conversation-awaiting-body" style={{
+                        display: 'flex',
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '2rem',
+                        color: '#999'
+                    }}>
+                        {isLoadingConversation && <Spin size="small" />}
+                        {isLoadingConversation ? 'Loading conversation…' : "This conversation's messages have not loaded yet."}
+                    </div>
+                ) : (
                     <div style={{
                         textAlign: 'center',
                         padding: '2rem',
@@ -1443,7 +1463,7 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                     }}>
                         No messages in this conversation yet.
                     </div>
-                )}
+                ))}
             </div>
         </div>
     );

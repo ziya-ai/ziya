@@ -12,6 +12,8 @@ import { db } from '../utils/db';
 import { buildSearchPattern } from '../utils/searchPattern';
 import * as syncMerge from '../utils/syncMerge';
 import { readConversationsByIds } from '../utils/idbTargetedRead';
+import { SWITCH_HYDRATE_BUDGET_MS, BUDGET_EXPIRED, withinBudget, usableLocalBody } from '../utils/switchHydration';
+import { getChatWithRetry } from '../utils/serverLoadRetry';
 import { detectProjectSwitch } from '../utils/projectSwitchDetect';
 import {
     addMissingConversations, conversationFromServerChat,
@@ -233,6 +235,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
     const [isInitialized, setIsInitialized] = useState(false);
     const [userHasScrolled, setUserHasScrolled] = useState(false);
     const [currentConversationId, setCurrentConversationId] = useState<string>('');
+    // The conversation a click is moving to while its messages are read
+    // (loadConversation reads before it switches).  The sidebar highlights
+    // this one at once, so the row the user clicked lights on the click
+    // instead of when the view switches.  null when no load is in flight.
+    const [selectingConversationId, setSelectingConversationId] = useState<string | null>(null);
     const currentMessagesRef = useRef<Message[]>([]);
     // Which conversation currentMessagesRef's contents belong to.  The
     // stale-ref stability branches in the currentMessages memo may only
@@ -1921,22 +1928,53 @@ export function ChatProvider({ children }: ChatProviderProps) {
         // Every caller of loadConversation is an explicit user action, so this
         // is where "the user chose this one" is recorded.
         userSelectedConversationRef.current = conversationId;
+        setSelectingConversationId(conversationId);
 
         const convEntry = conversationsRef.current.find(c => c.id === conversationId);
 
         const isDelegate = conversationsRef.current.find(c => c.id === conversationId)?.delegateMeta;
         // Only scroll if we're actually switching conversations
         const isActualSwitch = conversationId !== currentConversationId;
+        // Another click arrived while this one read IndexedDB: that one owns
+        // the view, so this call switches nothing and leaves its state alone.
+        let superseded = false;
+        // The IndexedDB read started before the switch, reused by the lazy-load.
+        let localRead: Promise<Conversation | null> | null = null;
+        let preHydrated = false;
 
         try {
             console.log('🔄 Loading conversation:', conversationId);
-            // Switch the UI immediately — selection must not wait on network.
-            // The lazy-load below can include a server fetch (getChat) which,
-            // during a project switch, queues behind the file scan for many
-            // seconds.  Setting the ID first makes the click take effect
-            // instantly: the shell's summary content renders now, and the
-            // full messages hydrate in via setConversations when the
-            // lazy-load resolves.
+            // A shell's body is read from IndexedDB BEFORE the view switches,
+            // so the body and the switch commit in one render.  Switching
+            // first showed the shell (stripped or no messages, an empty
+            // conversation) until the read landed, which took longest for the
+            // longest conversations (utils/switchHydration.ts).  The read is
+            // local and bounded; past the budget the view switches anyway and
+            // Conversation shows a loading placeholder.  Selection still never
+            // waits on the network: server fetches all come after the switch.
+            if (convEntry && (convEntry as any)._isShell && (convEntry as any).isEphemeral !== true
+                && typeof db.getConversation === 'function') {
+                localRead = db.getConversation(conversationId).catch(err => {
+                    console.warn('⚠️ IDB lazy-load failed:', err);
+                    return null;
+                });
+                const early = await withinBudget(localRead, SWITCH_HYDRATE_BUDGET_MS);
+                if (userSelectedConversationRef.current !== conversationId) {
+                    superseded = true;
+                    return;
+                }
+                const body = early === BUDGET_EXPIRED ? null : usableLocalBody(convEntry, early);
+                if (body) {
+                    setConversations(prev => prev.map(c =>
+                        c.id === conversationId
+                            ? { ...c, messages: body, _isShell: false, _fullMessageCount: undefined }
+                            : c
+                    ));
+                    preHydrated = true;
+                    console.log(`✅ Hydrated ${body.length} messages from IDB before switching`);
+                }
+            }
+            // Batched with the setConversations above: one commit, no blank.
             setCurrentConversationId(conversationId);
             try {
                 setTabState('ZIYA_CURRENT_CONVERSATION_ID', conversationId);
@@ -1990,14 +2028,14 @@ export function ChatProvider({ children }: ChatProviderProps) {
 
             if (needsLazyLoad) {
                 // Try IDB first for shell conversations (IDB has full data)
-                let loaded = false;
-                if (convEntry._isShell || isZombieRecord) {
+                let loaded = preHydrated;
+                if (!loaded && (convEntry._isShell || isZombieRecord)) {
                     try {
                         // Use single-record read if available, fall back to
                         // full read only as last resort.  The full read
                         // deserializes the entire conversations blob which
                         // causes OOM with 200+ conversations.
-                        const fullConv = typeof db.getConversation === 'function'
+                        const fullConv = localRead ? await localRead : typeof db.getConversation === 'function'
                             ? await db.getConversation(conversationId)
                             : (await db.getConversations()).find(c => c.id === conversationId);
                         // Accept IDB data when it has real content.  The shell
@@ -2035,7 +2073,11 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     const pid = convEntry.projectId || currentProject?.id;
                     if (pid) {
                         try {
-                            const serverChat = await syncApi.getChat(pid, conversationId);
+                            // Retried at once on a timeout or 5xx while this conversation
+                            // is still the one selected, instead of waiting for the next
+                            // 30 s sync (utils/serverLoadRetry.ts).
+                            const serverChat = await getChatWithRetry(pid, conversationId,
+                                () => userSelectedConversationRef.current === conversationId);
                             // Accept server payload when it carries more total
                             // content than what we have in state — covers real
                             // short (2-message) conversations that the previous
@@ -2159,10 +2201,14 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 isAtEnd: true
             });
 
-            setIsLoadingConversation(false);
+            // A superseded call leaves loading and scroll to the newer one.
+            if (!superseded) {
+                setIsLoadingConversation(false);
+                setSelectingConversationId(null);
+            }
 
             // Only scroll if we actually switched conversations
-            if (isActualSwitch) {
+            if (isActualSwitch && !superseded) {
                 // Scroll to the appropriate edge after conversation loads.
                 // A single scrollTop assignment lands wrong when the
                 // conversation ends with one or more TaskCardInlineTile
@@ -5954,6 +6000,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 >
                     <ActiveChatProvider
                         currentConversationId={currentConversationId}
+                        selectingConversationId={selectingConversationId}
                         currentMessages={currentMessages}
                         currentDisplayMode={conversations.find(c => c.id === currentConversationId)?.displayMode ?? 'pretty'}
                         setCurrentConversationId={setCurrentConversationId}
