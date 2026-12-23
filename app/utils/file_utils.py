@@ -46,8 +46,10 @@ def resolve_external_path(file_path: str, base_dir: str) -> str:
         # "[external]~/.aws/credentials" and read any file the process can reach.
         resolved = os.path.realpath(os.path.abspath(real))
         try:
-            from app.services.folder_service import _explicit_external_paths
-            approved = list(_explicit_external_paths)
+            # The allowlist of the project the path is being resolved for
+            # (base_dir), not of whichever project added a folder last.
+            from app.utils.external_paths import external_paths_for
+            approved = list(external_paths_for(base_dir or None))
         except Exception:
             approved = []
         for allowed in approved:

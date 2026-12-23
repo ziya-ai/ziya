@@ -98,7 +98,9 @@ class TestExternalPathPersistence(unittest.TestCase):
         ))
 
         # Clear server-side state and restored tracker
-        srv._explicit_external_paths.clear()
+        # The allowlist is per project: this project's set is the one restored into.
+        from app.utils.external_paths import external_paths_for
+        external_paths_for(project_dir).clear()
         folder_svc._restored_projects.discard(os.path.abspath(project_dir))
 
         # Mock get_ziya_home at the import location used inside
@@ -107,7 +109,7 @@ class TestExternalPathPersistence(unittest.TestCase):
              unittest.mock.patch('app.server.add_external_path_to_cache', return_value=True):
             srv._restore_external_paths_for_project(project_dir)
 
-        self.assertIn(ext_dir, srv._explicit_external_paths)
+        self.assertIn(ext_dir, external_paths_for(project_dir))
 
 
 if __name__ == '__main__':

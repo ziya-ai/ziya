@@ -86,8 +86,14 @@ class TestIsPathExplicitlyAllowed:
 
     def test_explicit_external_path_allowed(self):
         import app.services.folder_service as svc
-        svc._explicit_external_paths.add('/other')
-        assert is_path_explicitly_allowed('/other/file.py', '/project')
+        from app.utils.external_paths import external_paths_for
+        # The allowlist is per project: the folder is added to '/project'.
+        external_paths_for('/project').add('/other')
+        try:
+            assert is_path_explicitly_allowed('/other/file.py', '/project')
+            assert not is_path_explicitly_allowed('/other/file.py', '/project2')
+        finally:
+            external_paths_for('/project').discard('/other')
 
     def test_partial_prefix_not_allowed(self):
         """'/project-extra/file' should NOT be allowed for project root '/project'."""

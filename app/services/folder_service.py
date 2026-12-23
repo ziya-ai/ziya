@@ -20,14 +20,18 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.utils.logging_utils import logger
 from app.utils.directory_util import get_ignored_patterns, MAX_SYMLINK_HOPS
 from app.utils.file_utils import external_key
+from app.utils.external_paths import ProjectExternalPaths, external_paths_for
 
 
 # Folder structure cache, keyed by absolute directory path
 _folder_cache: dict[str, dict] = {}
 _cache_lock = threading.Lock()
 
-# External paths explicitly added by the user (outside project root)
-_explicit_external_paths: set = set()
+# External paths explicitly added by the user (outside project root), one
+# set per project root.  Used as a set it acts on the current request's
+# project; external_paths_for(root) addresses a project by its root.
+# See app/utils/external_paths.py.
+_explicit_external_paths = ProjectExternalPaths()
 
 # Per-directory background scan threads, keyed by absolute directory path.
 # Each project scans in its own thread with its own progress slot, so
@@ -144,11 +148,12 @@ def is_path_explicitly_allowed(resolved_path: str, user_codebase_dir: str) -> bo
 
     A path is allowed when it is:
       1. Inside the project root (normal case), OR
-      2. Under a path that was explicitly added via /api/add-explicit-paths.
+      2. Under a path that was explicitly added to THIS project via
+         /api/add-explicit-paths.  A folder added to another project is not.
     """
     if resolved_path.startswith(user_codebase_dir + os.sep) or resolved_path == user_codebase_dir:
         return True
-    for external in _explicit_external_paths:
+    for external in tuple(external_paths_for(user_codebase_dir)):
         if resolved_path.startswith(external + os.sep) or resolved_path == external:
             return True
     return False
@@ -808,10 +813,11 @@ def restore_external_paths_for_project(project_root: str) -> None:
         if not project or not project.settings.externalPaths:
             return
         restored = 0
+        allowed = external_paths_for(abs_root)
         for ext_path in project.settings.externalPaths:
-            if not os.path.exists(ext_path) or ext_path in _explicit_external_paths:
+            if not os.path.exists(ext_path) or ext_path in allowed:
                 continue
-            _explicit_external_paths.add(ext_path)
+            allowed.add(ext_path)
             add_external_path_to_cache(ext_path, mode='lazy')
             restored += 1
         if restored:

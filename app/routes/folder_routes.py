@@ -42,6 +42,7 @@ from app.services.folder_service import (
     restore_external_paths_for_project as _restore_external_paths_for_project,
     get_cached_folder_structure,
 )
+from app.utils.external_paths import external_paths_for
 
 router = APIRouter(tags=["folders"])
 
@@ -244,15 +245,18 @@ def clear_folder_cache():
 
 @router.post("/api/clear-external-paths")
 def clear_external_paths():
-    """Remove all external paths from the folder cache without clearing project files."""
+    """Remove the current project's external paths from its tree and its
+    allowlist, without clearing project files.  Other projects keep theirs."""
     global _folder_cache, _cache_lock
     removed = 0
+    project_root = os.path.abspath(get_project_root())
     with _cache_lock:
-        for dir_key in list(_folder_cache.keys()):
-            entry = _folder_cache[dir_key]
-            if entry.get('data') and '[external]' in entry['data']:
-                del entry['data']['[external]']
-                removed += 1
+        entry = _folder_cache.get(project_root)
+        if entry and entry.get('data') and '[external]' in entry['data']:
+            del entry['data']['[external]']
+            removed += 1
+    # Off the allowlist too: a cleared folder is no longer readable or an Apply target.
+    external_paths_for(project_root).clear()
     logger.info(f"🗑️ Cleared external paths from {removed} cache entries")
 
     # Also clear persisted external paths from the project
