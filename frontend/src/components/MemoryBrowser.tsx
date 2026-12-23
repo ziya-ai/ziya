@@ -24,6 +24,9 @@ import { toLayoutPx } from '../utils/uiScale';
 
 const { LAYER_COLORS, LAYER_LABELS, LAYER_ICONS } = api;
 
+/** Memory cards the Explorer mounts at a time; "Show more" adds this many. */
+export const EXPLORER_PAGE = 100;
+
 // ── Force-directed graph simulation ──────────────────────────────────
 
 interface GraphNode {
@@ -806,6 +809,16 @@ const MemoryBrowser: React.FC<MemoryBrowserProps> = ({ visible, onClose }) => {
     });
   }, [displayedMemories, highlightId]);
 
+  // The Explorer mounts one page of cards at a time.  A card is ~25 DOM
+  // elements plus antd Tooltip/Popconfirm instances; mounting a store of
+  // ~11k memories at once added 280k nodes and 2.5 GB of heap in one 9 s
+  // task and killed the renderer (flight-recorder report, 2026-12-10).
+  const [explorerLimit, setExplorerLimit] = useState(EXPLORER_PAGE);
+  useEffect(() => { setExplorerLimit(EXPLORER_PAGE); },
+    [searchResults, filterLayer, filterProject, filterSpecial]);
+  const shownMemories = useMemo(
+    () => sortedMemories.slice(0, explorerLimit), [sortedMemories, explorerLimit]);
+
   const bg = isDarkMode ? '#0f172a' : '#f8fafc';
   const textColor = isDarkMode ? '#e2e8f0' : '#1e293b';
 
@@ -945,11 +958,21 @@ const MemoryBrowser: React.FC<MemoryBrowserProps> = ({ visible, onClose }) => {
             {sortedMemories.length === 0 ? (
               <Empty description={searchQuery ? 'No memories match your search' : 'No memories stored yet'} />
             ) : (
-              sortedMemories.map(m => (
-                <MemoryCard key={m.id} mem={m} isDarkMode={isDarkMode}
-                  onEdit={setEditingMem} onDelete={handleDelete}
-                  highlight={m.id === highlightId} />
-              ))
+              <>
+                {shownMemories.map(m => (
+                  <MemoryCard key={m.id} mem={m} isDarkMode={isDarkMode}
+                    onEdit={setEditingMem} onDelete={handleDelete}
+                    highlight={m.id === highlightId} />
+                ))}
+                {sortedMemories.length > shownMemories.length && (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '8px 0' }}>
+                    <Button onClick={() => setExplorerLimit(l => l + EXPLORER_PAGE)}>
+                      Show {Math.min(EXPLORER_PAGE, sortedMemories.length - shownMemories.length)} more
+                      ({sortedMemories.length - shownMemories.length} not shown)
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
