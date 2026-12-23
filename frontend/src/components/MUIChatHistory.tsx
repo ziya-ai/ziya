@@ -28,7 +28,7 @@ import { dispatchHandoffOpen } from '../utils/handoffOpen';
 import { handoffSegmentOrdinals, isDirectSpawn } from '../utils/lineage';
 import {
   chainAnchorIndex, chainFoldLabel, chainRailStyle, familyRails, handoffChainInfo, hoistHandoffChains,
-  planChainFolds, regroupHandoffChains,
+  handoffChainSegmentIds, planChainFolds, regroupHandoffChains,
 } from '../utils/handoffChains';
 import type { ChainFoldMarker, HandoffChainInfo } from '../utils/handoffChains';
 import { sortComparator } from '../utils/chatTreeSort';
@@ -2147,14 +2147,22 @@ const MUIChatHistory = () => {
       console.log('🔧 Stripped conv- prefix, new ID:', cleanConversationId);
     }
 
-    // Get the current folder ID before the move to compare
-    const conversationBeforeMove = conversationsRef.current.find(c => c.id === cleanConversationId);
-    const currentFolderId = conversationBeforeMove?.folderId ?? null;
+    // A handoff chain is drawn as one unit in the list that holds its first
+    // segment, so one segment cannot sit in a folder on its own: the move
+    // applies to every segment.  Segments already in the target are skipped,
+    // which also repairs a chain left half-moved by an earlier attempt.
+    const folderOf = (id: string): string | null =>
+      conversationsRef.current.find(c => c.id === id)?.folderId ?? null;
+    const toMove = handoffChainSegmentIds(
+      conversationsRef.current.filter(c => c.isActive !== false) as any,
+      cleanConversationId,
+    ).filter(id => folderOf(id) !== folderId);
+    const currentFolderId = folderOf(toMove[0] ?? cleanConversationId);
     console.log('🔧 Current folder ID before move:', currentFolderId, 'Target folder ID:', folderId);
 
     try {
       // Check if we're actually moving to a different folder
-      if (currentFolderId === folderId) {
+      if (toMove.length === 0) {
         console.log('🔧 No move needed - conversation is already in target folder:', folderId);
         return; // Exit early without showing success message
       }
@@ -2175,8 +2183,10 @@ const MUIChatHistory = () => {
         });
       }
 
-      console.log('🔧 Calling moveConversationToFolder with:', { conversationId: cleanConversationId, folderId });
-      await moveConversationToFolder(cleanConversationId, folderId);
+      console.log('🔧 Calling moveConversationToFolder with:', { conversationIds: toMove, folderId });
+      for (const id of toMove) {
+        await moveConversationToFolder(id, folderId);
+      }
 
       // Force a re-render by checking if the state actually changed
       setTimeout(() => {

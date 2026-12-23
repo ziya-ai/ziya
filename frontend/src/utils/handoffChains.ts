@@ -69,6 +69,25 @@ export function handoffChainInfo(
     return out;
 }
 
+/**
+ * Ids of every segment of the handoff chain `id` belongs to, in chain
+ * order, or [id] when it is in no chain (or its chain is not fully loaded).
+ * A chain is listed as one unit in the list that holds its first segment
+ * (hoistHandoffChains), so a folder move has to be applied to all of these:
+ * a folderId set on one later segment changes nothing on screen.
+ */
+export function handoffChainSegmentIds(
+    conversations: HandoffOrdinalLike[],
+    id: string,
+): string[] {
+    const chains = handoffChainInfo(conversations);
+    const info = chains.get(id);
+    if (!info) return [id];
+    const segments: Array<[number, string]> = [];
+    chains.forEach((v, k) => { if (v.rootId === info.rootId) segments.push([v.index, k]); });
+    return segments.sort((a, b) => a[0] - b[0]).map(s => s[1]);
+}
+
 function containerOf(items: TreeNode[], node: TreeNode, depth = 0): TreeNode[] | null {
     if (depth > 30) return null;
     if (items.indexOf(node) !== -1) return items;

@@ -333,6 +333,10 @@ a lock would be wrong.
 
    - The chain sorts as one unit, in the place of whichever segment sorts
      first (pinned, running, most recently used).
+   - The chain also moves as one unit. Its place in the list is the first
+     segment's `folderId`, so moving any segment to a folder sets `folderId`
+     on every segment (`handoffChainSegmentIds`). Setting it on a later
+     segment alone changes nothing on screen.
    - A chain of six or more folds its middle behind one line
      ("▸ 13 segments (2–14)"). The first segment and the last two are
      always listed, as is any segment whose subtree holds the open
