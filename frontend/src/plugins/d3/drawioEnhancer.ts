@@ -822,6 +822,41 @@ export class DrawIOEnhancer {
         return 1;
     }
 
+    /**
+     * True when `path`'s bounding box contains the bounding box of every
+     * unfilled line/path in `parent`.  That is the signature of a vertex shape
+     * body drawn with foreground detail in the same group (the cylinder3 front
+     * arc, the note fold), not of an arrowhead, which sits at the end of its
+     * edge line and never encloses it.  A sibling that cannot be measured
+     * counts as not enclosed, so unmeasurable groups keep marker treatment.
+     */
+    static enclosesUnfilledSiblings(path: SVGGraphicsElement, parent: Element, eps: number = 0.5): boolean {
+        let outer: { x: number; y: number; width: number; height: number };
+        try {
+            outer = path.getBBox();
+        } catch {
+            return false;
+        }
+        const others = Array.from(parent.querySelectorAll('path[fill="none"], polyline, line'));
+        if (others.length === 0) return false;
+        for (const el of others) {
+            const getBBox = (el as SVGGraphicsElement).getBBox;
+            if (typeof getBBox !== 'function') return false;
+            let b: { x: number; y: number; width: number; height: number };
+            try {
+                b = getBBox.call(el);
+            } catch {
+                return false;
+            }
+            if (!b || b.x < outer.x - eps || b.y < outer.y - eps ||
+                b.x + b.width > outer.x + outer.width + eps ||
+                b.y + b.height > outer.y + outer.height + eps) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /*
      * MaxGraph draws markers as inline SVG paths whose size is
      * (endSize + strokeWidth). After fit() scales the view, markers
@@ -866,6 +901,12 @@ export class DrawIOEnhancer {
                 'path[fill="none"], polyline, line'
             );
             if (!hasEdgeLine) return;
+
+            // A vertex shape body (cylinder3, note) shares its group with
+            // unfilled foreground strokes and so looks like an edge group.
+            // Shrinking it to marker size made the body vanish and left only
+            // the arc/fold.  It encloses those strokes; a marker never does.
+            if (DrawIOEnhancer.enclosesUnfilledSiblings(path, parent)) return;
 
             // Measure the path's bounding box
             try {
