@@ -78,7 +78,7 @@ describe('BenchPanel', () => {
         expect(screen.getByTestId('weight-seg-mcp:jira')).toBeInTheDocument();
         expect(screen.queryByTestId('weight-seg-mcp:shell')).toBeNull();
         expect(screen.getByTestId('weight-env')).toBeInTheDocument();
-        expect(screen.getByTestId('weight-gauge')).toHaveTextContent('20 on hand');
+        expect(screen.getByTestId('weight-gauge')).toHaveTextContent('On hand 20');
     });
 
     it('names placements for things not installed here, and only those', () => {
