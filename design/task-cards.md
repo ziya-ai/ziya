@@ -540,6 +540,13 @@ Runs are observable via both REST and WebSocket.
   reload and after reconnect.  Source of truth.
 - `WS /ws/task-runs/{id}` — incremental events pushed during
   execution.  Follows the pattern in `app/agents/delegate_stream_relay.py`.
+- `GET /task-runs?summary=true` — every run of the project as its
+  top-level scalar fields (id, card, status, times, attempt, lineage
+  ids); block states, artifacts and snapshots come back empty.  What a
+  listing uses (the deck's run index, on open and while polling).
+  Served by `TaskRunStorage.list_heads`, which reads a run record once
+  and again only when the file changes.  Without `summary` the response
+  is whole records, 55 MB for one project's 178 runs: never poll it.
 
 Event types (server → client):
 

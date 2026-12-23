@@ -386,7 +386,7 @@ export const TaskCardsLibrary: React.FC<Props> = ({
     // try/catch: a deck that refuses to render its cards because the run
     // endpoint hiccuped is strictly worse than one showing no run badges.
     try {
-      setRunIndex(indexRunsByCard(await listTaskRuns(projectId)));
+      setRunIndex(indexRunsByCard(await listTaskRuns(projectId, { summary: true })));
     } catch (e) {
       console.debug('TaskCardsLibrary: run list fetch failed', e);
       setRunIndex(new Map());
@@ -440,13 +440,20 @@ export const TaskCardsLibrary: React.FC<Props> = ({
   useEffect(() => {
     if (!visible || !projectId || !runsLive) return;
     let cancelled = false;
+    // One request at a time: a tick that finds the last one unanswered is
+    // skipped, so a slow server does not accumulate responses.
+    let inFlight = false;
     const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const runs = await listTaskRuns(projectId);
+        const runs = await listTaskRuns(projectId, { summary: true });
         if (!cancelled) setRunIndex(indexRunsByCard(runs));
       } catch {
         // Transient: keep the last good index rather than blanking the
         // rows on one failed poll.
+      } finally {
+        inFlight = false;
       }
     }, 4000);
     return () => { cancelled = true; clearInterval(timer); };
@@ -891,7 +898,7 @@ export const TaskCardsLibrary: React.FC<Props> = ({
   const refreshRuns = useCallback(async () => {
     if (!projectId) return;
     try {
-      setRunIndex(indexRunsByCard(await listTaskRuns(projectId)));
+      setRunIndex(indexRunsByCard(await listTaskRuns(projectId, { summary: true })));
     } catch {
       // Keep the last good index.
     }

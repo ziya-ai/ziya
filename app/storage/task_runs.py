@@ -204,6 +204,55 @@ class TaskRunStorage(BaseStorage[TaskRun]):
                     runs.append(run)
         return sorted(runs, key=lambda r: r.created_at, reverse=True)
 
+    # path -> (mtime_ns, size, inode, head) of a run record, where head is
+    # its top-level scalar fields.  Shared by every instance (keys are
+    # absolute paths).
+    _summary_cache: Dict[str, tuple] = {}
+
+    def list_heads(self, card_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Each run's top-level scalar fields (ids, status, times, attempt),
+        newest first, optionally of one card.  No block states, iteration
+        summaries, artifacts or snapshots.
+
+        For listings.  ``list()`` returns whole records: 55 MB of JSON for
+        one project's 178 runs, which the deck asked for on every open and
+        every 4 s while a run was live.  A file is read again only when it
+        changes.
+        """
+        out: List[Dict[str, Any]] = []
+        if not self.runs_dir.exists():
+            return out
+        prefix = str(self.runs_dir) + os.sep
+        seen = set()
+        for run_file in self.runs_dir.glob("*.json"):
+            key = str(run_file)
+            try:
+                st = run_file.stat()
+            except OSError:
+                continue
+            seen.add(key)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            cached = self._summary_cache.get(key)
+            if cached is None or cached[:3] != stamp:
+                data = self._read_json(run_file)
+                if not isinstance(data, dict) or not data:
+                    continue        # unreadable now; not cached, tried again
+                head = normalize_run_record({
+                    k: v for k, v in data.items()
+                    if v is None or isinstance(v, (str, int, float, bool))
+                })
+                cached = stamp + (head,)
+                self._summary_cache[key] = cached
+            head = cached[3]
+            if not head.get("card_id") or (card_id and head["card_id"] != card_id):
+                continue
+            out.append(dict(head))
+        # Records deleted since the last call.
+        for key in [k for k in list(self._summary_cache)
+                    if k.startswith(prefix) and k not in seen]:
+            self._summary_cache.pop(key, None)
+        return sorted(out, key=lambda h: h.get("created_at") or 0, reverse=True)
+
     # path -> (mtime_ns, size, inode, card_id, status) of a run record.  A
     # finished run is read once per process; a file is read again only
     # when it changes.  Shared by every instance (keys are absolute paths).

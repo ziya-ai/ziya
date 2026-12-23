@@ -48,11 +48,20 @@ export async function launchTaskCard(
   return res.json();
 }
 
+/**
+ * Runs of a project, newest first.
+ *
+ * summary asks for each run's top-level scalar fields only (id, card,
+ * status, times, attempt): block_states, artifact and the snapshots come
+ * back empty.  Use it for any listing.  Whole records were 55 MB of JSON
+ * for one project's 178 runs; read a single run with getTaskRun.
+ */
 export async function listTaskRuns(
-  projectId: string, opts?: { cardId?: string },
+  projectId: string, opts?: { cardId?: string; summary?: boolean },
 ): Promise<TaskRun[]> {
   const url = new URL(runsBase(projectId), window.location.origin);
   if (opts?.cardId) url.searchParams.set('card_id', opts.cardId);
+  if (opts?.summary) url.searchParams.set('summary', 'true');
   const res = await fetch(url.toString(), { headers: projectHeaders() });
   if (!res.ok) throw new Error(`listTaskRuns failed: ${res.status}`);
   return res.json();

@@ -66,9 +66,20 @@ def _job_index(project_path: Optional[str]) -> Dict[str, Any]:
 def list_task_runs(
     project_id: str,
     card_id: Optional[str] = Query(None),
+    summary: bool = Query(False),
 ):
-    """List runs for a project.  Filter by card_id if supplied."""
-    return _get_storage(project_id).list(card_id=card_id)
+    """List runs for a project.  Filter by card_id if supplied.
+
+    ``summary=true`` returns each run's top-level scalar fields only (ids,
+    status, times, attempt); block states, artifacts and snapshots come
+    back empty.  It is what a listing needs: whole records were 55 MB for
+    one project's 178 runs, and the deck fetched them on every open and
+    every 4 s while a run was live.  Read one run with GET /{run_id}.
+    """
+    storage = _get_storage(project_id)
+    if summary:
+        return storage.list_heads(card_id=card_id)
+    return storage.list(card_id=card_id)
 
 
 @router.get("/status-index")
