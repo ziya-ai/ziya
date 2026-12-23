@@ -8,6 +8,9 @@ import { Folders } from '../utils/types';
 import { debounce } from 'lodash';
 import { message } from 'antd';
 import { convertToTreeData, fileExplorerViewState, lazyExternalKeysToLoad, subtreeHasLazy } from '../utils/folderUtil';
+import {
+  claimFolder, loadAutoExpanded, saveAutoExpanded, staleAutoExpanded,
+} from '../utils/autoExpandedFolders';
 import Tooltip from '@mui/material/Tooltip';
 import { getFileIcon, getFolderIcon } from '../utils/fileIcons';
 
@@ -117,6 +120,10 @@ export const MUIFileExplorer = React.memo(() => {
   // keys only; and a window during which a tree click suppresses it.
   const prevCheckedSetRef = useRef<Set<string>>(new Set());
   const suppressAutoExpandUntilRef = useRef<number>(0);
+  // Folders the auto-expand effect opened, not the user
+  // (utils/autoExpandedFolders.ts).  Mutated in place; closed again once
+  // nothing under them is checked.
+  const [autoExpanded] = useState<Set<string>>(() => loadAutoExpanded(expandedKeys.map(String)));
   const lastDBFetchRef = useRef<number>(0);
   const lastClickRef = useRef<number>(0);
   // Lazy [external] folders being fetched, and ones that failed (not retried
@@ -313,6 +320,8 @@ export const MUIFileExplorer = React.memo(() => {
 
     const handleToggle = useCallback(() => {
       if (isDir) {
+        // Opened or closed by the user: never closed for them.
+        claimFolder(autoExpanded, String(node.key));
         setExpandedKeys(prev =>
           isExpanded
             ? prev.filter(key => key !== String(node.key))
@@ -623,6 +632,19 @@ export const MUIFileExplorer = React.memo(() => {
     }
     lastCheckedKeysRef.current = checkedKeysSignature;
 
+    // Close the folders this effect opened once nothing under them is
+    // checked.  After a click in the tree the user is working in that
+    // folder: it becomes theirs instead of closing under the pointer.
+    const stale = staleAutoExpanded(autoExpanded, checkedKeys.map(String));
+    if (stale.length > 0) {
+      stale.forEach(k => autoExpanded.delete(k));
+      saveAutoExpanded(autoExpanded);
+      if (Date.now() >= suppressAutoExpandUntilRef.current) {
+        const gone = new Set(stale);
+        setExpandedKeys(prev => prev.filter(k => !gone.has(String(k))));
+      }
+    }
+
     // Skip if no tree data or checked keys
     if (!treeData || treeData.length === 0 || checkedKeys.length === 0) {
       // Don't collapse manually expanded folders when there are no selections
@@ -696,15 +718,12 @@ export const MUIFileExplorer = React.memo(() => {
     const newExpandedKeys = Array.from(requiredExpansions).filter(k => !current.has(k));
     if (newExpandedKeys.length === 0) return;
 
-    // When search is active, preserve search-driven expansions
-    // When not searching, MERGE with existing manual expansions instead of replacing
-    if (searchValue) {
-      const mergedKeys = Array.from(new Set([...expandedKeys, ...newExpandedKeys]));
-      setExpandedKeys(mergedKeys);
-    } else {
-      const mergedKeys = Array.from(new Set([...expandedKeys, ...newExpandedKeys]));
-      setExpandedKeys(mergedKeys);
-    }
+    // Only the folders opened here are recorded; one already open (by the
+    // user or a search) keeps its owner.  Merged onto the latest list, so
+    // the folders closed above stay closed.
+    newExpandedKeys.forEach(k => autoExpanded.add(k));
+    saveAutoExpanded(autoExpanded);
+    setExpandedKeys(prev => Array.from(new Set([...prev.map(String), ...newExpandedKeys])));
   }, [treeData, checkedKeys]); // Run when tree data or selections change
 
   // List lazy [external] folders the user has opened, and those on the path
