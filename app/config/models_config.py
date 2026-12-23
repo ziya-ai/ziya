@@ -34,7 +34,7 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
         "fable": "fable5",
         "mythos": "mythos5",
         "sonnet": "sonnet4.6",
-        "opus": "opus5.5",
+        "opus": "opus5.6",
         "haiku": "haiku-4.5",
         "nova": "nova-pro",
         "ergo": "ergo-1.0",
@@ -53,13 +53,29 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     },
     "google": {
         "gemini": "gemini-3.1-pro",
-        "flash": "gemini-flash",
-        "argon": "gemini-4-argon",
+        # Where Google now routes gemini-2.5-flash (see below), so `flash`
+        # keeps giving what it gave before the entry was removed.
+        "flash": "gemini-3.5-flash-lite",
+        "argon": "gemini-4-carbon",
+        "carbon": "gemini-4-carbon",
+        "neon": "gemini-4-neon",
+        "hydrogen": "gemini-4-hydrogen",
+        "helium": "gemini-helium",
         # Shut down by Google (API models page, 2026-10-01) — keep the old
-        # names resolving for users with saved settings.  Both land on the
-        # cheapest live model of the same shape.
-        "gemini-2.0-flash": "gemini-flash",
+        # names resolving for users with saved settings.  Each lands on
+        # Google's recommended replacement.
+        "gemini-2.0-flash": "gemini-3.6-flash",
         "gemini-2.0-flash-lite": "gemini-3.1-flash-lite",
+        # Deprecated by Google and routed server-side to a replacement
+        # (deprecations page, read 2026-12-21).  The entries are removed;
+        # each old name resolves to the model Google already routes it to,
+        # so nothing a saved setting gets changes.
+        "gemini-4-argon": "gemini-4-carbon",      # from 2026-12-15
+        "gemini-2.5-pro": "gemini-3.8-flash",     # from 2026-12-01
+        "gemini-flash": "gemini-3.5-flash-lite",  # gemini-2.5-flash, from 2026-12-01
+        "gemini-2.5-flash": "gemini-3.5-flash-lite",
+        "gemini-3.7-flash": "gemini-3.8-flash",
+        "gemini-3.5-flash": "gemini-3.6-flash",
     },
     "openai": {
         # Entries removed 2026-10.  gpt-5.5-mini / -nano were never served
@@ -208,7 +224,7 @@ SERVICE_MODEL_OVERRIDES: dict[str, dict[str, str]] = {
     # ZIYA_MEMORY_EVAL_MODEL.
     "memory_eval": {
         "bedrock": "us.anthropic.claude-opus-4-8",
-        "google": "gemini-3.1-pro-preview",
+        "google": "gemini-4-carbon",
         "openai": "gpt-5.5",
         "anthropic": "claude-opus-4-8",
     },
@@ -670,11 +686,10 @@ MODEL_CONFIGS = {
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "sonnet5.5": {
-            # Owns the bedrock `medium` rung (moved off sonnet5).  Live-verified
+            # Owned the bedrock `medium` rung until sonnet5.6.  Live-verified
             # 2026-10-09: us. and global. profiles invoke via Converse from
             # us-west-2; temperature rejected ("deprecated for this model").
             # No eu. profile was listed in us-east-1 / us-west-2, so none here.
-            "tier": "medium",
             "model_id": {
                 "us": "us.anthropic.claude-sonnet-5-5",
                 "global": "global.anthropic.claude-sonnet-5-5"
@@ -695,6 +710,42 @@ MODEL_CONFIGS = {
             "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "supports_context_caching": True,
             "supports_assistant_prefill": False,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "sonnet5.6": {
+            # Released 2026-12-21; owns the bedrock `medium` rung (moved off
+            # sonnet5.5).  Live-verified 2026-12-21 with invoke_model in the
+            # request shape app/providers/bedrock.py sends: us. and global.
+            # profiles answer from us-east-1 and us-west-2.  There is no eu.
+            # profile (eu-west-1 / eu-central-1 list global. only).  Window
+            # 1,000,000 (a longer prompt is refused "> 1000000 maximum");
+            # output 128,000 (128,001 refused).  Thinking is adaptive only:
+            # type disabled and type enabled are refused, and effort takes
+            # low..max with no "none".  temperature / top_p / top_k, assistant
+            # prefill and a forced tool_choice (any / tool) are refused.
+            # Effort is accepted without the effort beta header.
+            "tier": "medium",
+            "model_id": {
+                "us": "us.anthropic.claude-sonnet-5-6",
+                "global": "global.anthropic.claude-sonnet-5-6"
+            },
+            "available_regions": [
+                "us-east-1", "us-east-2", "us-west-2"
+            ],
+            "preferred_region": "us-east-1",
+            "token_limit": 1000000,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 36000,
+            "supports_max_input_tokens": True,
+            "supports_thinking": True,
+            "supports_vision": True,
+            "family": "claude",
+            "supports_adaptive_thinking": True,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+            "supports_context_caching": True,
+            "supports_assistant_prefill": False,
+            "effort_beta_required": False,
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "opus4.5": {
@@ -828,12 +879,11 @@ MODEL_CONFIGS = {
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "opus5.5": {
-            # Owns the bedrock `large` rung (moved off opus4.8/opus5 so tier
-            # resolution tracks the newest Opus, per the tier design note).
+            # Owned the bedrock `large` rung until opus5.6 (tier resolution
+            # tracks the newest Opus, per the tier design note).
             # Live-verified 2026-09-23: anthropic.claude-opus-5-5 "Claude
             # Opus 5.5" on bedrock-runtime with us./eu./global. inference
             # profiles (us-east-1, us-west-2, eu-west-1); TEXT+IMAGE input.
-            "tier": "large",
             "model_id": {
                 "us": "us.anthropic.claude-opus-5-5",
                 "eu": "eu.anthropic.claude-opus-5-5",
@@ -863,6 +913,39 @@ MODEL_CONFIGS = {
             # Inherits 4.7/4.8/5's sampling-parameter restrictions
             # (temperature/top_p/top_k rejected with 400). Steer via
             # prompting + the `effort` parameter instead.
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "opus5.6": {
+            # Released 2026-12-21; owns the bedrock `large` rung and the
+            # `opus` alias (moved off opus5.5).  Live-verified 2026-12-21 with
+            # the probes described at sonnet5.6, with the same results:
+            # us. and global. profiles only (unlike opus5.5 there is no eu.
+            # profile), 1,000,000 window, 128,000 output, adaptive thinking
+            # only, effort low..max with no "none", and sampling parameters,
+            # prefill and a forced tool_choice refused.
+            "tier": "large",
+            "model_id": {
+                "us": "us.anthropic.claude-opus-5-6",
+                "global": "global.anthropic.claude-opus-5-6"
+            },
+            "available_regions": ["us-east-1", "us-east-2", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "token_limit": 1000000,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 32000,
+            "max_iterations": 8,
+            "timeout_multiplier": 6,
+            "is_advanced_model": True,
+            "supports_max_input_tokens": True,
+            "supports_thinking": True,
+            "family": "claude",
+            "supports_context_caching": True,
+            "supports_adaptive_thinking": True,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+            "supports_vision": True,
+            "supports_assistant_prefill": False,
+            "effort_beta_required": False,
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "haiku-4.5": {
@@ -1040,6 +1123,31 @@ MODEL_CONFIGS = {
             "model_id": {
                 "us": "us.moonshotai.kimi-k3",
                 "global": "global.moonshotai.kimi-k3"
+            },
+            "available_regions": ["us-east-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 120000,
+            "default_max_output_tokens": 32000,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "kimi-k3.1": {
+            # Listed 2026-12-21: moonshotai.kimi-k3.1, TEXT+IMAGE in, us. and
+            # global. profiles in us-east-1 / us-west-2 (global. also in
+            # eu-west-1 / eu-central-1).  Bedrock validates requests to it
+            # (temperature refused: "doesn't support the temperature field"),
+            # but every invocation from the account it was probed on was
+            # throttled ("Too many tokens"), even at maxTokens 64.  Nothing
+            # else was measured: window, output ceiling and Converse routing
+            # (no wrapper_class) are kimi-k3's.
+            "model_id": {
+                "us": "us.moonshotai.kimi-k3.1",
+                "global": "global.moonshotai.kimi-k3.1"
             },
             "available_regions": ["us-east-1", "us-west-2"],
             "preferred_region": "us-east-1",
@@ -1782,27 +1890,110 @@ MODEL_CONFIGS = {
             "supports_thinking": True,
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
+        # Listed 2026-12-21, in the native-Converse shape of the GPT-6 family
+        # above (no wrapper_class; us./global. profiles in us-east-1 and
+        # us-west-2, global. also in eu-west-1 / eu-central-1; TEXT+IMAGE in).
+        # 6.1 Terra, 6.2 Astra and 6.2 Sol live-verified 2026-12-21 from
+        # us-west-2: us. and global. answer, a tool call comes back as
+        # toolUse, temperature and topP are refused, maxTokens 128000 is
+        # accepted and more is refused.  The window was not probed; it is
+        # gpt-6-sol's.  GPT-6.3 Astra: every invocation from the probing
+        # account was throttled ("Too many tokens"), so only what Bedrock
+        # validates before running a request is known: temperature and topP
+        # refused, output limit 130000.
+        "gpt-6.1-terra": {
+            "model_id": {
+                "us": "us.openai.gpt-6.1-terra",
+                "global": "global.openai.gpt-6.1-terra"
+            },
+            "available_regions": ["us-east-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 32000,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "gpt-6.2-astra": {
+            "model_id": {
+                "us": "us.openai.gpt-6.2-astra",
+                "global": "global.openai.gpt-6.2-astra"
+            },
+            "available_regions": ["us-east-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 32000,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "gpt-6.2-sol": {
+            "model_id": {
+                "us": "us.openai.gpt-6.2-sol",
+                "global": "global.openai.gpt-6.2-sol"
+            },
+            "available_regions": ["us-east-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 32000,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "gpt-6.3-astra": {
+            "model_id": {
+                "us": "us.openai.gpt-6.3-astra",
+                "global": "global.openai.gpt-6.3-astra"
+            },
+            "available_regions": ["us-east-1", "us-west-2"],
+            "preferred_region": "us-east-1",
+            "family": "oss_openai_gpt",
+            "token_limit": 1048576,
+            "max_input_tokens": 1048576,
+            "context_window": 1048576,
+            "max_output_tokens": 130000,
+            "default_max_output_tokens": 32000,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
     },
     "google": {
         # Source: ai.google.dev/gemini-api/docs/models and the per-model
-        # pages, read 2026-10-01.  Gemini 2.0 Flash / Flash-Lite and
-        # 3 Pro Preview are shut down; the 2.0 names survive only as
-        # MODEL_ALIASES.  Every Gemini 3.x text entry is a 1M-input /
-        # 65,536-output model with caching, function calling and thinking
-        # levels (3.7 and 3.8 reject the `minimal` level).
-        "gemini-4-argon": {
-            # Announced 2026-09-30 (blog.google, "Gemini 4 Argon").  Now
-            # listed on the API models page and serving generateContent
-            # (live-verified 2026-10-15), so the id is confirmed.  The models
-            # page publishes a 1,048,576-input / 32,768-output window; the
-            # earlier 1M output figure came from the announcement and is
-            # superseded here.  Introductory pricing still from the
-            # announcement.  Left untier-tagged on purpose: new/premium, keep
-            # it out of automatic background routing until cost is confirmed.
-            "model_id": "gemini-4-argon",
+        # pages, read 2026-10-01; Gemini 4 and the deprecations re-read
+        # 2026-12-21 against /v1beta/models.  Shut-down or server-routed
+        # models (2.0 Flash, 2.5 Pro / Flash, 3.5 / 3.7 Flash, 4 Argon)
+        # survive only as MODEL_ALIASES.  Every entry here is a 1M-window
+        # model with function calling and thinking levels.
+        #
+        # Gemini 4: Carbon, Neon, Hydrogen and Helium share Gemini 3's API
+        # surface (family "gemini-3": thinking_level, native tools).  Each
+        # takes text / image / video / audio / documents, caches implicitly
+        # only, and has a 1,048,576-token unified window.  All four ids are
+        # in /v1beta/models; no generateContent call was verified (every
+        # probe on 2026-12-21 was refused: prepaid credits depleted).
+        # Untiered: Carbon and Neon are not available on the free tier, and
+        # none has been seen to answer a request from Ziya yet.
+        "gemini-4-carbon": {
+            # Released 2026-11-10, Google's strongest model; thinking levels
+            # low / medium / high.  The per-model page gives 65,536 output
+            # per synchronous request, but /v1beta/models reports
+            # outputTokenLimit 32768 (as it did for Argon), so the lower
+            # figure is used until a larger request is seen to succeed.
+            "model_id": "gemini-4-carbon",
             "token_limit": 1048576,
-            # Same API surface as Gemini 3 (thinking_level, native tools);
-            # the family name selects that surface, not the generation.
             "family": "gemini-3",
             "max_output_tokens": 32768,
             "default_max_output_tokens": 16384,
@@ -1812,8 +2003,10 @@ MODEL_CONFIGS = {
             "native_function_calling": True,
             "thinking_level": "medium",
         },
-        "gemini-3.8-flash": {
-            "model_id": "gemini-3.8-flash",
+        "gemini-4-neon": {
+            # Released 2026-11-18; levels low..xhigh; 65,536 output (page
+            # and /models agree).
+            "model_id": "gemini-4-neon",
             "token_limit": 1048576,
             "family": "gemini-3",
             "max_output_tokens": 65536,
@@ -1824,8 +2017,37 @@ MODEL_CONFIGS = {
             "native_function_calling": True,
             "thinking_level": "medium",
         },
-        "gemini-3.7-flash": {
-            "model_id": "gemini-3.7-flash",
+        "gemini-4-hydrogen": {
+            # Released 2026-11-12; levels low..xhigh; free tier available.
+            "model_id": "gemini-4-hydrogen",
+            "token_limit": 1048576,
+            "family": "gemini-3",
+            "max_output_tokens": 65536,
+            "default_max_output_tokens": 32768,
+            "convert_system_message_to_human": False,
+            "supports_vision": True,
+            "supports_function_calling": True,
+            "native_function_calling": True,
+            "thinking_level": "medium",
+        },
+        "gemini-helium": {
+            # Released 2026-12-18; levels minimal..xhigh; free tier
+            # available.  The documented code has no generation in it
+            # (/models also serves gemini-4-helium), so the provider gates
+            # thinking_level on the family as well as the id.
+            "model_id": "gemini-helium",
+            "token_limit": 1048576,
+            "family": "gemini-3",
+            "max_output_tokens": 65536,
+            "default_max_output_tokens": 32768,
+            "convert_system_message_to_human": False,
+            "supports_vision": True,
+            "supports_function_calling": True,
+            "native_function_calling": True,
+            "thinking_level": "medium",
+        },
+        "gemini-3.8-flash": {
+            "model_id": "gemini-3.8-flash",
             "token_limit": 1048576,
             "family": "gemini-3",
             "max_output_tokens": 65536,
@@ -1848,19 +2070,10 @@ MODEL_CONFIGS = {
             "native_function_calling": True,
             "thinking_level": "medium",
         },
-        "gemini-3.5-flash": {
-            "model_id": "gemini-3.5-flash",
-            "token_limit": 1048576,
-            "family": "gemini-3",
-            "max_output_tokens": 65536,
-            "default_max_output_tokens": 32768,
-            "convert_system_message_to_human": False,
-            "supports_vision": True,
-            "supports_function_calling": True,
-            "native_function_calling": True,
-            "thinking_level": "medium",
-        },
         "gemini-3.5-flash-lite": {
+            # The small rung: where Google routes gemini-2.5-flash, the
+            # previous small model, at the same rates.
+            "tier": "small",
             "model_id": "gemini-3.5-flash-lite",
             "token_limit": 1048576,
             "family": "gemini-3",
@@ -1961,27 +2174,6 @@ MODEL_CONFIGS = {
             "supports_function_calling": True,
             "native_function_calling": True,
             "thinking_level": "medium"
-        },
-        "gemini-2.5-pro": {
-            "model_id": "gemini-2.5-pro",
-            "token_limit": 1048576,
-            "family": "gemini-pro",
-            "max_output_tokens": 65536,  # Gemini 2.5 Pro supports up to 65K output tokens
-            "convert_system_message_to_human": False,
-            "supports_vision": True,  # Gemini Pro supports vision
-            "supports_function_calling": True,
-            "native_function_calling": True,
-        },
-        "gemini-flash": {
-            "tier": "small",
-            "model_id": "gemini-2.5-flash",
-            "token_limit": 1048576,
-            "family": "gemini-flash",
-            "max_output_tokens": 65536,
-            "convert_system_message_to_human": False,
-            "supports_vision": True,  # Gemini Flash supports vision
-            "supports_function_calling": True,
-            "native_function_calling": True,
         },
         "gemini-2.5-flash-lite": {
             "model_id": "gemini-2.5-flash-lite",

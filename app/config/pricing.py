@@ -79,7 +79,7 @@ SERVICE_TIERS: Tuple[str, ...] = ("standard", "priority", "flex", "batch")
 # Revision of the BUILT-IN table below.  Bump when a price changes.  The
 # effective catalog version reported on every priced line combines this
 # with a content hash of the user overlay (see PricingCatalog.version).
-CATALOG_REVISION = "2026-12-01"
+CATALOG_REVISION = "2026-12-21"
 
 PRICING_FILENAME = "pricing.json"
 
@@ -207,8 +207,10 @@ _CLAUDE_CARDS = [
     (["*claude-fable-5", "*claude-fable-5-20*", "*claude-fable-5-v*",
       "*claude-mythos-5", "*claude-mythos-5-20*", "*claude-mythos-5-v*"],
      _anthropic_card(10.0, 50.0, 1.0, 12.50, 20.0)),
-    (["*claude-opus-5-5*"],
-     _anthropic_card(4.0, 20.0, 0.20, 5.0, 8.0, "cache read 0.05x on Opus 5.5")),
+    # Opus 5.6 and Sonnet 5.6 (pricing page, read 2026-12-21) list the same
+    # rates as their 5.5 predecessors, cache read 0.05x included.
+    (["*claude-opus-5-5*", "*claude-opus-5-6*"],
+     _anthropic_card(4.0, 20.0, 0.20, 5.0, 8.0, "cache read 0.05x on Opus 5.5 and 5.6")),
     (["*claude-opus-4-1*", "*claude-opus-4-2025*"], _anthropic_card(15.0, 75.0, 1.5, 18.75, 30.0)),
     (["*claude-opus-4-5*", "*claude-opus-4-6*", "*claude-opus-4-7*", "*claude-opus-4-8*",
       "*claude-opus-5", "*claude-opus-5-20*", "*claude-opus-5-v*"],
@@ -219,8 +221,8 @@ _CLAUDE_CARDS = [
     # render on the page the day this was read.
     # Sonnet 5.5 has its own card: cache read is 0.05x (pricing page, read
     # 2026-10-09).  Globs kept disjoint as for Opus.
-    (["*claude-sonnet-5-5*"],
-     _anthropic_card(2.0, 10.0, 0.10, 2.50, 4.0, "cache read 0.05x on Sonnet 5.5")),
+    (["*claude-sonnet-5-5*", "*claude-sonnet-5-6*"],
+     _anthropic_card(2.0, 10.0, 0.10, 2.50, 4.0, "cache read 0.05x on Sonnet 5.5 and 5.6")),
     (["*claude-sonnet-5", "*claude-sonnet-5-20*", "*claude-sonnet-5-v*"],
      _anthropic_card(2.0, 10.0, 0.20, 2.50, 4.0)),
     # Haiku 5.5 (platform.claude.com pricing, read 2026-10-09): every rate
@@ -363,6 +365,7 @@ BUILTIN_CATALOG: List[Dict[str, Any]] = (
     ])
     + _expand("google", [
         # Source: ai.google.dev/gemini-api/docs/pricing, read 2026-10-01.
+        # Gemini 4 and the server-side reroutes re-read 2026-12-21.
         # Text / image / video rates; the audio-input surcharge on the
         # Flash-Lite and 3 Flash cards is not modelled.  Globs are kept
         # disjoint from -lite / -live / -tts / -image variants on purpose.
@@ -370,6 +373,17 @@ BUILTIN_CATALOG: List[Dict[str, Any]] = (
             1.25, 10.0, 0.125, _GOOGLE_TIERS,
             long_context={"above_input_tokens": 200_000,
                           "unit_prices": {"input": 2.50, "output": 15.0, "cache_read": 0.25}})),
+        # From 2026-12-01 gemini-2.5-pro is routed to gemini-3.8-flash and
+        # billed at its rates (deprecations page).  gemini-2.5-flash is
+        # routed to 3.5 Flash-Lite, whose card equals its own, so it needs
+        # no dated row.
+        (["gemini-2.5-pro"], _simple(
+            0.75, 3.75, 0.075, _GOOGLE_TIERS,
+            effective_from="2026-12-01", effective_to="2026-12-31",
+            note="routed to gemini-3.8-flash, introductory rate")),
+        (["gemini-2.5-pro"], _simple(
+            1.50, 7.50, 0.15, _GOOGLE_TIERS,
+            effective_from="2027-01-01", note="routed to gemini-3.8-flash")),
         (["gemini-2.5-flash-lite*"], _simple(0.10, 0.40, 0.01, _GOOGLE_TIERS)),
         (["gemini-2.5-flash", "gemini-2.5-flash-[!l]*"], _simple(0.30, 2.50, 0.03, _GOOGLE_TIERS)),
         # Shut down 2026; kept so historical rows still price.
@@ -396,14 +410,24 @@ BUILTIN_CATALOG: List[Dict[str, Any]] = (
         (_GEMINI_3X_FLASH_PATTERNS, _simple(
             1.50, 7.50, 0.15, _GOOGLE_TIERS,
             effective_from="2027-01-01", note="standard pricing from 2027-01-01")),
+        # Gemini 4 (pricing page, read 2026-12-21): flat rates with no
+        # long-context step-up; Batch and Flex 0.5x, Priority 1.8x (the
+        # published Priority cells are $7.20 / $5.40 / $2.70 input).
+        (["gemini-4-carbon*"], _simple(4.0, 20.0, 0.20, _GOOGLE_TIERS)),
+        (["gemini-4-neon*"], _simple(3.0, 15.0, 0.15, _GOOGLE_TIERS)),
+        (["gemini-4-hydrogen*", "gemini-helium*", "gemini-4-helium*"],
+         _simple(1.50, 7.50, 0.075, _GOOGLE_TIERS)),
         # Gemini 4 Argon: introductory $2 / $10 with cached input at 95% off,
-        # per the 2026-09-30 announcement.  Not on the API pricing page yet;
-        # only the Google-wide Batch discount is assumed.  The id glob is
-        # provisional, matching the models_config entry.
+        # per the 2026-09-30 announcement.  Shut down 2026-12-15: requests
+        # from existing projects are routed to gemini-4-carbon at Carbon
+        # rates.
         (["gemini-4-argon*"], _simple(
             2.0, 10.0, 0.10, {"standard": 1.0, "batch": 0.5},
             effective_from="2026-09-30",
-            note="introductory pricing from the 2026-09-30 announcement; endpoint id provisional")),
+            note="introductory pricing from the 2026-09-30 announcement")),
+        (["gemini-4-argon*"], _simple(
+            4.0, 20.0, 0.20, _GOOGLE_TIERS,
+            effective_from="2026-12-15", note="routed to gemini-4-carbon at Carbon rates")),
     ])
     + _expand("zai", [
         # docs.z.ai/guides/overview/pricing, read 2026-10-01.  Exact names:

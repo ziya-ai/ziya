@@ -250,6 +250,7 @@ class DirectGoogleModel:
             supports_thinking = (
                 "gemini-3" in self.model_name.lower() or
                 "gemini-4" in self.model_name.lower() or
+                "gemini-helium" in self.model_name.lower() or
                 "thinking" in self.model_name.lower()
             )
             if self.thinking_level and supports_thinking:

@@ -48,8 +48,9 @@ class TestOpus55Entries:
 
 
 class TestOpusAliasTracksNewest:
-    def test_bedrock_opus_alias_points_at_5_5(self):
-        assert MODEL_ALIASES["bedrock"]["opus"] == "opus5.5"
+    def test_bedrock_opus_alias_points_at_newest(self):
+        # Moved to opus5.6 on 2026-12-21 (tests/test_bedrock_models_2026_12.py).
+        assert MODEL_ALIASES["bedrock"]["opus"] == "opus5.6"
 
     def test_anthropic_opus_alias_points_at_5_5(self):
         assert MODEL_ALIASES["anthropic"]["opus"] == "claude-opus-5-5"
@@ -63,8 +64,10 @@ class TestOpusAliasTracksNewest:
 
 
 class TestLargeTierTracksNewest:
-    def test_bedrock_large_resolves_to_5_5(self):
-        assert resolve_tier_model("bedrock", "large") == "opus5.5"
+    def test_bedrock_large_resolves_to_newest(self):
+        # Moved to opus5.6 on 2026-12-21; opus5.5 no longer carries a tier.
+        assert resolve_tier_model("bedrock", "large") == "opus5.6"
+        assert "tier" not in MODEL_CONFIGS["bedrock"]["opus5.5"]
 
     def test_anthropic_large_resolves_to_5_5(self):
         assert resolve_tier_model("anthropic", "large") == "claude-opus-5-5"

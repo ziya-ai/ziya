@@ -124,10 +124,15 @@ call and a January call price differently without a catalog change); the
 audio-input surcharge on the Flash‑Lite / 3 Flash cards is not modelled;
 Google does not halve the 3.1 Pro Batch cache-read rate, which a uniform
 tier factor cannot express, so that one cell prices slightly low. **Gemini
-4 Argon** carries its announced introductory rate ($2 / $10, cached input
-95% off) from 2026‑09‑30 under a provisional `gemini-4-argon*` glob — the
-endpoint was not on the API models page when this was written, so the id in
-`models_config.py` and here must be corrected once Google publishes it.
+4** (read 2026‑12‑21) is flat, with no long-context step-up, and has the
+same tier factors: Carbon $4 / $20 / $0.20, Neon $3 / $15 / $0.15, Hydrogen
+and Helium $1.50 / $7.50 / $0.075. **Rerouted models** are priced at the
+model Google bills them as, from the day it began: Argon at its
+introductory $2 / $10 from 2026‑09‑30 and at Carbon rates from 2026‑12‑15;
+2.5 Pro at its own card until 2026‑11‑30 and at 3.8 Flash rates from
+2026‑12‑01. 2.5 Flash is routed to 3.5 Flash‑Lite, whose card equals its
+own. 3.5 Flash keeps its card: Google gives no date for its reroute to
+3.6 Flash.
 `gemini-pro-latest` (the `gemini-latest` alias) is a floating pointer and
 is intentionally unpriced; use the concrete model if cost matters.
 

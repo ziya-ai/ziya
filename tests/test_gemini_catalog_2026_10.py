@@ -101,9 +101,10 @@ def test_shut_down_ids_are_aliases_not_entries_and_no_service_default_uses_them(
     for category, by_ep in SERVICE_MODEL_OVERRIDES.items():
         if "google" in by_ep:
             assert by_ep["google"] in google, (category, by_ep["google"])
-    # Argon is reachable by alias but must not be a tier rung (not public yet).
-    assert MODEL_ALIASES["google"]["argon"] == "gemini-4-argon"
-    assert "tier" not in google["gemini-4-argon"]
+    # Argon was shut down 2026-12-15 and is routed to Carbon; its names
+    # follow (tests/test_gemini_catalog_2026_12.py).
+    assert "gemini-4-argon" not in google
+    assert MODEL_ALIASES["google"]["argon"] == "gemini-4-carbon"
 
 
 def test_google_tier_rungs_resolve_to_live_models():
@@ -231,10 +232,11 @@ def test_argon_and_3x_flash_publish_thinking_level_capability():
     """model_routes publishes supports_thinking_level only for family gemini-3."""
     from app.config.models_config import MODEL_CONFIGS
     google = MODEL_CONFIGS["google"]
-    for key in ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash",
-                "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
+    # Argon, 3.7 Flash and 3.5 Flash are aliases since 2026-12-21; the
+    # Gemini 4 line that replaced Argon is pinned in test_gemini_catalog_2026_12.
+    for key in ("gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-helium",
+                "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite"):
         assert google[key]["family"] == "gemini-3", key
         assert google[key]["thinking_level"] in ("low", "medium", "high"), key
         assert google[key]["token_limit"] == 1048576, key
-    assert google["gemini-4-argon"]["max_output_tokens"] == 1_000_000

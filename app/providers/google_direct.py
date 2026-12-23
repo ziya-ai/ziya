@@ -364,8 +364,11 @@ class GoogleDirectProvider(LLMProvider):
         # model reasons at all, not only when a level is configured.
         thinking_kwargs: Dict[str, Any] = {}
         mid = self.model_id.lower()
+        # The family names the API surface: gemini-helium carries no
+        # generation in its id but takes thinking_level like the rest.
         if self.thinking_level and (
             "gemini-3" in mid or "gemini-4" in mid or "thinking" in mid
+            or (self.model_config or {}).get("family") == "gemini-3"
         ):
             thinking_kwargs["thinking_level"] = self.thinking_level.upper()
         if config.thinking is not None and (
