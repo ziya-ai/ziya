@@ -837,6 +837,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001
         app_logger.debug(f"stall watchdog not started: {e}")
 
+    # Continuous event-loop lag, reported by /api/debug/threads and in
+    # stall reports (app/utils/responsiveness.py).  Always on: one timer.
+    try:
+        from app.utils.responsiveness import start_loop_lag
+        start_loop_lag()
+    except Exception as e:  # noqa: BLE001
+        app_logger.debug(f"loop lag measurement not started: {e}")
+
     # Opt-in event-loop stall detector: ZIYA_DEBUG_LOOP=1
     #
     # Diagnoses "server serves nothing for N seconds" symptoms. Any callback or

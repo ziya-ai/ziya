@@ -44,8 +44,9 @@ def display_executor() -> ThreadPoolExecutor:
 
 async def run_for_display(fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """``asyncio.to_thread`` on the display pool, with the request context."""
+    from app.utils.responsiveness import timed
     ctx = contextvars.copy_context()
-    call = functools.partial(ctx.run, fn, *args, **kwargs)
+    call = timed("display", "ui", functools.partial(ctx.run, fn, *args, **kwargs))
     return await asyncio.get_running_loop().run_in_executor(_display_executor, call)
 
 
