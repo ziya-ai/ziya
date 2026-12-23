@@ -693,6 +693,66 @@ export function canReusePrevConversation(mc: any, existing: any): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Message bodies held in memory
+// ---------------------------------------------------------------------------
+//
+// A tab's heap follows the conversation text it holds: 412 MB + 2.8 MB per
+// MB of text over 450 samples of one tab (death reports of 2026-12-19 to
+// 2026-12-21), and that text only grew.  Every body a tab ever loaded
+// stayed loaded, and every save in another tab loaded one more.  IndexedDB
+// holds every body; a shell is hydrated from it when it is opened.
+
+/** Loaded bodies kept besides the conversation on screen and those streaming. */
+export const LOADED_BODY_KEEP = 32;
+
+const touchedAt = (c: any): number => Math.max(c?.lastAccessedAt || 0, c?._version || 0);
+
+/**
+ * Ids of the conversations whose message bodies stay in memory: every id in
+ * `pinned` (on screen, streaming) and the `cap` most recently touched of
+ * the other loaded ones.
+ */
+export function bodiesToKeep(
+    convs: readonly any[], pinned: ReadonlySet<string>, cap: number = LOADED_BODY_KEEP,
+): Set<string> {
+    const keep = new Set<string>(pinned);
+    const loaded = convs.filter(c => c?.id && !c._isShell && !keep.has(c.id)
+        && Array.isArray(c.messages) && c.messages.length > 0);
+    loaded.sort((a, b) => touchedAt(b) - touchedAt(a));
+    for (const c of loaded.slice(0, Math.max(0, cap))) keep.add(c.id);
+    return keep;
+}
+
+/**
+ * Whether the body `existing` holds in memory can be replaced by `mc`, the
+ * shell of the same conversation just read from IndexedDB.  Only when
+ * IndexedDB provably holds the same record: no older, and with at least as
+ * many messages.  A conversation that was never saved (ephemeral) and one
+ * of two messages or fewer are left as they are.
+ */
+export function canReleaseBody(mc: any, existing: any): boolean {
+    if (!mc || !existing || mc._isShell !== true) return false;
+    if (existing._isShell || existing.isEphemeral) return false;
+    const held = Array.isArray(existing.messages) ? existing.messages.length : 0;
+    if (held <= 2) return false;
+    if (typeof mc._fullMessageCount !== 'number' || mc._fullMessageCount < held) return false;
+    return (mc._version || 0) >= (existing._version || 0);
+}
+
+/**
+ * Cross-tab: whether a conversation another tab saved is taken as a shell.
+ * Yes unless this tab shows it or already holds its body.  The broadcast
+ * used to load the full body of every conversation saved anywhere into
+ * every tab, including hidden tabs that had never opened it.
+ */
+export function adoptCrossTabAsShell(
+    local: any | undefined, id: string, viewedId: string | null | undefined,
+): boolean {
+    if (id === viewedId) return false;
+    return !local || local._isShell === true;
+}
+
+// ---------------------------------------------------------------------------
 // Eager-hydration target selection
 // ---------------------------------------------------------------------------
 

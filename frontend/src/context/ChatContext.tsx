@@ -43,6 +43,7 @@ import { isInstanceHalted, onInstanceHalt } from '../utils/instanceIdentity';
 import { selectDirtyConversations, flushPendingDirtyOnPagehide } from '../utils/pagehideFlush';
 import { registerFlightGauge, bumpSetTransitions } from '../utils/flightRecorder';
 import { chatGaugeValues } from '../utils/chatFlightGauge';
+import { stripToShell } from '../utils/conversationShell';
 import { reuseEqualMessages } from '../utils/messageReuse';
 import {
     ACTIVE_CHAT_TURNS_EVENT, CHAT_TURN_ORPHANED_EVENT, ownedStreamIds,
@@ -3997,11 +3998,21 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         // PERF: Reuse prev object references for conversations whose
                         // _version and message count haven't changed.  This prevents
                         // downstream useMemo/useEffect from detecting spurious changes.
+                        // Bodies that stay loaded: on screen, streaming here
+                        // or in another tab, and the most recently touched.
+                        const pinnedBodies = new Set<string>(syncProtectedIds);
+                        streamingConversationsRef.current.forEach(id => pinnedBodies.add(id));
+                        if (activeConvId) pinnedBodies.add(activeConvId);
+                        const keepBodies = syncMerge.bodiesToKeep(prev as any[], pinnedBodies);
                         let anyReferenceChanged = prev.length !== safeConvs.length;
                         const result = safeConvs.map((mc: any) => {
                             const existing = prevMap.get(mc.id);
                             if (syncMerge.canReusePrevConversation(mc, existing)) {
-                                return existing;
+                                // Any other body IndexedDB holds in full goes
+                                // back to the shell just read from it.
+                                if (keepBodies.has(mc.id) || !syncMerge.canReleaseBody(mc, existing)) {
+                                    return existing;
+                                }
                             }
                             anyReferenceChanged = true;
                             return mc;
@@ -4604,6 +4615,16 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 merged.set(remoteConv.id,
                     syncMerge.adoptMetadataOnly(localConv, remoteConv));
                 return;
+            }
+            // A conversation this tab is not showing and holds no body for
+            // is taken as a shell: its body stays in IndexedDB until it is
+            // opened here.
+            if (syncMerge.adoptCrossTabAsShell(localConv, remoteConv.id, currentConversationRef.current)) {
+                const shell = stripToShell(remoteConv);
+                if (shell) {
+                    merged.set(remoteConv.id, { ...shell, isActive: localConv?.isActive ?? true });
+                    return;
+                }
             }
             merged.set(remoteConv.id, {
                 ...remoteConv,
