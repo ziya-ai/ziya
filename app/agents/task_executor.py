@@ -1865,8 +1865,15 @@ async def execute_task_block(
     # re-run inside a loop from listing an earlier pass's claims.
     try:
         from app.utils.evidence.service import claims_recorded
-        _claims = claims_recorded(project_root or "", run_id=run_id or "",
-                                  block_id=block.id or "", since=ledger_since)
+        # Off the loop.  The first listing after a restart reads the
+        # project's whole claims ledger and verifies each record's
+        # signature (19 us of CPU per claim), and every later one walks all
+        # of them.  The loop was caught here at startup, beside four busy
+        # background threads, having run no callback for 3 s (stall report
+        # of 2026-12-21); 29,000 claims take 0.55 s alone and 2.9 s there.
+        _claims = await asyncio.to_thread(
+            claims_recorded, project_root or "", run_id=run_id or "",
+            block_id=block.id or "", since=ledger_since)
         if _claims:
             emitted_outputs = list(emitted_outputs) + [{
                 "part_type": "data", "label": "Evidence ledger claims",
