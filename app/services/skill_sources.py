@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -182,6 +183,38 @@ class LocalFolderSource(SkillSourceProvider):
         return self._version_of(d) if d is not None else None
 
 
+# Transports git may use for a skill source.  Set as GIT_ALLOW_PROTOCOL on every
+# git call, so git itself refuses ext:: and fd:: (which run a command or use an
+# inherited descriptor), also on a redirect or in an existing checkout's origin.
+_GIT_PROTOCOLS = "file:git:http:https:ssh"
+_GIT_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/@+-]{0,254}$")
+
+
+def check_git_source(url: Any, ref: Any = "") -> None:
+    """ValueError unless ``url`` and ``ref`` are safe to pass to git.
+
+    Both reach ``git clone`` / ``git fetch`` as arguments.  A value starting
+    with ``-`` is read as an option (``--upload-pack=<command>`` runs the
+    command), and ``<transport>::<address>`` selects a remote helper
+    (``ext::`` runs a command).  A URL, an scp-like ``user@host:path`` and a
+    local path are all accepted.
+    """
+    u = url if isinstance(url, str) else ""
+    if not u.strip() or u != u.strip():
+        raise ValueError("git source url is empty or has surrounding whitespace")
+    if u.startswith("-") or any(c in u for c in "\r\n\x00"):
+        raise ValueError("git source url must not begin with '-' or contain a line break")
+    if "::" in u:
+        raise ValueError("git source url must not name a transport helper (<transport>::<address>)")
+    r = ref if isinstance(ref, str) else None
+    if r is None:
+        raise ValueError("git source ref must be text")
+    if r and (not _GIT_REF_RE.match(r) or ".." in r):
+        raise ValueError(
+            "git source ref must be a branch, tag or commit name: letters, digits and "
+            "._/@+- only, not starting with '-' or '.'")
+
+
 class GitSource(LocalFolderSource):
     """A git repo of skill dirs, cloned under cache_dir('skill_sources').
 
@@ -200,15 +233,32 @@ class GitSource(LocalFolderSource):
     location = property(lambda self: self._url)
 
     def _git(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", *args], cwd=str(self._checkout), capture_output=True, text=True, timeout=60)
+        return subprocess.run(["git", *args], cwd=str(self._checkout), capture_output=True, text=True, timeout=60,
+                              env=self._git_env())
+
+    @staticmethod
+    def _git_env() -> Dict[str, str]:
+        return {**os.environ, "GIT_ALLOW_PROTOCOL": _GIT_PROTOCOLS}
 
     def refresh(self) -> None:
+        # The record may come from a state file written by anything, not only
+        # from add_source: check again here, before git sees either value.
+        try:
+            check_git_source(self._url, self._ref)
+            if self._checkout.name in ("", ".", ".."):
+                raise ValueError("git source id does not name a checkout directory")
+        except ValueError as e:
+            logger.warning("skill source %s: not refreshed: %s", self.identifier, e)
+            return
         try:
             if not (self._checkout / ".git").is_dir():
-                cmd = ["git", "clone", "--depth", "1"] + (["--branch", self._ref] if self._ref else []) + [self._url, str(self._checkout)]
-                subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True)
+                # "--" ends the options: url and checkout are positional.
+                cmd = (["git", "clone", "--depth", "1"] + (["--branch", self._ref] if self._ref else [])
+                       + ["--", self._url, str(self._checkout)])
+                subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True,
+                               env=self._git_env())
             else:
-                self._git("fetch", "--depth", "1", "origin", *([self._ref] if self._ref else []))
+                self._git("fetch", "--depth", "1", "--", "origin", *([self._ref] if self._ref else []))
                 self._git("reset", "--hard", "FETCH_HEAD")
         except Exception as e:  # noqa: BLE001
             logger.warning("skill source %s: git refresh failed: %s", self.identifier, e)
@@ -266,6 +316,8 @@ def add_source(record: Dict[str, Any]) -> SkillSourceProvider:
     """Persist a folder/git source; ValueError when the record is not one."""
     if not record.get("id") or _from_record(record) is None:
         raise ValueError("source needs id and kind=folder+path or kind=git+url")
+    if record.get("kind") == "git":
+        check_git_source(record.get("url"), record.get("ref", ""))
     _store().update(lambda d: d.setdefault("sources", []).__setitem__(
         slice(None), [r for r in d.get("sources", []) if r.get("id") != record["id"]] + [record]))
     return _from_record(record)  # type: ignore[return-value]
