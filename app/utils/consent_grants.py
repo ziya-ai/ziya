@@ -15,6 +15,11 @@ Two families share one store:
     the floor per path, so a remembered file later turned into a symlink
     out of the project, or anything in ``.git``, is never covered.
 
+A directory or project path grant may be narrowed to one ``action`` (D5):
+``create`` covers only a call whose preflight says it creates the path, so
+"may create new files under src/" does not let the tool change a file that
+is already there.  No action means any write.
+
 Levels: ``conversation`` grants are keyed on the conversation id (a fork
 starts cold); ``project`` grants apply to every conversation of the
 project.  Both persist in ``<root>/.ziya/consent-grants.json`` so a server
@@ -53,6 +58,14 @@ KIND_DIR = "dir"
 KIND_PROJECT = "project"
 KINDS = (KIND_FILE, KIND_DIR, KIND_PROJECT)
 
+# D5: what a path grant lets the tool DO to the paths it covers.  A grant
+# with ``action`` None is any write (create or change).  ACTION_CREATE covers
+# a path only for a call whose preflight says it creates that path.
+ACTION_CREATE = "create"
+# The ids the panel sends back for the choice; VERB_WRITE stores action None.
+VERB_CREATE = "create"
+VERB_WRITE = "write"
+
 GRANTS_FILE = Path(".ziya") / "consent-grants.json"
 
 # Paths kept in a grant's ``asked_for``; the rest of a long call is dropped.
@@ -83,15 +96,25 @@ class Grant:
     tool_call_id: Optional[str] = None      # the tool call that asked
     answered_by: str = ""                   # as the answer reported it ("terminal", or "")
     asked_for: List[str] = field(default_factory=list)  # paths that call asked to write
+    # D5: None = any write; "create" = only calls that create the path.
+    # Absent on grants stored before this field existed, which reads as None.
+    action: Optional[str] = None
 
     def visible_to(self, conversation_id: Optional[str]) -> bool:
         if self.level == LEVEL_PROJECT:
             return True
         return bool(conversation_id) and self.conversation_id == conversation_id
 
-    def covers_real(self, real_path: str) -> bool:
-        """Does this path grant cover an already-resolved, non-floor path?"""
+    def covers_real(self, real_path: str, action: Optional[str] = None) -> bool:
+        """Does this path grant cover an already-resolved, non-floor path?
+
+        ``action`` is what the call does to the path, as its preflight
+        reported it (None when it did not say).  A create-only grant covers
+        only a call known to create the path.
+        """
         if self.path is None:
+            return False
+        if self.action and self.action != action:
             return False
         if self.kind == KIND_FILE:
             return real_path == self.path
@@ -188,7 +211,9 @@ class GrantStore:
     # ── tool/op grants ───────────────────────────────────────────────────
 
     def covers(self, tool: str, op: str, conversation_id: Optional[str],
-               root: Optional[str] = None) -> bool:
+               root: Optional[str] = None, count: bool = True) -> bool:
+        """``count=False`` asks without recording a use (a parked request
+        re-checking whether a grant made elsewhere now covers it)."""
         rr = _real_root(root)
         with self._lock:
             # A tool/op grant is not path-bound: a lookup without a root sees
@@ -197,8 +222,9 @@ class GrantStore:
                 [self._grants_for(rr)] if rr else list(self._by_root.values()))
             for g in (x for pool in pools for x in pool):
                 if g.op == op and g.tool == tool and g.path is None and g.visible_to(conversation_id):
-                    g.used += 1
-                    self._save(g.root)
+                    if count:
+                        g.used += 1
+                        self._save(g.root)
                     return True
         return False
 
@@ -219,7 +245,8 @@ class GrantStore:
     def remember_paths(self, scope: str, tool: str, conversation_id: Optional[str],
                        root: Optional[str], paths: Iterable[str],
                        rung: Optional[str] = None, rule: str = "",
-                       origin: Optional[Dict[str, Any]] = None) -> List[Grant]:
+                       origin: Optional[Dict[str, Any]] = None,
+                       action: Optional[str] = None) -> List[Grant]:
         """Remember *paths* at *rung* for *scope*.
 
         ``rung`` is a project-relative directory ("" for the whole project)
@@ -227,9 +254,15 @@ class GrantStore:
         ``once`` (or any non-standing scope) remembers nothing; floor paths
         and floor rungs are never remembered.  ``origin`` is the approval
         this came from (``_origin_fields``), stored on each grant made.
+
+        ``action`` (D5) narrows a directory or project grant to calls that
+        do that to the path; only ACTION_CREATE is known, anything else is
+        stored as None (any write).  An exact-file grant is always any
+        write: once the file exists a create-only rule on it covers nothing.
         """
         if scope not in LEVELS or (scope == LEVEL_CONVERSATION and not conversation_id):
             return []
+        action = ACTION_CREATE if action == ACTION_CREATE else None
         rr = _real_root(root)
         if not rr:
             return []
@@ -249,7 +282,7 @@ class GrantStore:
             made.append(self._add(Grant(
                 id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=rr,
                 conversation_id=conv, path=rr, kind=KIND_PROJECT, rule=rule,
-                **_origin_fields(origin))))
+                action=action, **_origin_fields(origin))))
             return made
         key = wg.grant_key(rung, rr)
         if key is None:
@@ -257,14 +290,21 @@ class GrantStore:
         made.append(self._add(Grant(
             id=uuid.uuid4().hex[:12], tool=tool, level=scope, root=rr,
             conversation_id=conv, path=key[1], kind=KIND_DIR, rule=rule,
-            **_origin_fields(origin))))
+            action=action, **_origin_fields(origin))))
         return made
 
     def covers_paths(self, tool: str, conversation_id: Optional[str],
-                     root: Optional[str], paths: Iterable[str]) -> bool:
+                     root: Optional[str], paths: Iterable[str],
+                     actions: Optional[Dict[str, Optional[str]]] = None,
+                     count: bool = True) -> bool:
         """True only when EVERY path is covered for this tool.  The floor is
-        re-checked per path here.  A hit counts as a use of each grant."""
+        re-checked per path here.  A hit counts as a use of each grant.
+
+        ``actions`` maps a path (as given in *paths*) to what the call does
+        to it.  A path with no entry is covered only by an any-write grant.
+        """
         paths = list(paths or ())
+        actions = actions or {}
         if not paths:
             return False
         rr = _real_root(root)
@@ -278,13 +318,14 @@ class GrantStore:
                 key = wg.grant_key(p, rr)
                 if key is None:
                     return False
-                g = next((g for g in pool if g.covers_real(key[1])), None)
+                g = next((g for g in pool if g.covers_real(key[1], actions.get(p))), None)
                 if g is None:
                     return False
                 hit.append(g)
-            for g in {id(g): g for g in hit}.values():
-                g.used += 1
-            self._save(rr)
+            if count:
+                for g in {id(g): g for g in hit}.values():
+                    g.used += 1
+                self._save(rr)
         return True
 
     # ── D3: last rung ────────────────────────────────────────────────────
@@ -427,11 +468,21 @@ def _duration_clause(scope: str) -> str:
 
 
 def rule_sentence(tool: str, scope: str, rung: Optional[Dict[str, Any]],
-                  files: Optional[List[str]] = None, op: Optional[str] = None) -> str:
-    """The rule an approval stores, as shown to the human.  "" for ``once``."""
+                  files: Optional[List[str]] = None, op: Optional[str] = None,
+                  action: Optional[str] = None) -> str:
+    """The rule an approval stores, as shown to the human.  "" for ``once``.
+
+    ``action`` ACTION_CREATE words a directory or project rule as creating
+    new files only (D5); it does not apply to the exact-file rule.
+    """
     if scope not in LEVELS:
         return ""
     label = f"`{tool}`" + (f" `{op}`" if op and op != "*" else "")
+    if rung is not None and action == ACTION_CREATE:
+        where = ("anywhere in this project (never `.git` or the install directory)"
+                 if rung.get("kind") == KIND_PROJECT else f"under `{rung.get('path')}/`")
+        return (f"{label} may create new files {where} {_duration_clause(scope)} "
+                f"without asking; changing an existing file still asks.")
     if rung is None:
         files = list(files or [])
         if not files:
@@ -444,11 +495,46 @@ def rule_sentence(tool: str, scope: str, rung: Optional[Dict[str, Any]],
     return f"{label} may write anything under `{rung.get('path')}/` {_duration_clause(scope)} without asking."
 
 
-def ladder_with_rules(ladder: List[Dict[str, Any]], tool: str) -> List[Dict[str, Any]]:
-    """Attach the sentence each (rung, duration) would store."""
+def ladder_with_rules(ladder: List[Dict[str, Any]], tool: str,
+                      actions: Optional[Iterable[Optional[str]]] = None) -> List[Dict[str, Any]]:
+    """Attach the sentence each (rung, duration) would store.
+
+    ``actions`` is what the call does to each path it asks for.  When every
+    one is a create, each directory and project rung also carries ``verbs``
+    (D5), narrowest first: creating new files only, then any write.  The
+    rung's ``rules`` are then the first verb's, so a client that knows
+    nothing of verbs shows the rule that is stored for it.
+    """
+    acts = list(actions or ())
+    creating = bool(acts) and all(a == ACTION_CREATE for a in acts)
     out = []
     for rung in ladder:
         files = rung.get("paths") if rung.get("kind") == KIND_FILE else None
         r = None if rung.get("kind") == KIND_FILE else rung
-        out.append({**rung, "rules": {lvl: rule_sentence(tool, lvl, r, files) for lvl in LEVELS}})
+        rules = {lvl: rule_sentence(tool, lvl, r, files) for lvl in LEVELS}
+        row = {**rung, "rules": rules}
+        if creating and r is not None:
+            row["verbs"] = [
+                {"id": VERB_CREATE, "label": "creating new files",
+                 "rules": {lvl: rule_sentence(tool, lvl, r, None, action=ACTION_CREATE)
+                           for lvl in LEVELS}},
+                {"id": VERB_WRITE, "label": "any write (create or change)", "rules": rules},
+            ]
+            row["rules"] = row["verbs"][0]["rules"]
+        out.append(row)
     return out
+
+
+def verb_for(rung: Optional[Dict[str, Any]], verb: Any) -> Optional[str]:
+    """The verb id an answer stores at *rung*: the one the client named if
+    the rung offered it, else the rung's first (narrowest).  None when the
+    rung offered no verbs (the exact files, or a call that is not a create)."""
+    ids = [v.get("id") for v in ((rung or {}).get("verbs") or []) if isinstance(v, dict)]
+    if not ids:
+        return None
+    return verb if verb in ids else ids[0]
+
+
+def action_of(verb: Optional[str]) -> Optional[str]:
+    """The ``Grant.action`` a verb id stores."""
+    return ACTION_CREATE if verb == VERB_CREATE else None

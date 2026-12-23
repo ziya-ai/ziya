@@ -58,6 +58,13 @@ class ConsentAnswer(BaseModel):
                     "project-relative directory, \"\" for the whole project, or omitted "
                     "for the exact files shown.  Ignored on a reject.",
     )
+    verb: Optional[str] = Field(
+        None,
+        description="What the approval is kept for at that rung (design/scope-consent.md "
+                    "D5): one of the verb ids the rung offered (\"create\" | \"write\").  "
+                    "Omitted or not offered means the rung's first (narrowest) verb.  "
+                    "Ignored on a reject.",
+    )
 
 
 def _validated_edits(rec, body: ConsentAnswer) -> Dict[str, str]:
@@ -160,7 +167,7 @@ def answer_consent(request_id: str, body: ConsentAnswer) -> Dict[str, Any]:
         settled = led.record_answer(
             request_id, body.decision, scope=body.scope,
             answer=body.answer, answered_by=body.answered_by,
-            edits=edits, path_scope=body.path_scope,
+            edits=edits, path_scope=body.path_scope, verb=body.verb,
         )
         if settled is None:
             raise HTTPException(status_code=404, detail="No such consent request")

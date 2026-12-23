@@ -105,6 +105,7 @@ def make_answer(
     decision: str, *, scope: str = "once", answer: str = "", answered_by: str = "",
     edits: Optional[Dict[str, str]] = None,
     path_scope: Optional[str] = None,
+    verb: Optional[str] = None,
 ) -> Dict[str, Any]:
     """``edits`` are argument values the human replaced before approving
     (e.g. a commit message).  Kept only on an approval; which keys a tool
@@ -130,6 +131,10 @@ def make_answer(
         out["edits"] = dict(edits)
     if path_scope is not None and decision == "approve":
         out["path_scope"] = str(path_scope)
+    # What the approval is kept for at that rung (design/scope-consent.md
+    # D5).  The gate checks it against the verbs the rung offered.
+    if verb is not None and decision == "approve":
+        out["verb"] = str(verb)
     return out
 
 
@@ -384,11 +389,12 @@ class ConsentLedger:
         answer: str = "", answered_by: str = "",
         edits: Optional[Dict[str, str]] = None,
         path_scope: Optional[str] = None,
+        verb: Optional[str] = None,
     ) -> Optional[ConsentRecord]:
         return self.store.record_answer(
             request_id,
             make_answer(decision, scope=scope, answer=answer, answered_by=answered_by,
-                        edits=edits, path_scope=path_scope),
+                        edits=edits, path_scope=path_scope, verb=verb),
         )
 
     def close(self, request_id: str) -> Optional[ConsentRecord]:

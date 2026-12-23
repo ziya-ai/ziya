@@ -24,7 +24,7 @@ import { CheckCircleOutlined, CloseCircleOutlined } from '@ant-design/icons';
 import {
   CONSENT_ANSWERED_EVENT, CONSENT_OPENED_EVENT, SCOPE_LABELS,
   answerConsent, applyAnswered, applyOpened, applyServerList, describe,
-  fetchOpenConsents, openFor, pathScopeOf, ruleFor, rungLabel, suggestedRungIndex,
+  fetchOpenConsents, openFor, pathScopeOf, ruleFor, rungLabel, suggestedRungIndex, verbOf,
 } from '../utils/consentStore';
 import type { ConsentRecord, ConsentScope, OpenConsents, ScopeRung } from '../utils/consentStore';
 import { ConsentPreflight, originalText } from './ConsentPreflight';
@@ -120,10 +120,10 @@ const ConsentPanel: React.FC<Props> = ({ conversationId }) => {
 
   const answer = useCallback(async (
     rec: ConsentRecord, decision: 'approve' | 'reject', scope: ConsentScope, text: string,
-    edits: Record<string, string> = {}, pathScope?: string,
+    edits: Record<string, string> = {}, pathScope?: string, verb?: string,
   ) => {
     setBusy(rec.request_id);
-    const res = await answerConsent(rec.request_id, decision, scope, text, edits, pathScope);
+    const res = await answerConsent(rec.request_id, decision, scope, text, edits, pathScope, verb);
     setBusy(null);
     // Success, or the server says nothing is waiting any more: either way
     // the request leaves the panel.  The stream's consent_answered frame
@@ -143,7 +143,7 @@ const ConsentPanel: React.FC<Props> = ({ conversationId }) => {
           key={rec.request_id}
           rec={rec}
           busy={busy === rec.request_id}
-          onAnswer={(d, s, t, e, ps) => answer(rec, d, s, t, e, ps)}
+          onAnswer={(d, s, t, e, ps, v) => answer(rec, d, s, t, e, ps, v)}
         />
       ))}
     </div>
@@ -159,7 +159,7 @@ const ConsentRequest: React.FC<{
   rec: ConsentRecord;
   busy: boolean;
   onAnswer: (decision: 'approve' | 'reject', scope: ConsentScope, text: string,
-             edits?: Record<string, string>, pathScope?: string) => void;
+             edits?: Record<string, string>, pathScope?: string, verb?: string) => void;
 }> = ({ rec, busy, onAnswer }) => {
   const [scope, setScope] = useState<ConsentScope>('once');
   const [text, setText] = useState('');
@@ -173,9 +173,15 @@ const ConsentRequest: React.FC<{
   const [rung, setRung] = useState<number>(() =>
     suggestedRungIndex(ladder, p.kind === 'tool_call' ? p.suggested_scope : undefined));
   const chosen = ladder[rung];
+  // What the approval is kept for at this rung (design/scope-consent.md D5).
+  // Offered only when the call creates files; the rung's first verb (new
+  // files only) is the default and the general write is one step down.
+  const [verb, setVerb] = useState<string | undefined>(undefined);
+  const verbs = chosen?.verbs ?? [];
+  const activeVerb = verbOf(chosen, verb);
   // The sentence the server will store for this choice; null when nothing
   // is remembered (the defaults), so the panel stays quiet by default.
-  const rule = p.kind === 'tool_call' ? ruleFor(p, chosen, scope) : null;
+  const rule = p.kind === 'tool_call' ? ruleFor(p, chosen, scope, activeVerb?.id) : null;
   const ruleTone = chosen
     ? RUNG_TONE[chosen.kind]
     : (scope === 'project' ? RUNG_TONE.dir : RUNG_TONE.file);
@@ -269,11 +275,23 @@ const ConsentRequest: React.FC<{
               icon={<CheckCircleOutlined />}
               loading={busy}
               disabled={blanked}
-              onClick={() => onAnswer('approve', scope, text, edits, pathScopeOf(chosen))}
+              onClick={() => onAnswer('approve', scope, text, edits, pathScopeOf(chosen), activeVerb?.id)}
             >
               Approve
             </Button>
           </Tooltip>
+          {verbs.length > 1 && activeVerb && (
+            <Select<string>
+              size="small"
+              value={activeVerb.id}
+              onChange={setVerb}
+              disabled={busy}
+              style={{ minWidth: 160 }}
+              popupMatchSelectWidth={false}
+              aria-label="What is approved"
+              options={verbs.map(v => ({ value: v.id, label: v.label }))}
+            />
+          )}
           {ladder.length > 0 && (
             <>
               <span style={{ fontSize: 12, opacity: 0.7 }}>for</span>

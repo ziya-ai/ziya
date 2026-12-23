@@ -276,6 +276,60 @@ describe('ConsentPanel', () => {
     await waitFor(() => expect(postBody()).toEqual({ decision: 'approve', scope: 'once', answer: '' }));
   });
 
+  // D5: a call that creates files can be approved for new files only.
+  const VERBS = (tag: string) => [
+    { id: 'create', label: 'creating new files',
+      rules: { conversation: `CREATE ${tag} conv`, project: `CREATE ${tag} proj` } },
+    { id: 'write', label: 'any write (create or change)',
+      rules: { conversation: `WRITE ${tag} conv`, project: `WRITE ${tag} proj` } },
+  ];
+  const createLadder = () => LADDER.map(r => r.kind === 'file' ? r : {
+    ...r, verbs: VERBS(r.kind === 'project' ? 'all' : String(r.path)),
+    rules: VERBS(r.kind === 'project' ? 'all' : String(r.path))[0].rules,
+  });
+
+  it('offers no verb at the file rung, or when the ladder carries none', async () => {
+    render(<ConsentPanel conversationId="conv-1" />);
+    open(outsideRec('conv:conv-1:v0', { scope_ladder: createLadder() }));
+    await screen.findByText('Approve');
+    expect(screen.queryByRole('combobox', { name: 'What is approved' })).toBeNull();
+  });
+
+  it('a ladder without verbs shows no verb choice at any rung', async () => {
+    render(<ConsentPanel conversationId="conv-1" />);
+    open(outsideRec('conv:conv-1:v0b'));
+    await screen.findByText('Approve');
+    await pick(/path scope/i, /whole project/);
+    expect(screen.queryByRole('combobox', { name: 'What is approved' })).toBeNull();
+  });
+
+  it('a new file approved for the whole project defaults to creating new files', async () => {
+    render(<ConsentPanel conversationId="conv-1" />);
+    open(outsideRec('conv:conv-1:v1', { scope_ladder: createLadder() }));
+    await screen.findByText('Approve');
+    await pick(/path scope/i, /whole project/);
+    expect(select('What is approved').closest('.ant-select')).toHaveTextContent('creating new files');
+    await pick(/approval duration/i, /^this project$/);
+    expect(screen.getByRole('note', { name: /what approving remembers/i })).toHaveTextContent('CREATE all proj');
+    fireEvent.click(screen.getByText('Approve'));
+    await waitFor(() => expect(postBody()).toEqual({
+      decision: 'approve', scope: 'project', answer: '', path_scope: '', verb: 'create' }));
+  });
+
+  it('the general write is one step down, and changes the rule and the POST', async () => {
+    render(<ConsentPanel conversationId="conv-1" />);
+    open(outsideRec('conv:conv-1:v2', { scope_ladder: createLadder() }));
+    await screen.findByText('Approve');
+    await pick(/path scope/i, /^src\/$/);
+    await pick(/approval duration/i, /^this conversation$/);
+    expect(screen.getByRole('note', { name: /what approving remembers/i })).toHaveTextContent('CREATE src conv');
+    await pick(/what is approved/i, /^any write/);
+    expect(screen.getByRole('note', { name: /what approving remembers/i })).toHaveTextContent('WRITE src conv');
+    fireEvent.click(screen.getByText('Approve'));
+    await waitFor(() => expect(postBody()).toEqual({
+      decision: 'approve', scope: 'conversation', answer: '', path_scope: 'src', verb: 'write' }));
+  });
+
   it('an ask-mode tool without outside paths has no path dropdown but states its op rule', async () => {
     render(<ConsentPanel conversationId="conv-1" />);
     const r = rec('conv:conv-1:t5e');

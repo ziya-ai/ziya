@@ -36,7 +36,9 @@ Both standing durations persist in ``<root>/.ziya/consent-grants.json``
 (``app/utils/consent_grants.py``).  For a write outside the policy the human
 also picks a *path scope* from the ladder the gate offers on
 ``consent_opened`` (the file, an ancestor directory, the whole project); the
-rule sentence shown for that choice is the one stored on the grant.
+rule sentence shown for that choice is the one stored on the grant.  When the
+call creates files, a directory or project rung also offers a *verb*: keep
+the approval for creating new files only (the default) or for any write (D5).
 
 Every function here is defensive: a failure inside the gate must degrade to
 "no gate" (the pre-existing behaviour), never to a stuck turn.
@@ -329,6 +331,8 @@ def fails_closed(tool: Any, args: Dict[str, Any]) -> bool:
 
 ANSWERED_BY_PREFLIGHT = "preflight"
 ANSWERED_BY_POLICY = "write policy"
+# A parked request approved because a grant made elsewhere came to cover it.
+ANSWERED_BY_GRANT = "standing grant"
 _DETAIL_CAP = 2000
 _ARG_DISPLAY_CAP = 4000
 
@@ -534,7 +538,8 @@ async def consent_gate(
         return
     if outside and not needs_ask:
         out_paths = [o["path"] for o in outside]
-        if _grants.covers_paths(tool_name, conversation_id, root, out_paths):
+        if _grants.covers_paths(tool_name, conversation_id, root, out_paths,
+                                actions={o["path"]: o.get("action") for o in outside}):
             yield {"type": DECISION_EVENT, "approved": True, "answer": None, "asked": False,
                    "write_grant": {"root": root, "paths": out_paths},
                    "remembered_paths": True}
@@ -575,7 +580,10 @@ async def consent_gate(
         # D1/D3: the rungs the human may approve at, each with the rule it
         # would store, and the rung this conversation last chose for this
         # tool when it still contains these paths.
-        ladder = _cg.ladder_with_rules(_cg.scope_ladder(root, out_paths), tool_name)
+        # D5: when every path is a create, the wide rungs also offer "new
+        # files only", ahead of the general write.
+        ladder = _cg.ladder_with_rules(_cg.scope_ladder(root, out_paths), tool_name,
+                                       [o.get("action") for o in outside])
         payload["scope_ladder"] = ladder
         suggested = _grants.suggested_rung(conversation_id, tool_name, root, out_paths)
         if suggested is not None:
@@ -608,12 +616,60 @@ async def consent_gate(
         "at": time.time(),
     }
 
+    # A request parked here is released when a standing grant approved
+    # somewhere else (another call of this turn, another conversation of the
+    # project) comes to cover everything it asked for, so the human does not
+    # have to find and answer each waiting panel.  Checked on the ledger's
+    # poll; ``count=False`` so waiting records no use of a grant.
+    def _covered_now(count: bool = False) -> bool:
+        if human_only:
+            return False
+        try:
+            if outside and not _grants.covers_paths(
+                    tool_name, conversation_id, root, [o["path"] for o in outside],
+                    actions={o["path"]: o.get("action") for o in outside}, count=count):
+                return False
+            if needs_ask and not _grants.covers(tool_name, op, conversation_id, root, count=count):
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001 -- a failed re-check keeps waiting
+            logger.debug(f"standing-grant re-check failed for {request_id}: {exc}")
+            return False
+
+    released = False
+
+    def _stop_waiting() -> bool:
+        nonlocal released
+        if cancel_requested is not None and cancel_requested():
+            return True
+        if _covered_now():
+            released = True
+            return True
+        return False
+
     answer: Optional[Dict[str, Any]] = None
     try:
-        answer = await led.await_answer(request_id, cancel_requested)
+        answer = await led.await_answer(request_id, _stop_waiting)
     except ConsentCancelled:
         answer = {"decision": "reject", "answer": "cancelled", "answered_by": "system",
                   "scope": SCOPE_ONCE}
+        if released:
+            # Settle the record so every window drops the panel.  First
+            # answer wins: a human answer that landed meanwhile is kept.
+            auto = {"decision": "approve", "scope": SCOPE_ONCE,
+                    "answered_by": ANSWERED_BY_GRANT,
+                    "answer": "covered by a standing grant approved elsewhere"}
+            try:
+                settled = led.record_answer(
+                    request_id, "approve", scope=SCOPE_ONCE,
+                    answer=auto["answer"], answered_by=ANSWERED_BY_GRANT)
+                answer = dict(settled.answer) if settled is not None and settled.answer else auto
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(f"could not settle released consent {request_id}: {exc}")
+                answer = auto
+            if answer.get("answered_by") == ANSWERED_BY_GRANT:
+                _covered_now(count=True)
+                logger.info(f"consent: {request_id} released by a standing grant")
     finally:
         try:
             led.close(request_id)
@@ -647,6 +703,7 @@ async def consent_gate(
         _log_stored(request_id, [_grants.remember(
             scope, tool_name, op, conversation_id, root, rule, origin=origin)])
     write_grant = None
+    verb: Optional[str] = None
     if approved and outside:
         # The grant handed to the executor is for THIS call and exactly
         # these paths.  What is remembered is the rung the human chose,
@@ -656,10 +713,15 @@ async def consent_gate(
         rung_path = rung.get("path") if rung is not None else None
         _grants.note_rung(conversation_id, tool_name, root, rung_path)
         files = ladder[0]["paths"] if ladder and rung is None else None
-        rule = _cg.rule_sentence(tool_name, scope, rung, files)
+        # D5: the verb is checked against what that rung offered, like the
+        # rung itself; anything else is the rung's narrowest.
+        verb = _cg.verb_for(rung, answer.get("verb"))
+        action = _cg.action_of(verb)
+        rule = _cg.rule_sentence(tool_name, scope, rung, files, action=action)
         _log_stored(request_id, _grants.remember_paths(
             scope, tool_name, conversation_id, write_grant["root"], write_grant["paths"],
-            rung=rung_path, rule=rule, origin={**origin, "paths": write_grant["paths"]}))
+            rung=rung_path, rule=rule, origin={**origin, "paths": write_grant["paths"]},
+            action=action))
     # Edits apply to THIS call only; a standing grant never carries them.
     arg_edits = sanitize_edits(answer.get("edits"), editable) if approved else {}
 
@@ -676,6 +738,9 @@ async def consent_gate(
         # nothing was remembered).
         "rule": rule if approved else "",
         "path_scope": answer.get("path_scope") if approved else None,
+        # What the grant is kept for ("create" | "write"); None when the
+        # rung offered no choice.
+        "verb": verb if approved else None,
         "write_grant_paths": list(write_grant["paths"]) if write_grant else [],
         "edited_args": sorted(arg_edits),
         "at": time.time(),

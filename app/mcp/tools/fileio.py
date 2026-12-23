@@ -638,7 +638,10 @@ class FileWriteTool(BaseMCPTool):
         return {
             "op": "write", "path": path_str, "mode": mode, "exists": exists,
             "bytes": len(new.encode("utf-8")),
-            "outside_policy": [{"path": path_str, "reason": reason}],
+            # ``action`` lets an approval be kept for creating new files only
+            # (design/scope-consent.md D5).
+            "outside_policy": [{"path": path_str, "reason": reason,
+                                "action": "create" if not exists else "modify"}],
             "diff": write_grants.write_preview(existing, new, path_str),
         }
 

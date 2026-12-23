@@ -155,11 +155,20 @@ def grant_key(path: str, project_root: Optional[str]) -> Optional[Tuple[str, str
 
 
 def outside_entries(items: Iterable[Dict[str, Any]]) -> list:
-    """Normalise a preflight's ``outside_policy`` list; drops malformed rows."""
+    """Normalise a preflight's ``outside_policy`` list; drops malformed rows.
+
+    A row may say what the call does to the path (``action``: "create",
+    "modify", ...; design/scope-consent.md D5).  It is kept when present so
+    an approval can be stored for that action only.
+    """
     out = []
     for it in items or ():
         if isinstance(it, dict) and isinstance(it.get("path"), str) and it["path"].strip():
-            out.append({"path": it["path"], "reason": str(it.get("reason") or "")})
+            row = {"path": it["path"], "reason": str(it.get("reason") or "")}
+            action = it.get("action")
+            if isinstance(action, str) and action.strip():
+                row["action"] = action.strip().lower()
+            out.append(row)
     return out
 
 

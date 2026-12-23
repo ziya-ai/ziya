@@ -17,6 +17,15 @@
 export type ConsentScope = 'once' | 'conversation' | 'project';
 export type ConsentDecision = 'approve' | 'reject';
 
+/** What an approval at a rung is kept for (design/scope-consent.md D5). */
+export interface ScopeVerb {
+  /** 'create' (new files only) or 'write' (create or change). */
+  id: string;
+  label: string;
+  /** The rule each standing duration would store for this verb. */
+  rules?: Partial<Record<ConsentScope, string>>;
+}
+
 /** One rung of the path-scope ladder (design/scope-consent.md D1), narrowest first. */
 export interface ScopeRung {
   kind: 'file' | 'dir' | 'project';
@@ -28,6 +37,9 @@ export interface ScopeRung {
   files_capped?: boolean;
   /** The rule each standing duration would store, verbatim from the server. */
   rules?: Partial<Record<ConsentScope, string>>;
+  /** Offered only when the call creates files: narrowest first, the first is
+   *  the default.  Absent means the rung stores a plain write rule. */
+  verbs?: ScopeVerb[];
 }
 
 export interface ToolCallPayload {
@@ -78,6 +90,8 @@ export interface ConsentAnsweredEvent {
   /** The rule now standing, verbatim as the panel showed it; '' when nothing was remembered. */
   rule?: string;
   path_scope?: string | null;
+  /** The verb the grant was stored with; null when the rung offered none. */
+  verb?: string | null;
   write_grant_paths?: string[];
 }
 
@@ -163,15 +177,26 @@ export function rungLabel(rung: ScopeRung): string {
   return `${rung.path}/`;
 }
 
+/** The verb in effect at a rung: the chosen one if the rung offers it, else
+ *  the rung's first (narrowest); undefined when the rung offers none. */
+export function verbOf(rung: ScopeRung | undefined, chosen?: string): ScopeVerb | undefined {
+  const verbs = rung?.verbs ?? [];
+  if (verbs.length === 0) return undefined;
+  return verbs.find(v => v.id === chosen) ?? verbs[0];
+}
+
 /**
  * The rule a (rung, duration) would store, or null when nothing is
- * remembered.  A path rule wins over the (tool, op) rule, as on the server.
+ * remembered.  A verb's rule wins over the rung's, and a path rule over the
+ * (tool, op) rule, as on the server.
  */
 export function ruleFor(
   p: ToolCallPayload, rung: ScopeRung | undefined, scope: ConsentScope,
+  verb?: string,
 ): string | null {
   if (scope === 'once') return null;
-  return rung?.rules?.[scope] ?? p.op_rules?.[scope] ?? null;
+  return verbOf(rung, verb)?.rules?.[scope]
+    ?? rung?.rules?.[scope] ?? p.op_rules?.[scope] ?? null;
 }
 
 export async function fetchOpenConsents(conversationId: string): Promise<ConsentRecord[]> {
@@ -192,6 +217,7 @@ export async function answerConsent(
   answer = '',
   edits: Record<string, string> = {},
   pathScope?: string,
+  verb?: string,
 ): Promise<{ ok: boolean; status: number; detail?: string }> {
   try {
     const body: Record<string, unknown> = { decision, scope: decision === 'reject' ? 'once' : scope, answer };
@@ -199,6 +225,8 @@ export async function answerConsent(
     if (decision === 'approve' && Object.keys(edits).length > 0) body.edits = edits;
     // The rung approved at; omitted for the exact files, '' for the whole project.
     if (decision === 'approve' && pathScope !== undefined) body.path_scope = pathScope;
+    // What the approval is kept for; sent only when the rung offered a choice.
+    if (decision === 'approve' && verb !== undefined) body.verb = verb;
     const res = await fetch(`/api/consent/${encodeURIComponent(requestId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -174,7 +174,87 @@ Tests: `tests/test_consent_grants.py` (store, ladder, rules, gate seam),
 `WriteGrantsChip.test.tsx` (which grants raise the chip, rule and origin
 in the table).
 
+## Implemented (2026-12-10): a verb on the grant (D5)
+
+Observed: a `file_write` that created a file opened the panel, and the
+widest thing that could be kept was "`file_write` may write anywhere in
+this project". The intent was "may create new files anywhere in this
+project". The preflight knew the call was a create (`mode: "create"`), but
+a grant was `(tool, rung, duration)` with no room for what the tool does.
+
+**D5. A wide rung carries a verb when the call creates files.** A tool's
+preflight may tag each `outside_policy` row with an `action` (`file_write`:
+`create` when the target does not exist, else `modify`). When every row of
+the call is a `create`, each directory and project rung of the ladder
+carries `verbs`, narrowest first:
+
+| verb id | label | stored `Grant.action` | covers |
+|---|---|---|---|
+| `create` (default) | creating new files | `create` | a later call whose preflight says it creates the path |
+| `write` | any write (create or change) | none | any write, as before |
+
+The panel reads `Approve [creating new files ▾] for [rung ▾] [duration ▾]`;
+the verb dropdown is shown only at a rung that offers one. Details:
+
+- the exact-file rung never offers a verb and always stores a plain write:
+  once the file exists, a create-only rule on it would cover nothing, and
+  "edit the file I just let you create" is the existing behaviour;
+- a call that changes an existing file (or mixes creates and changes, or a
+  tool that reports no `action`, such as `git`) is offered no verb, and a
+  `verb` sent for it is ignored;
+- the answer's `verb` is accepted only if that rung offered it, otherwise the
+  rung's first verb is used (same rule as `path_scope`). An answer with no
+  verb (the terminal prompt, an older client) therefore stores the narrow
+  rule, and the rung's `rules` are the first verb's, so such a client shows
+  the sentence that is stored;
+- `covers_paths` takes the call's actions. A create-only grant does not
+  cover a path with no reported action;
+- a grants file row without `action` reads as any write.
+
+Only `create` exists. `file_write` cannot delete, move or rename, and no
+builtin tool reports those actions; a tool that gains one adds a verb id
+and a sentence in `consent_grants.py`.
+
+Tests: `tests/test_consent_grant_verbs.py`, `consentVerbs.test.ts`,
+`ConsentPanel.test.tsx` (D5 block).
+
+## Implemented (2026-12-10): a grant releases what it covers (D6)
+
+Observed: with several calls parked (other tool calls of the turn, child
+conversations), approving one "for the whole project" stored a grant that
+covered the rest, and each of them still waited for a human to find its
+panel. A grant was consulted when a call arrived at the gate, never while
+one waited.
+
+**D6. A parked request re-checks the grants on every ledger poll.** The
+gate passes `await_answer` a stop function that is true when the turn was
+cancelled or when standing grants now cover everything the request asked
+for: every outside path (with its action, D5) and, for an `ask`-mode op,
+the (tool, op). On release the gate settles the record as an approval for
+this call only, answered by `standing grant`, and continues exactly as
+after a human approval: `consent_answered` on that conversation's stream,
+a per-call `write_grant` for its own paths, nothing further stored.
+
+- The grant's own visibility decides what is released: a conversation grant
+  releases requests of that conversation, a project grant requests of every
+  conversation of the project. A human-only op is never released.
+- First answer wins. A human answer that lands in the same poll is kept.
+- The re-check uses `count=False`; the release itself counts one use.
+  Without that, a request whose paths were covered but whose op was not
+  added a use to the path grant twice a second while it waited.
+- Each waiting gate checks for itself, so nothing has to know which
+  requests are open or which project root each belongs to. Latency is one
+  poll (0.5 s).
+- Grants are read from the store's memory, so only a grant made by this
+  server process releases a parked request.
+
+Tests: `tests/test_consent_release_by_grant.py`.
+
 ## Not done
+
+- A create-only grant is matched on the preflight's view of the file. The
+  per-call `write_grant` handed to the executor is still by path, so a file
+  that appears between preflight and execution would be overwritten.
 
 - The shell server's writes don't go through this. They run in another
   process, and the shell's policy is the signed channel.
