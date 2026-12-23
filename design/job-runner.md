@@ -224,7 +224,8 @@ for jobs started inside a Task Card.
 | Run held (infra fault) | jobs keep running; on resume, `job_status` shows them and the resumed task can wait on them |
 | Conversation deleted | its jobs killed |
 | Ziya server stops | jobs keep running (the wrapper is independent); re-attached at restart |
-| `ziya jobs gc` | removes job directories older than 30 days that no ledger citation references |
+| `ziya jobs gc` | removes job directories older than 30 days whose exit observation no ledger claim derives from (`app/utils/job_gc.py`) |
+| Every 6 h (scheduler system job `job_dirs_gc`) | the same, over every known project; `ZIYA_JOBS_RETAIN_DAYS` sets the age (default 30, `0` turns it off). A job's own exit observation stays in the ledger and does not pin the directory: every job has one, so it pinned all of them |
 
 Killing always targets the process group (`os.killpg`), never a pid alone,
 for the same reason `_popen_group` does.

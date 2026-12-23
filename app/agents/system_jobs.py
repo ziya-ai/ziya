@@ -270,12 +270,41 @@ async def _memory_lifecycle_run() -> None:
     )
 
 
+# Job directories: every job_start leaves <project>/.ziya/jobs/<id>/ and
+# nothing removed them but a manual `ziya jobs gc` (637 directories in one
+# project, 2026-12-19).  Same rule as the CLI: not running, older than
+# ZIYA_JOBS_RETAIN_DAYS (30), not cited by the ledger.  The scheduler lock
+# makes one server per home do it.
+JOB_DIRS_GC_INTERVAL_S = 6 * 60 * 60
+
+
+def _job_dirs_gc_gate() -> bool:
+    # Declines when no known project has a jobs directory, so an install
+    # that never ran a job does no work here.
+    from app.utils.job_gc import _project_roots, retain_days
+    return retain_days() > 0 and next(iter(_project_roots()), None) is not None
+
+
+async def _job_dirs_gc_run() -> None:
+    from app.utils.job_gc import collect_all
+    # Directory listings, ledger reads and rmtree: off the event loop.
+    r = await asyncio.to_thread(collect_all)
+    logger.info(f"⏰ system-job job_dirs_gc: removed {r['removed']} across "
+                f"{r['projects']} project(s); skipped {len(r['skipped'])}")
+
+
 def _ensure_registered() -> None:
     """Register built-in jobs once.  Lazy so import order can't break it."""
     global _registered
     if _registered:
         return
     _registered = True
+    register_system_job(SystemJob(
+        name="job_dirs_gc",
+        interval_s=JOB_DIRS_GC_INTERVAL_S,
+        gate=_job_dirs_gc_gate,
+        run=_job_dirs_gc_run,
+    ))
     register_system_job(SystemJob(
         name="memory_organize",
         interval_s=MEMORY_ORGANIZE_INTERVAL_S,

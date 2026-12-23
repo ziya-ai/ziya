@@ -5038,37 +5038,19 @@ def cmd_jobs(args):
               + ("" if final.get("killed") else " -- was not running"))
         return
     if cmd == 'gc':
-        # A job directory is removable when it is older than --days, not
-        # running, and no ledger observation cites its id.  The ledger is
-        # read, never written; a cited job stays however old it is.
-        cutoff = _time.time() - args.days * 86400
-        cited = set()
+        # The same rule the scheduler applies (app/utils/job_gc.py): older
+        # than --days, not running, and no ledger claim derived from the
+        # job's exit observation.  Fails closed on an unreadable ledger.
+        from app.utils.job_gc import LedgerUnreadable, collect
         try:
-            from app.utils.evidence.store import ledger_for
-            led = ledger_for(root)
-            for rec in led.read("observation"):
-                jid = ((rec.get("result") or {}).get("inline") or {}).get("job_id")
-                if jid:
-                    cited.add(jid)
-        except Exception as e:  # noqa: BLE001
-            # Fail closed: "unreadable" is not "uncited".  gc deletes, so an
-            # empty citation set here would remove exactly the jobs the
-            # ledger protects.
+            r = collect(root, args.days, dry_run=args.dry_run, mgr=mgr)
+        except LedgerUnreadable as e:
             print(f"\033[31mgc refused: cannot read the evidence ledger ({e})\033[0m", file=sys.stderr)
             sys.exit(1)
-        removed = kept = 0
-        for s in mgr.list(root):
-            d = _jobs_root(root) / s["job_id"]
-            old = (s.get("started_at") or _time.time()) < cutoff
-            if s["state"] == "running" or not old or s["job_id"] in cited:
-                kept += 1
-                continue
-            print(("would remove " if args.dry_run else "removing ") + str(d))
-            if not args.dry_run:
-                _shutil.rmtree(d, ignore_errors=True)
-            removed += 1
-        print(f"{'would remove' if args.dry_run else 'removed'} {removed}, kept {kept} "
-              f"(running, newer than {args.days}d, or cited by the ledger)")
+        for jid in r["removed"]:
+            print(("would remove " if args.dry_run else "removing ") + str(_jobs_root(root) / jid))
+        print(f"{'would remove' if args.dry_run else 'removed'} {len(r['removed'])}, kept {r['kept']} "
+              f"(running, newer than {args.days}d, or a ledger claim derives from it)")
         return
 
 

@@ -101,18 +101,16 @@ def test_gc_keeps_running_recent_and_cited_jobs(proj):
         j.meta["started_at"] = time.time() - 90 * 86400
         from app.jobs.manager import _write_json
         _write_json(j.dir / "job.json", j.meta)
-    # Forget the stale job's observation so it is uncited.
-    stale_job = m.get(stale["job_id"])
+    # Both jobs recorded their own exit observation; that alone pins
+    # nothing (it pinned every job, 2026-12-19).  A claim derived from the
+    # cited job's observation is what keeps it.
     from app.utils.evidence.store import ledger_for
     led = ledger_for(str(proj))
     obs_ids = {r["id"] for r in led.read("observation")}
     cited_obs = m.get(cited["job_id"]).meta.get("obs_id")
-    assert cited_obs and cited_obs in obs_ids
-    # Remove the stale job's observation record by rewriting without it, and
-    # drop the store's read cache so the rewrite is seen.
-    recs = [r for r in led.read("observation")
-            if ((r.get("result") or {}).get("inline") or {}).get("job_id") != stale["job_id"]]
-    led._path("observation").write_text("".join(__import__("json").dumps(r) + "\n" for r in recs))
+    stale_obs = m.get(stale["job_id"]).meta.get("obs_id")
+    assert cited_obs in obs_ids and stale_obs in obs_ids
+    led.record_claim("t.cited", 1, derivation={"obs_ids": [cited_obs]})
     import app.utils.evidence.store as _store
     _store._ledgers.clear()
 

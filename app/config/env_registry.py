@@ -519,6 +519,10 @@ _VARS: List[EnvVar] = [
            "Managed jobs (job_start) one conversation, or one Task block of "
            "a run, may have running at once. ZIYA_JOBS_MAX_RUNNING still "
            "applies on top."),
+    EnvVar("ZIYA_JOBS_RETAIN_DAYS", int, 30, EnvCategory.MCP,
+           "Days a finished managed job's directory (.ziya/jobs/<job_id>) is "
+           "kept before the periodic sweep removes it, unless the evidence "
+           "ledger cites it. 0 turns automatic expiry off."),
     EnvVar("ZIYA_TASK_MAX_CONCURRENCY", int, None, EnvCategory.MCP,
            "Concurrency of a Repeat block that sets none. 0 or less means "
            "unbounded. Unset: the built-in default."),
