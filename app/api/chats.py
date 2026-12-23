@@ -611,10 +611,19 @@ def bulk_sync_chats(project_id: str, data: ChatBulkSync):
                     # child is spawned or a prompt is assembled.
                     # So is _selectedFiles (app/utils/conversation_selection.py):
                     # written by the selection route and by a turn.
+                    # So are additionalFiles and its owner tags
+                    # (_modelAddedFiles: context_add_file; _autoAddedFiles /
+                    # _autoTrackedFiles: auto_context).  No browser path
+                    # writes them; taking the mirror restored every file a
+                    # removal or a budget demotion took off the record, with
+                    # its owner tag gone, so it came back as a user file that
+                    # is never demoted (a spawned child carried 474k tokens
+                    # of "user" files nobody had selected).
                     for _sk in ('placements', 'loadedMcp', 'activeAgent',
                                 '_modelRemovedFiles', '_inheritedFiles',
                                 '_contextHandles', '_fileTouches', '_inheritedRank',
-                                '_selectedFiles'):
+                                '_selectedFiles', 'additionalFiles',
+                                '_modelAddedFiles', '_autoAddedFiles', '_autoTrackedFiles'):
                         if raw.get(_sk) is not None:
                             merged[_sk] = raw[_sk]
                         else:
