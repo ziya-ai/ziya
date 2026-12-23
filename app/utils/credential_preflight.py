@@ -249,13 +249,25 @@ def check_endpoint(endpoint: Optional[str] = None, *, ttl_s: float = TTL_SECS,
             hit = _cache.get(ep)
         if hit is not None and now - hit[2] < ttl_s:
             return hit[0], hit[1]
-    try:
-        ok, msg = _check_uncached(ep)
-    except Exception as e:  # noqa: BLE001 -- "cannot verify" is not "invalid"
-        logger.debug(f"credential preflight for {ep!r} could not run: {e}")
-        ok, msg = True, f"not verified ({type(e).__name__})"
+    # One check per endpoint at a time.  The lanes of a fan-out start
+    # together, all miss the cache, and each built its own client and made
+    # its own STS call (stall report of 2026-12-18: seven at once, with the
+    # event loop waiting for the GIL behind them).  A caller that waited
+    # takes the result of the check that ran meanwhile.
     with _lock:
-        _cache[ep] = (ok, msg, time.monotonic())
+        flight = _flights.setdefault(ep, threading.Lock())
+    with flight:
+        with _lock:
+            hit = _cache.get(ep)
+        if hit is not None and hit[2] >= now:
+            return hit[0], hit[1]
+        try:
+            ok, msg = _check_uncached(ep)
+        except Exception as e:  # noqa: BLE001 -- "cannot verify" is not "invalid"
+            logger.debug(f"credential preflight for {ep!r} could not run: {e}")
+            ok, msg = True, f"not verified ({type(e).__name__})"
+        with _lock:
+            _cache[ep] = (ok, msg, time.monotonic())
     if not ok:
         logger.warning(f"🔑 credential preflight: {ep!r} failed: {msg.splitlines()[0] if msg else ''}")
     return ok, msg
