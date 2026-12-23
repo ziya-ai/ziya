@@ -768,6 +768,17 @@ async def debug_threads():
     # when the process is already under contention.
     report.update(await asyncio.to_thread(_pool_and_thread_census))
 
+    # Event-loop lag and pool queue waits over the last minute, by work
+    # class (app/utils/responsiveness.py): which layer a slow UI waits in.
+    try:
+        from app.utils import responsiveness, work_class
+        from app.agents import chat_turn_mux
+        report["responsiveness"] = responsiveness.snapshot()
+        report["viewed_conversations"] = sorted(chat_turn_mux.viewed_conversations())
+        report["view_known"] = chat_turn_mux.view_known()
+    except Exception as e:
+        report["responsiveness"] = {"error": str(e)}
+
     report["env"] = {
         "BEDROCK_THREAD_POOL_SIZE": os.environ.get("BEDROCK_THREAD_POOL_SIZE"),
         "BEDROCK_CONNECT_POOL_SIZE": os.environ.get("BEDROCK_CONNECT_POOL_SIZE"),

@@ -919,6 +919,16 @@ def frame_info(conversation_id: Optional[str]) -> Optional[Tuple[float, List[str
     return turn.last_frame_at, sorted(turn.holds)
 
 
+def running_turn_origin(conversation_id: Optional[str]) -> Optional[bool]:
+    """For a turn running in this process: True when the server started it,
+    False when a browser did.  None when no turn is running.  Read by
+    app/utils/work_class.py."""
+    turn = _turns.get(conversation_id) if conversation_id else None
+    if turn is None or turn.done:
+        return None
+    return bool(turn.server_authored)
+
+
 def has_viewer(conversation_id: Optional[str]) -> bool:
     """False only for a running server-authored turn with no subscriber.
 
