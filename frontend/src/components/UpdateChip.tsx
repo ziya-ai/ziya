@@ -55,6 +55,15 @@ const Chip = React.forwardRef<HTMLButtonElement, ChipProps>(({ tone, dark, ring,
 });
 Chip.displayName = 'UpdateChipButton';
 
+// A panel is 300px wide unless an entry of its list is wider: then it grows
+// to fit the entry, up to PANEL_MAX_WIDTH, past which the entry wraps.
+// `min-content` makes the list (sized to its longest entry) the only thing
+// that can widen the panel; the prose around it wraps to the panel's width.
+const PANEL_MAX_WIDTH = 'min(640px, calc(100vw - 48px))';
+const panelStyle: React.CSSProperties = {
+    width: 'min-content', minWidth: 300, maxWidth: PANEL_MAX_WIDTH, fontSize: 13,
+};
+
 // Each entry opens the work it names.  ziya:// links are followed by
 // ZiyaLinkNavigator; a scheduled run has no conversation, so it opens its
 // card in the deck (this project) or links to its project.
@@ -130,7 +139,7 @@ export const UpdatePanel: React.FC<{ status: UpdateStatus; onDone: () => void }>
     const primary = busy.length ? 'Restart when these finish' : (u.ready ? 'Restart now' : 'Restart when ready');
     const panelRef = useCloseOnZiyaLink(onDone);
     return (
-        <div ref={panelRef} data-testid="update-panel" style={{ width: 300, fontSize: 13 }}>
+        <div ref={panelRef} data-testid="update-panel" style={panelStyle}>
             <div style={{ fontWeight: 600, marginBottom: 2 }}>Ziya {u.version} is installed</div>
             {busy.length === 0 ? (
                 <div style={{ ...muted, marginBottom: 10 }}>
