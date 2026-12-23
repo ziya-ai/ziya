@@ -889,8 +889,11 @@ async def lifespan(app: FastAPI):
     
     # MCP initialization - run in background to not block server startup
     if ziya_env("ZIYA_ENABLE_MCP"):
-        # Start MCP initialization in background - don't await
-        asyncio.create_task(_initialize_mcp_background())
+        # Start MCP initialization in background - don't await.  The handle
+        # is kept so shutdown can cancel it: otherwise shutdown waits on the
+        # manager's lifecycle lock until every server has connected, and the
+        # task then announces "all systems ready" in the middle of shutdown.
+        _startup_state["mcp_init"] = asyncio.create_task(_initialize_mcp_background())
     else:
         logger.info("MCP integration is disabled.")
     
@@ -1091,6 +1094,15 @@ async def lifespan(app: FastAPI):
 
     # Shutdown - cleanup
     logger.info("🛑 Shutting down gracefully...")
+    _startup_state["shutting_down"] = True
+    # MCP startup still connecting holds the manager lock that
+    # mcp_manager.shutdown() needs; cancel it rather than wait for it to
+    # finish connecting servers that are about to be disconnected.
+    _mcp_init = _startup_state.get("mcp_init")
+    if _mcp_init is not None and not _mcp_init.done():
+        _mcp_init.cancel()
+        await asyncio.wait({_mcp_init}, timeout=5.0)
+        logger.info("MCP startup cancelled by shutdown")
 
     try:
         from app.utils.drag_pasteboard_helper import get_supervisor as _drag_sup
@@ -1364,6 +1376,9 @@ async def _periodic_memory_cleanup():
 # Global state for tracking background task completion
 _mcp_ready = True  # Default to true if MCP is disabled
 _folder_ready = False
+# "mcp_init": the background MCP startup task; "shutting_down": set when the
+# lifespan begins its shutdown, after which no completion banner is printed.
+_startup_state: dict = {}
 _background_tasks_lock = threading.Lock()
 _completion_banner_shown = False
 
@@ -1376,7 +1391,8 @@ def _check_and_print_completion_banner():
         mcp_enabled = ziya_env("ZIYA_ENABLE_MCP")
         mcp_done = _mcp_ready or not mcp_enabled
         
-        if mcp_done and _folder_ready and not _completion_banner_shown:
+        if (mcp_done and _folder_ready and not _completion_banner_shown
+                and not _startup_state.get("shutting_down")):
             _completion_banner_shown = True
             # Print prominent completion banner
             print("\n" + "=" * 80)
