@@ -11,6 +11,7 @@ bounding; this file resolves the project and the reference.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Dict, Optional
 
@@ -89,7 +90,9 @@ class TaskRunReadTool(BaseMCPTool):
             limit = 20
 
         if run_id is None:
-            rows = list_runs(run_storage, card_id=card_id, limit=limit)
+            # Off the loop: listing reads and validates every run record.
+            rows = await asyncio.to_thread(
+                list_runs, run_storage, card_id=card_id, limit=limit)
             if not rows:
                 return {"runs": [], "message": (
                     f"No runs recorded for card {card_ref!r}." if card_ref
@@ -100,7 +103,8 @@ class TaskRunReadTool(BaseMCPTool):
             if card_id is None:
                 return {"error": True,
                         "message": "run_id='latest' needs card=<id or name>."}
-            rows = list_runs(run_storage, card_id=card_id, limit=1)
+            rows = await asyncio.to_thread(
+                list_runs, run_storage, card_id=card_id, limit=1)
             if not rows:
                 return {"error": True,
                         "message": f"Card {card_ref!r} has no runs."}
@@ -108,7 +112,7 @@ class TaskRunReadTool(BaseMCPTool):
 
         if any(c in run_id for c in ("/", "\\", "\x00")) or ".." in run_id:
             return {"error": True, "message": "Malformed run_id."}
-        run = run_storage.get(run_id)
+        run = await asyncio.to_thread(run_storage.get, run_id)
         if run is None:
             return {"error": True, "message": f"Run not found: {run_id}"}
         if card_id and run.card_id != card_id:
@@ -116,7 +120,8 @@ class TaskRunReadTool(BaseMCPTool):
                 f"Run {run_id[:8]} belongs to card {run.card_id}, not "
                 f"{card_ref!r}.")}
 
-        out = summarize_run(
+        out = await asyncio.to_thread(
+            summarize_run,
             run_storage, run, project_id=project_id,
             block_id=(kwargs.get("block_id") or "").strip() or None,
             include_events=bool(kwargs.get("include_events", True)),
