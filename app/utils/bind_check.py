@@ -53,6 +53,24 @@ def _port_in_use(addr: str, family: int, port: int) -> bool:
         s.close()
 
 
+def port_taken_message(host: str, port: int) -> Optional[str]:
+    """A refusal to start when (host, port) is already bound, else None.
+
+    uvicorn binds only after the whole lifespan startup has run, so a second
+    server on a taken port started MCP servers, signed in to Midway and
+    spawned the drag helper before failing with EADDRINUSE and tearing it
+    all down again.  Checked before startup, the same failure costs nothing.
+    Same probe and same tolerance as the half-bound check: anything but
+    EADDRINUSE reads as free, and uvicorn's own bind stays the real test.
+    """
+    family = socket.AF_INET6 if ":" in (host or "") else socket.AF_INET
+    if not _port_in_use(host, family, port):
+        return None
+    return (f"Port {port} on {host} is already in use, probably by another Ziya. "
+            f"Find it with: lsof -nP -iTCP:{port} -sTCP:LISTEN. "
+            f"Stop it, or start this one with --port <another port>.")
+
+
 def half_bound_loopback_warning(host: str, port: int) -> Optional[str]:
     """Return a warning if the other loopback family already holds ``port``.
 

@@ -674,6 +674,15 @@ def start_server(args):
             if _dual:
                 logger.warning(_dual)
                 print(f"\n⚠️  {_dual}\n", flush=True)
+            # uvicorn binds only after the lifespan has run, so a taken port
+            # used to start MCP servers, sign in to Midway and spawn the drag
+            # helper before failing.  Refuse before any of that.
+            from app.utils.bind_check import port_taken_message
+            _taken = port_taken_message(bind_host, args.port)
+            if _taken:
+                logger.error(_taken)
+                print(f"\n❌ {_taken}\n", flush=True)
+                sys.exit(3)  # startup failed, as when uvicorn's bind fails
             # A uvicorn.Server driven directly, so the update chip
             # (app/utils/update_watch.py) can stop it gracefully and then
             # replace this process with the newer version.  That exec has
