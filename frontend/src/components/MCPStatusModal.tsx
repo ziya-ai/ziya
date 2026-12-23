@@ -1319,8 +1319,12 @@ const MCPStatusModal: React.FC<MCPStatusModalProps> = ({ visible, onClose, onOpe
                                         {(() => {
                                             const headline = getServerHeadline(name);
                                             return headline ? (
+                                                // width 0 + minWidth 100%: fills the header without
+                                                // widening it.  A long one-line description otherwise
+                                                // sets the header's minimum width and pushes the tags
+                                                // on the right past the card's edge.
                                                 <Text type="secondary" ellipsis={{ tooltip: headline }}
-                                                      style={{ display: 'block', marginTop: 4, paddingLeft: 16, fontSize: 12 }}>
+                                                      style={{ display: 'block', width: 0, minWidth: '100%', boxSizing: 'border-box', marginTop: 4, paddingLeft: 16, fontSize: 12 }}>
                                                     {headline}
                                                 </Text>
                                             ) : null;
