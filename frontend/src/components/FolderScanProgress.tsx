@@ -1,5 +1,5 @@
-import React from 'react';
-import { Progress, Spin, Typography, Button, Alert } from 'antd';
+import React, { useState } from 'react';
+import { Progress, Spin, Typography, Button } from 'antd';
 import { LoadingOutlined, StopOutlined } from '@ant-design/icons';
 import { useFolderContext } from '../context/FolderContext';
 import { useTheme } from '../context/ThemeContext';
@@ -13,28 +13,46 @@ interface FolderScanProgressProps {
 export const FolderScanProgress: React.FC<FolderScanProgressProps> = ({ onCancel }) => {
   const { isScanning, scanProgress, scanError } = useFolderContext();
   const { isDarkMode } = useTheme();
+  // The error text that was dismissed.  A different error shows again.
+  const [dismissed, setDismissed] = useState<string | null>(null);
 
   if (!isScanning && !scanError) {
     return null;
   }
 
   if (scanError) {
+    if (dismissed === scanError) return null;
+    // One line: this strip sits above the tabs, so it is on screen in Chats
+    // and Skills too, where a failed file scan matters little.  It was a
+    // three-part block about 250px tall with no way to close it.
+    const linkStyle: React.CSSProperties = {
+      border: 'none', background: 'none', padding: 0, cursor: 'pointer',
+      color: 'inherit', fontSize: 12, flexShrink: 0,
+    };
     return (
-      <div style={{ 
-        padding: '12px', 
+      <div role="alert" data-testid="folder-scan-error" style={{
+        display: 'flex', alignItems: 'center', gap: 8,
+        padding: '4px 12px', fontSize: 12, lineHeight: '20px',
         borderBottom: `1px solid ${isDarkMode ? '#303030' : '#e8e8e8'}`,
-        backgroundColor: isDarkMode ? '#1f1f1f' : '#fff'
+        backgroundColor: isDarkMode ? '#2a1215' : '#fff2f0',
+        color: isDarkMode ? '#ff7875' : '#cf1322',
       }}>
-        <Alert
-          message="Folder Scan Error"
-          description={scanError}
-          type="error"
-          showIcon
-          style={{ marginBottom: '8px' }}
-        />
-        <Text type="secondary" style={{ fontSize: '12px' }}>
-          You can still use Ziya with previously loaded files or try refreshing the page.
-        </Text>
+        <span
+          title={`${scanError}\nFiles already loaded can still be used.`}
+          style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+        >
+          ⚠ Folder scan failed: {scanError}
+        </span>
+        <button type="button" data-testid="folder-scan-retry"
+          style={{ ...linkStyle, textDecoration: 'underline' }}
+          onClick={() => window.dispatchEvent(new Event('refreshFolders'))}>
+          Retry
+        </button>
+        <button type="button" data-testid="folder-scan-dismiss" aria-label="Dismiss"
+          title="Dismiss" style={linkStyle}
+          onClick={() => setDismissed(scanError)}>
+          ×
+        </button>
       </div>
     );
   }
