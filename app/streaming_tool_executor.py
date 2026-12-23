@@ -3654,8 +3654,17 @@ class StreamingToolExecutor:
                 pass
 
             # BASELINE ESTABLISHMENT: Only once per model family
+            # One turn per model family holds the probe; a turn that does not
+            # get the claim skips it and uses the result the holder saves.
+            _baseline_claimed = False
             if should_establish_baseline:
                 should_establish_baseline = False  # Only run once
+                from app.utils import baseline_single_flight as _bsf
+                _baseline_claimed = _bsf.try_claim(model_family)
+                if not _baseline_claimed:
+                    logger.info(f"📊 BASELINE: probe for {model_family} already in flight "
+                                f"on another turn, skipping")
+            if _baseline_claimed:
                 logger.info(f"📊 BASELINE: Establishing baseline for {model_family} (first time)")
 
                 try:
@@ -3717,6 +3726,8 @@ class StreamingToolExecutor:
                     # user's request — the narrow tuple that used to live here
                     # let botocore's ValidationException kill the stream.
                     logger.warning(f"📊 BASELINE: Establishment failed (will retry next time): {e}")
+                finally:
+                    _bsf.release(model_family)
 
             # WARNING: Approaching iteration limit - notify model to wrap up
             iterations_remaining = max_iterations - iteration
