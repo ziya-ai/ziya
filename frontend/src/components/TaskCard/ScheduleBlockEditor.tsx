@@ -23,6 +23,8 @@ import { BlockBody } from './BlockBody';
 import { BlockScopeButton } from './BlockScopeButton';
 import { DragHandle } from './DragContext';
 import { ScheduleHistory } from './ScheduleHistory';
+import { CronScheduleFields } from './CronScheduleFields';
+import { cadenceTab, cronTitle, humanizeCron, tabPatch, type CadenceTab } from './cronText';
 import './task-card-editor.css';
 
 interface Props {
@@ -36,6 +38,9 @@ export const ScheduleBlockEditor: React.FC<Props> = ({ block, onChange, onDelete
   const update = (patch: Partial<Block>) => onChange({ ...block, ...patch });
 
   const mode: ScheduleMode = block.schedule_mode ?? 'interval';
+  // "On chosen days" and "monthly" are stored as cron format; the choice
+  // shown is derived from the expression (cronText.cadenceTab).
+  const tab = cadenceTab(block);
 
   return (
     <div className="tc-block tc-block-schedule">
@@ -45,13 +50,15 @@ export const ScheduleBlockEditor: React.FC<Props> = ({ block, onChange, onDelete
         <span className="tc-block-label tc-block-label-schedule">Schedule</span>
         <select
           className="tc-select"
-          value={mode}
-          onChange={e => update({ schedule_mode: e.target.value as ScheduleMode })}
+          value={tab}
+          onChange={e => update(tabPatch(e.target.value as Exclude<CadenceTab, 'custom'>, block))}
         >
           <option value="interval">every N minutes/hours/days</option>
-          <option value="at">once at datetime</option>
           <option value="daily_at">daily at HH:MM</option>
-          <option value="cron">cron expression</option>
+          <option value="days">on chosen days at set times</option>
+          <option value="monthly">monthly on a day</option>
+          <option value="at">once at datetime</option>
+          {tab === 'custom' && <option value="custom" disabled>custom schedule</option>}
         </select>
 
         {mode === 'interval' && (
@@ -95,14 +102,9 @@ export const ScheduleBlockEditor: React.FC<Props> = ({ block, onChange, onDelete
           />
         )}
         {mode === 'cron' && (
-          <input
-            type="text"
-            className="tc-text-input tc-flex-grow"
-            placeholder="*/15 * * * *"
-            value={block.schedule_cron ?? ''}
-            onChange={e => update({ schedule_cron: e.target.value })}
-            title="Standard 5-field cron expression (min hour day month weekday)"
-          />
+          <span className="tc-label-dim tc-flex-grow" data-testid="schedule-block-sentence" title={cronTitle(block)}>
+            {humanizeCron(block.schedule_cron)}
+          </span>
         )}
 
         <label className="tc-checkbox-label" title="Run once on recovery if a fire was missed (default cron behavior)">
@@ -137,6 +139,11 @@ export const ScheduleBlockEditor: React.FC<Props> = ({ block, onChange, onDelete
           <button className="tc-icon-btn tc-icon-btn-delete" onClick={onDelete} title="Delete">×</button>
         )}
       </div>
+      {mode === 'cron' && (
+        <div className="tc-block-body" data-testid="schedule-block-cron">
+          <CronScheduleFields cron={block.schedule_cron ?? ''} onChange={c => update({ schedule_cron: c })} />
+        </div>
+      )}
       <div className="tc-block-body tc-block-body-scope-row">
         <BlockScopeButton
           scope={block.scope}

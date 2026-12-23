@@ -8,6 +8,7 @@ import type {
 } from '../../services/scheduleApi';
 import type { ScheduleStateRecord } from '../../services/taskCardApi';
 import { formatRelative } from './scheduleSummary';
+import { parseCron } from './cronText';
 
 /** Dispatched on window to open the Schedules list from anywhere. */
 export const SCHEDULES_OPEN_EVENT = 'ziya:open-schedules';
@@ -55,9 +56,12 @@ export function cadenceError(c: ScheduleCadence): string | null {
     case 'at':
       return c.schedule_at_iso && !Number.isNaN(Date.parse(c.schedule_at_iso))
         ? null : 'Pick the date and time to run at.';
-    case 'cron':
-      return (c.schedule_cron || '').trim().split(/\s+/).length === 5
-        ? null : 'Cron expression needs 5 fields (min hour day month weekday).';
+    case 'cron': {
+      // Only what is certainly wrong blocks the save; syntax this client
+      // does not translate is the server's to accept or refuse.
+      const p = parseCron(c.schedule_cron);
+      return p.kind === 'error' ? p.message : null;
+    }
     default:
       return 'Unknown schedule mode.';
   }

@@ -68,6 +68,16 @@ describe('scheduleApi', () => {
     expect(r.run_id).toBe('r1');
   });
 
+  it('previews an unsaved cadence on the scheduler route, not under a card id', async () => {
+    (global as any).fetch = respond(200, { problem: null, next: [1, 2, 3] });
+    const cadence = { schedule_mode: 'cron' as const, schedule_cron: '30 7,12,17 * * 1-5' };
+    const r = await scheduleApi.preview(cadence);
+    expect(calls[0].url).toBe('/api/v1/scheduler/preview');
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ cadence, count: 3 });
+    expect(r.next).toEqual([1, 2, 3]);
+  });
+
   it('reads the scheduler lock holder', async () => {
     (global as any).fetch = respond(200, { held: true });
     await scheduleApi.schedulerStatus();

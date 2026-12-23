@@ -13,6 +13,7 @@ the card.
     DELETE /api/v1/projects/{pid}/schedules/{card_id}  unregister
     POST   /api/v1/projects/{pid}/schedules/{card_id}/fire  fire now through the scheduler path
     GET    /api/v1/scheduler/status                    which process holds the fire lock
+    POST   /api/v1/scheduler/preview                   what an unsaved cadence would do (body: {cadence, count?})
 """
 from __future__ import annotations
 
@@ -40,6 +41,11 @@ class RegisterBody(BaseModel):
 class PatchBody(BaseModel):
     enabled: Optional[bool] = None
     cadence: Optional[ScheduleCadence] = None
+
+
+class PreviewBody(BaseModel):
+    cadence: ScheduleCadence
+    count: int = 3
 
 
 def _require_project(project_id: str) -> None:
@@ -133,3 +139,14 @@ async def fire_card_now(project_id: str, card_id: str) -> Dict[str, Any]:
 @status_router.get("/status")
 def scheduler_status() -> Dict[str, Any]:
     return registry.lock_status()
+
+
+@status_router.post("/preview")
+def preview_cadence(body: PreviewBody) -> Dict[str, Any]:
+    """The scheduler's verdict on a cadence nobody has saved, and its next
+    fire times from now.  The schedule dialog shows these under the form,
+    so the times come from the same time-math (time zone, cron semantics)
+    that will fire the card.  Reads nothing and writes nothing."""
+    return registry.preview_cadence(
+        body.cadence.model_dump(exclude_none=True), count=max(1, min(body.count, 10)),
+    )

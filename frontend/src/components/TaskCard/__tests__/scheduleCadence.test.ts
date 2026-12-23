@@ -70,7 +70,10 @@ describe('cadenceError', () => {
     expect(cadenceError({ schedule_mode: 'interval', schedule_interval_value: 0 })).toMatch(/at least 1/);
     expect(cadenceError({ schedule_mode: 'daily_at', schedule_daily_at: '25:00' })).toMatch(/HH:MM/);
     expect(cadenceError({ schedule_mode: 'at', schedule_at_iso: '' })).toMatch(/date/);
-    expect(cadenceError({ schedule_mode: 'cron', schedule_cron: '0 3 * *' })).toMatch(/5 fields/);
+    expect(cadenceError({ schedule_mode: 'cron', schedule_cron: '0 3 * *' })).toMatch(/4 fields, expected 5/);
+    expect(cadenceError({ schedule_mode: 'cron', schedule_cron: '61 * * * *' })).toMatch(/minute field .* out of range/);
+    // Syntax the client does not translate is left for the server to judge.
+    expect(cadenceError({ schedule_mode: 'cron', schedule_cron: '0 6 L * *' })).toBeNull();
   });
 });
 

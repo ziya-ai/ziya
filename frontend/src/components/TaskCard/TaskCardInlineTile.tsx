@@ -2,6 +2,7 @@
  */
 import { ScheduleRegisterControl, useScheduleState } from './ScheduleRegisterControl';
 import { registrationPhrase } from './scheduleCadence';
+import { humanizeCron } from './cronText';
 /**
  * TaskCardInlineTile — renders at a binding's anchor point in the chat.
  *
@@ -395,7 +396,7 @@ function describeWrapper(block: Block): string | null {
     }
     if (mode === 'at') return `Schedule: once at ${block.schedule_at_iso || '?'}`;
     if (mode === 'daily_at') return `Schedule: daily at ${block.schedule_daily_at || '?'}`;
-    if (mode === 'cron') return `Schedule: cron ${block.schedule_cron || '?'}`;
+    if (mode === 'cron') return `Schedule: ${humanizeCron(block.schedule_cron)}`;
   }
 
   return null;

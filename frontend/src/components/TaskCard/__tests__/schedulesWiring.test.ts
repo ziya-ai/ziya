@@ -79,6 +79,29 @@ describe('Schedule block', () => {
     expect(s).toMatch(/'Run once now' : 'Run'/);
   });
 
+  it('the block editor and the chat tile say a cron schedule in words', () => {
+    const ed = read('components/TaskCard/ScheduleBlockEditor.tsx');
+    expect(ed).not.toMatch(/cron expression/);
+    expect(ed).not.toMatch(/placeholder="\*\/15/);
+    expect(ed).toMatch(/value=\{tab\}/);
+    expect(ed).toMatch(/<CronScheduleFields cron=\{block\.schedule_cron \?\? ''\}/);
+    expect(ed).toMatch(/humanizeCron\(block\.schedule_cron\)/);
+    const tile = read('components/TaskCard/TaskCardInlineTile.tsx');
+    expect(tile).not.toMatch(/Schedule: cron /);
+    expect(tile).toMatch(/Schedule: \$\{humanizeCron\(block\.schedule_cron\)\}/);
+  });
+
+  it('cron format is explained, and typed, only inside the Advanced flap', () => {
+    const f = read('components/TaskCard/CronScheduleFields.tsx');
+    const flap = f.match(/<details data-testid="cron-advanced"[\s\S]*?<\/details>/);
+    expect(flap).not.toBeNull();
+    expect(flap![0]).toMatch(/Advanced: edit as cron format/);
+    expect(flap![0]).toMatch(/Cron format is a five-part shorthand/);
+    expect(flap![0]).toMatch(/aria-label="Schedule in cron format"/);
+    // No other input for the expression outside the flap.
+    expect(f.replace(flap![0], '')).not.toMatch(/Schedule in cron format/);
+  });
+
   it('no longer offers an "enabled" checkbox the scheduler ignores', () => {
     const s = read('components/TaskCard/ScheduleBlockEditor.tsx');
     expect(s).not.toMatch(/schedule_enabled: e\.target\.checked/);
@@ -117,6 +140,24 @@ describe('SchedulesPanel', () => {
     expect(s()).toMatch(/onClick=\{\(\) => onOpenCard\(d\.cardId!\)\}/);
     // The server resolves; the panel must not re-derive names from the raw target.
     expect(read('services/scheduleApi.ts')).toMatch(/calls: ScheduleCallRef\[\];/);
+  });
+
+  it('offers kinds of schedule in words and no cron text box', () => {
+    expect(s()).not.toMatch(/cron expression/);
+    expect(s()).not.toMatch(/placeholder="\*\/15/);
+    expect(s()).toMatch(/<Radio\.Group[\s\S]*?options=\{KINDS\}[\s\S]*?value=\{tab\}/);
+    expect(s()).toMatch(/set\(tabPatch\(e\.target\.value, value\)\)/);
+    expect(s()).toMatch(/mode === 'cron' && \(\s*<CronScheduleFields cron=\{value\.schedule_cron \?\? ''\}/);
+    // The expression is reachable on hover, not on screen.
+    expect(s()).toMatch(/title=\{cronTitle\(r\.cadence\)\}/);
+  });
+
+  it('the dialog shows the next runs from the server, and a server problem blocks Save', () => {
+    expect(s()).toMatch(/scheduleApi\.preview\(/);
+    expect(s()).toMatch(/data-testid="schedule-preview-next"/);
+    expect(s()).toMatch(/okButtonProps=\{\{ disabled: !!editProblem \}\}/);
+    const api = read('services/scheduleApi.ts');
+    expect(api).toMatch(/fetch\('\/api\/v1\/scheduler\/preview', send\('POST', \{ cadence, count \}\)\)/);
   });
 
   it('unregistering asks first', () => {

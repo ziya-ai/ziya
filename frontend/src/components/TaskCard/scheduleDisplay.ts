@@ -10,66 +10,16 @@ import type {
   ScheduleCadence, ScheduleCallRef, ScheduleRegistrationRow, SchedulerStatus,
 } from '../../services/scheduleApi';
 import { formatRelative } from './scheduleSummary';
+import { humanizeCron, ordinal } from './cronText';
 
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// The cron wording lives in cronText.ts, which the pickers share; both
+// names stay importable from here.
+export { humanizeCron, ordinal };
+
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad = (n: number) => String(n).padStart(2, '0');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-
-export function ordinal(n: number): string {
-  const v = n % 100;
-  if (v >= 11 && v <= 13) return `${n}th`;
-  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
-}
-
-function clock(m: string, h: string): string | null {
-  if (!/^\d+$/.test(m) || !/^\d+$/.test(h)) return null;
-  const mi = +m, hi = +h;
-  return mi > 59 || hi > 23 ? null : `${pad(hi)}:${pad(mi)}`;
-}
-
-function days(dow: string): string | null {
-  if (dow === '1-5') return 'Weekdays';
-  if (dow === '0,6' || dow === '6,0') return 'Weekends';
-  const parts = dow.split(',');
-  if (!parts.every(p => /^[0-7]$/.test(p))) return null;
-  const names = parts.map(p => `${DAYS[+p % 7]}s`);
-  return names.length === 1 ? names[0]
-    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
-/** "Mondays at 06:00" for the common cron shapes, else "cron <expr>". */
-export function humanizeCron(expr: string): string {
-  const raw = `cron ${expr}`;
-  const f = (expr || '').trim().split(/\s+/);
-  if (f.length !== 5) return raw;
-  const [m, h, dom, mon, dow] = f;
-  const step = /^\*\/(\d+)$/;
-  if (mon === '*' && dom === '*' && dow === '*') {
-    if (h === '*' && step.test(m)) {
-      const n = +m.match(step)![1];
-      return n === 1 ? 'Every minute' : `Every ${n} minutes`;
-    }
-    if (h === '*' && m === '*') return 'Every minute';
-    if (h === '*' && /^\d+$/.test(m)) return +m === 0 ? 'Every hour' : `Every hour at :${pad(+m)}`;
-    if (step.test(h) && /^\d+$/.test(m)) {
-      const n = +h.match(step)![1];
-      return `Every ${n} hours` + (+m === 0 ? '' : ` at :${pad(+m)}`);
-    }
-  }
-  const t = clock(m, h);
-  if (!t || mon !== '*') return raw;
-  if (dom === '*' && dow === '*') return `Daily at ${t}`;
-  if (dom === '*') {
-    const d = days(dow);
-    return d ? `${d} at ${t}` : raw;
-  }
-  if (dow === '*' && /^\d+$/.test(dom) && +dom >= 1 && +dom <= 31) {
-    return `Monthly on the ${ordinal(+dom)} at ${t}`;
-  }
-  return raw;
-}
 
 /** "Sun 1 Nov, 09:00" in local time. */
 export function formatDateTime(ms: number): string {

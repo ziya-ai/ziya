@@ -14,7 +14,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Switch, Button, Tag, Empty, Tooltip, Select, InputNumber, Input, Checkbox,
+  Switch, Button, Tag, Empty, Tooltip, Select, InputNumber, Input, Checkbox, Radio,
   Space, Dropdown, Modal, Alert, message,
 } from 'antd';
 import {
@@ -24,31 +24,41 @@ import {
 } from '@ant-design/icons';
 import {
   scheduleApi, type ScheduleCadence, type ScheduleCallRef, type ScheduleListing,
-  type ScheduleRegistrationRow, type UnregisteredScheduleRequest,
+  type SchedulePreview, type ScheduleRegistrationRow, type UnregisteredScheduleRequest,
 } from '../../services/scheduleApi';
 import { cadenceError, normalizeCadence } from './scheduleCadence';
 import {
-  describeCall, humanizeCadence, lastOutcome, lockLine, nextLine, runCountText,
+  describeCall, formatWhen, humanizeCadence, lastOutcome, lockLine, nextLine, runCountText,
   type LineTone, type OutcomeKind,
 } from './scheduleDisplay';
+import { cadenceTab, cronTitle, tabPatch, type CadenceTab } from './cronText';
+import { CronScheduleFields } from './CronScheduleFields';
 
 const REFRESH_MS = 30_000;
+
+// The kinds of schedule on offer, in words.  "On days at times" and
+// "Monthly" are stored as cron format; that is CronScheduleFields' business.
+const KINDS: Array<{ value: Exclude<CadenceTab, 'custom'>; label: string }> = [
+  { value: 'interval', label: 'Every N' },
+  { value: 'daily_at', label: 'Daily' },
+  { value: 'days', label: 'On days at times' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'at', label: 'Once' },
+];
 
 export const CadenceForm: React.FC<{
   value: ScheduleCadence; onChange: (c: ScheduleCadence) => void;
 }> = ({ value, onChange }) => {
   const set = (patch: Partial<ScheduleCadence>) => onChange({ ...value, ...patch });
   const mode = value.schedule_mode ?? 'interval';
+  // A stored cron cadence shows under the picker that can edit it; one
+  // neither picker can show selects no kind.
+  const tab = cadenceTab(value);
   return (
     <Space direction="vertical" style={{ width: '100%' }}>
+      <Radio.Group size="small" optionType="button" buttonStyle="solid" options={KINDS}
+        value={tab} onChange={e => set(tabPatch(e.target.value, value))} />
       <Space wrap>
-        <Select value={mode} style={{ width: 220 }} onChange={m => set({ schedule_mode: m })}
-          options={[
-            { value: 'interval', label: 'every N minutes/hours/days' },
-            { value: 'daily_at', label: 'daily at HH:MM' },
-            { value: 'at', label: 'once at a date and time' },
-            { value: 'cron', label: 'cron expression' },
-          ]} />
         {mode === 'interval' && (
           <>
             <InputNumber min={1} value={value.schedule_interval_value ?? 1}
@@ -70,11 +80,10 @@ export const CadenceForm: React.FC<{
           <Input type="datetime-local" style={{ width: 220 }} value={value.schedule_at_iso ?? ''}
             onChange={e => set({ schedule_at_iso: e.target.value || null })} />
         )}
-        {mode === 'cron' && (
-          <Input style={{ width: 200 }} placeholder="*/15 * * * *" value={value.schedule_cron ?? ''}
-            onChange={e => set({ schedule_cron: e.target.value })} />
-        )}
       </Space>
+      {mode === 'cron' && (
+        <CronScheduleFields cron={value.schedule_cron ?? ''} onChange={c => set({ schedule_cron: c })} />
+      )}
       <Checkbox checked={value.schedule_catch_up !== false}
         onChange={e => set({ schedule_catch_up: e.target.checked })}>
         run once on recovery if a slot was missed
@@ -92,11 +101,6 @@ export const CadenceForm: React.FC<{
             { value: 'parallel', label: 'fire anyway' },
           ]} />
       </Space>
-      {mode === 'cron' && (
-        <div style={{ fontSize: 12, opacity: 0.7 }}>
-          5 fields: minute hour day-of-month month day-of-week. The expression is checked when you save.
-        </div>
-      )}
     </Space>
   );
 };
@@ -126,6 +130,26 @@ const clamp: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis
 const sectionHead: React.CSSProperties = {
   fontSize: 11, fontWeight: 600, letterSpacing: 0.4, opacity: 0.55, margin: '4px 0 2px',
 };
+
+/** Ask the server what an unsaved cadence would do: its verdict and the
+ *  next runs.  Debounced; an answer for an older cadence is dropped. */
+function useCadencePreview(cadence: ScheduleCadence | null): SchedulePreview | null {
+  const key = cadence ? JSON.stringify(cadence) : '';
+  const [state, setState] = useState<{ key: string; preview: SchedulePreview } | null>(null);
+  useEffect(() => {
+    if (!key) return undefined;
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      scheduleApi.preview(JSON.parse(key)).then(
+        p => { if (!cancelled) setState({ key, preview: p }); },
+        // No preview is not an error: the save validates on its own.
+        () => undefined,
+      );
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(t); };
+  }, [key]);
+  return state && state.key === key ? state.preview : null;
+}
 
 interface EditTarget {
   kind: 'register' | 'edit';
@@ -195,6 +219,11 @@ export const SchedulesPanel: React.FC<Props> = ({ projectId, active, onOpenCard 
 
   const editCadence = editing ? normalizeCadence(editing.cadence) : null;
   const editError = editCadence ? cadenceError(editCadence) : null;
+  // Wall-clock cadences only: an interval's next run counts from its last
+  // one, which a preview from "now" would misstate.
+  const preview = useCadencePreview(
+    editCadence && !editError && editCadence.schedule_mode !== 'interval' ? editCadence : null);
+  const editProblem = editError ?? (preview?.problem ? `Can't run: ${preview.problem}` : null);
   const saveEdit = async () => {
     if (!editing || !editCadence || editError) return;
     const { kind, cardId } = editing;
@@ -264,7 +293,7 @@ export const SchedulesPanel: React.FC<Props> = ({ projectId, active, onOpenCard 
           {nameEl(r.card_id, r.card_name, r.card_draft, r.card_missing)}
           {callsEl(r.calls)}
           <div style={{ ...sub, ...clamp }}>
-            <span style={dim}>{humanizeCadence(r.cadence)} · </span>
+            <span style={dim} title={cronTitle(r.cadence)}>{humanizeCadence(r.cadence)} · </span>
             <span style={{ ...(next.tone === 'normal' || next.tone === 'muted' ? dim : {}), color: TONE_COLOR[next.tone] }}
               data-testid={next.tone === 'error' ? 'schedule-problem' : undefined}>
               {next.text}
@@ -312,7 +341,9 @@ export const SchedulesPanel: React.FC<Props> = ({ projectId, active, onOpenCard 
       <div style={{ flex: 1, minWidth: 0 }}>
         {nameEl(u.card_id, u.card_name, u.card_draft)}
         {callsEl(u.calls)}
-        <div style={{ ...sub, ...dim }}>Asks for: {humanizeCadence(normalizeCadence(u.requested))}</div>
+        <div style={{ ...sub, ...dim }} title={cronTitle(u.requested)}>
+          Asks for: {humanizeCadence(normalizeCadence(u.requested))}
+        </div>
       </div>
       <Button size="small" type="primary" loading={busy === u.card_id} style={{ flexShrink: 0 }}
         onClick={() => setEditing({ kind: 'register', cardId: u.card_id, cardName: u.card_name, cadence: u.requested })}>
@@ -358,15 +389,23 @@ export const SchedulesPanel: React.FC<Props> = ({ projectId, active, onOpenCard 
         onCancel={() => setEditing(null)}
         onOk={() => { void saveEdit(); }}
         okText={editing?.kind === 'register' ? 'Register' : 'Save'}
-        okButtonProps={{ disabled: !!editError }}
+        okButtonProps={{ disabled: !!editProblem }}
         confirmLoading={!!editing && busy === editing.cardId}
         destroyOnClose
       >
         {editing && editCadence && (
           <Space direction="vertical" style={{ width: '100%' }}>
             <CadenceForm value={editCadence} onChange={c => setEditing({ ...editing, cadence: c })} />
-            <div style={{ fontSize: 12, opacity: 0.7 }}>
-              {editError ?? `Runs: ${humanizeCadence(editCadence)}. The card itself is not changed.`}
+            <div data-testid="schedule-preview" style={{ fontSize: 12 }}>
+              {editProblem
+                ? <div style={{ color: TONE_COLOR.error }}>{editProblem}</div>
+                : <div><b>Runs: {humanizeCadence(editCadence)}.</b></div>}
+              {!editProblem && preview && preview.next.length > 0 && (
+                <div data-testid="schedule-preview-next" style={dim}>
+                  Next: {preview.next.map(t => formatWhen(t, Date.now())).join(' · ')}
+                </div>
+              )}
+              <div style={dim}>The card itself is not changed.</div>
             </div>
           </Space>
         )}

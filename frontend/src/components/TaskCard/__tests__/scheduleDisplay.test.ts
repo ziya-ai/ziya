@@ -47,10 +47,13 @@ describe('humanizeCron', () => {
   ])('%s -> %s', (expr, text) => {
     expect(humanizeCron(expr)).toBe(text);
   });
-  it('falls back to the raw expression when it is not a common shape', () => {
-    expect(humanizeCron('0 6 1-7 * 1')).toBe('cron 0 6 1-7 * 1');
-    expect(humanizeCron('0 3 * *')).toBe('cron 0 3 * *');
-    expect(humanizeCron('0 6 * 1 *')).toBe('cron 0 6 * 1 *');
+  // These three used to come back as `cron <expr>`.  The full table is in
+  // cronText.test.ts; this pins that the name exported HERE never does.
+  it('never falls back to the raw expression', () => {
+    expect(humanizeCron('0 6 1-7 * 1')).toBe('On the 1st to 7th of the month and on Mondays at 06:00');
+    expect(humanizeCron('0 6 * 1 *')).toBe('Daily at 06:00 in January');
+    expect(humanizeCron('0 3 * *')).toBe('Unreadable schedule');
+    expect(humanizeCron('30 7,12,17 * * 1-5')).toBe('Weekdays at 07:30, 12:30 and 17:30');
   });
 });
 

@@ -89,6 +89,15 @@ export interface SchedulerStatus {
   stale_after_s?: number;
 }
 
+/** What a cadence would do, from the scheduler's own time-math
+ *  (schedule_registry.preview_cadence). */
+export interface SchedulePreview {
+  /** Why it can never fire, or null. */
+  problem: string | null;
+  /** The next fire times counted from now, epoch ms. */
+  next: number[];
+}
+
 export interface ScheduleListing {
   registrations: ScheduleRegistrationRow[];
   unregistered: UnregisteredScheduleRequest[];
@@ -141,5 +150,11 @@ export const scheduleApi = {
   },
   async schedulerStatus(): Promise<SchedulerStatus> {
     return json(await fetch('/api/v1/scheduler/status'));
+  },
+  /** The server's verdict on a cadence that is not saved yet, and when it
+   *  would next run.  The server computes it so time zones and cron
+   *  semantics are the scheduler's, not a second implementation's. */
+  async preview(cadence: ScheduleCadence, count = 3): Promise<SchedulePreview> {
+    return json(await fetch('/api/v1/scheduler/preview', send('POST', { cadence, count })));
   },
 };

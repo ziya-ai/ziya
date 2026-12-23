@@ -222,6 +222,38 @@ def validate_cadence(fields: Dict[str, Any]) -> None:
         raise ValueError(f"schedule cannot fire: {problem}")
 
 
+def preview_cadence(fields: Dict[str, Any], count: int = 3,
+                    now_ms: Optional[int] = None) -> Dict[str, Any]:
+    """What a cadence would do if it were saved now: ``problem`` (why it can
+    never fire, else None) and ``next`` (up to ``count`` fire times from
+    now, epoch ms).  Uses the scheduler's own cadence_problem and
+    compute_next_fire, so the schedule dialog shows the times the scheduler
+    will produce -- same time zone handling, same cron semantics -- instead
+    of a second implementation's guess.
+
+    A cron expression that parses but matches no date (``0 6 31 2 *``) has
+    no cadence_problem, since that only parses; it is reported here because
+    the fire times are actually computed.
+    """
+    from .task_scheduler import cadence_problem, compute_next_fire
+    now = _now_ms() if now_ms is None else now_ms
+    probe = Block(block_type="schedule", id="probe", name="probe", body=[],
+                  **{k: v for k, v in fields.items() if k in CADENCE_FIELDS})
+    problem = cadence_problem(probe, now)
+    fires: List[int] = []
+    if not problem:
+        after = now
+        for _ in range(max(1, count)):
+            nxt = compute_next_fire(probe, after)
+            if nxt is None or nxt <= after:
+                break
+            fires.append(nxt)
+            after = nxt
+        if not fires:
+            problem = "this schedule never matches a date, so it would never run"
+    return {"problem": problem, "next": fires}
+
+
 def body_root_for(card: TaskCard, source: Optional[Block]) -> Block:
     """What a fire executes: the Schedule block's body (the block itself
     is a trigger, not a step), or the whole card when there is none."""
