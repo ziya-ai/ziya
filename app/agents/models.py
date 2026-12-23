@@ -21,11 +21,9 @@ from dotenv.main import find_dotenv
 from app.utils.custom_exceptions import KnownCredentialException, ThrottlingException, ExpiredTokenException
 from app.agents.callbacks import EmptyMessageFilter
 
-# Load environment variables from .env at the module level
-dotenv_path = find_dotenv()
-if dotenv_path:
-    load_dotenv(dotenv_path, override=True)
-    logger.debug(f"MODELS.PY: Loaded environment variables from {dotenv_path}")
+# .env is loaded once, by app.config.environment.setup_environment, which
+# every entry point calls at startup.  Loading it here made any import of
+# this module rewrite the process environment.
 
 from langchain_classic.agents import AgentExecutor
 from langchain_classic.agents.format_scratchpad import format_xml

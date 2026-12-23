@@ -85,6 +85,17 @@ def setup_environment(args: Any) -> None:
     (e.g. AST/MCP/ephemeral for the server; debug logging for the CLI).
     """
 
+    # .env is loaded here, once, at startup.  app/agents/models.py used to
+    # load it at import time, so any import of that module rewrote the
+    # process environment.  Loaded first: the settings below read variables
+    # the file may define.  override=True is what the import-time load used.
+    from dotenv import main as _dotenv
+    _dotenv_path = _dotenv.find_dotenv()
+    if _dotenv_path:
+        _dotenv.load_dotenv(_dotenv_path, override=True)
+        logger.debug(f"Loaded environment variables from {_dotenv_path}")
+
+
     # A TeX Live that ziya-install-extras installed under $HOME is on no PATH
     # until the user edits their shell startup. Find it the way the installer
     # does, so the startup banner, the renderer's probe and its latex/dvisvgm
