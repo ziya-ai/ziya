@@ -18,6 +18,16 @@
  * server marks that point in the old stream with a comment frame, and the
  * body the reader holds switches source at the marker.  The reader sees one
  * uninterrupted stream and the old connection is released.
+ *
+ * The mux is carried on a WebSocket (WS /ws/chat/turns/mux) when one can be
+ * opened, with attach and detach sent on the socket.  A browser does not
+ * count a WebSocket against the six connections, so with it a tab holds no
+ * long-lived HTTP connection at all: the conversation on screen is attached
+ * through the socket too, and a turn this tab sends is handed off to it as
+ * soon as its response starts.  Over SSE the mux held one of the six per
+ * tab and the conversation on screen another; three tabs with long-running
+ * turns left none to load the page with (reported 2026-12-18).  When the
+ * socket cannot be opened the SSE mux is used, as before.
  */
 import { drainSseFrames } from '../apis/sseFramer';
 import { bumpFlightCounter } from './flightRecorder';
@@ -32,6 +42,9 @@ export const MUX_HANDOFF_HEADER = 'X-Ziya-Mux-Handoff';
 /** A handoff whose marker has not arrived by then is given up; the
  *  dedicated stream carries on. */
 export const HANDOFF_TIMEOUT_MS = 15000;
+export const MUX_WS_PATH = '/ws/chat/turns/mux';
+/** A socket that has not opened by then is given up for the SSE mux. */
+export const MUX_WS_OPEN_TIMEOUT_MS = 5000;
 
 const KEEPALIVE = ': keepalive\n\n';
 
@@ -40,6 +53,10 @@ interface Sink {
   open: boolean;
 }
 
+/** The server's answer to an attach sent on the socket. */
+interface AttachReply { status?: number; headers?: Record<string, string>; error?: string }
+interface Waiting { resolve: (reply: AttachReply) => void; reject: (error: unknown) => void }
+
 interface Mux {
   id: string;
   sinks: Map<string, Sink>;
@@ -47,6 +64,10 @@ interface Mux {
   idleTimer: ReturnType<typeof setTimeout> | null;
   dead: boolean;
   handoff: boolean;
+  /** The socket, when this mux is carried on one; null for the SSE mux. */
+  ws: WebSocket | null;
+  /** Attaches sent on the socket and not answered yet, by attach id. */
+  replies: Map<string, Waiting>;
 }
 
 /** Responses this module built on the mux; never handed off again. */
@@ -58,6 +79,8 @@ let opened: Mux | null = null;
 // stays open for the turns it holds (idleCheck closes it when they end).
 const live = new Set<Mux>();
 let unavailableUntil = 0;
+// After the socket failed to open, the SSE mux is used until this time.
+let wsUnavailableUntil = 0;
 let nextAttachId = 0;
 // Built on first use: jsdom has no TextEncoder, and this module is imported
 // (through chatApi) by suites that never attach a turn.
@@ -90,7 +113,11 @@ function killMux(mux: Mux, error: unknown): void {
   mux.idleTimer = null;
   mux.sinks.forEach(sink => failSink(sink, error));
   mux.sinks.clear();
+  const waiting = Array.from(mux.replies.values());
+  mux.replies.clear();
+  waiting.forEach(w => w.reject(error));
   try { mux.abort.abort(); } catch { /* nothing to abort */ }
+  if (mux.ws) { try { mux.ws.close(); } catch { /* already closed */ } }
 }
 
 function idleCheck(mux: Mux): void {
@@ -111,8 +138,14 @@ function route(mux: Mux, frame: string): void {
     return;
   }
   if (!frame.startsWith('data: ')) return;
-  let env: { a?: string; f?: string; end?: boolean; error?: string };
+  let env: { a?: string; f?: string; end?: boolean; error?: string; re?: string } & AttachReply;
   try { env = JSON.parse(frame.slice(6)); } catch { return; }
+  if (env.re !== undefined) {
+    // The answer to an attach sent on the socket.
+    const waiting = mux.replies.get(env.re);
+    if (waiting) { mux.replies.delete(env.re); waiting.resolve(env); }
+    return;
+  }
   const sink = env.a !== undefined ? mux.sinks.get(env.a) : undefined;
   if (!sink || !sink.open) return;
   if (env.end) {
@@ -146,7 +179,90 @@ async function readLoop(mux: Mux, reader: ReadableStreamDefaultReader<Uint8Array
   killMux(mux, new TypeError('network error'));
 }
 
+/**
+ * Tell the server, on a socket mux, which conversation this tab has on
+ * screen.  Its turn is the one a person is waiting on, and the server
+ * keeps worker capacity for it (app/utils/work_class.py).
+ */
+function sendView(mux: Mux): void {
+  if (!mux.ws || mux.dead || viewedConversationId === undefined) return;
+  try {
+    mux.ws.send(JSON.stringify({ op: 'view', conversation_id: viewedConversationId }));
+  } catch { /* closing */ }
+}
+
+/** Whether the mux can be carried on a WebSocket here and now. */
+function wsUsable(): boolean {
+  return typeof WebSocket !== 'undefined' && typeof globalThis.location !== 'undefined'
+    && Date.now() >= wsUnavailableUntil;
+}
+
+/**
+ * True when the conversation on screen is streamed through the mux as well
+ * (the socket is in use, so nothing is gained by a dedicated connection).
+ */
+export function muxCarriesViewedTurn(): boolean {
+  return wsUsable();
+}
+
+function openWsMux(): Promise<Mux> {
+  return new Promise<Mux>((resolve, reject) => {
+    const loc = globalThis.location;
+    const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${scheme}//${loc.host}${MUX_WS_PATH}`);
+    const mux: Mux = {
+      id: 'ws', sinks: new Map(), abort: new AbortController(), idleTimer: null, dead: false,
+      handoff: true, ws, replies: new Map(),
+    };
+    let buffer = '';
+    let settled = false;
+    const timer: { id: ReturnType<typeof setTimeout> | null } = { id: null };
+    const ended = () => {
+      if (settled) {
+        // Open and then dropped: each turn sees a dropped stream.
+        killMux(mux, new TypeError('network error'));
+        return;
+      }
+      settled = true;
+      if (timer.id) clearTimeout(timer.id);
+      mux.dead = true;
+      try { ws.close(); } catch { /* never opened */ }
+      reject(new Error('chat turn mux socket unavailable'));
+    };
+    timer.id = setTimeout(ended, MUX_WS_OPEN_TIMEOUT_MS);
+    ws.onopen = () => {
+      if (settled) return;
+      settled = true;
+      if (timer.id) clearTimeout(timer.id);
+      opened = mux;
+      live.add(mux);
+      bumpFlightCounter('muxOpen');
+      sendView(mux);
+      resolve(mux);
+    };
+    ws.onmessage = (event: MessageEvent) => {
+      if (mux.dead || typeof event.data !== 'string') return;
+      const drained = drainSseFrames(buffer, event.data);
+      buffer = drained.remainder;
+      for (const frame of drained.frames) route(mux, frame);
+    };
+    ws.onerror = ended;
+    ws.onclose = ended;
+  });
+}
+
 async function openMux(): Promise<Mux> {
+  if (wsUsable()) {
+    try {
+      return await openWsMux();
+    } catch {
+      wsUnavailableUntil = Date.now() + MUX_RETRY_MS;
+    }
+  }
+  return openSseMux();
+}
+
+async function openSseMux(): Promise<Mux> {
   const abort = new AbortController();
   const response = await fetch('/api/chat/turns/mux', { method: 'GET', signal: abort.signal });
   const id = response.headers.get(MUX_ID_HEADER);
@@ -157,6 +273,7 @@ async function openMux(): Promise<Mux> {
   const mux: Mux = {
     id, sinks: new Map(), abort, idleTimer: null, dead: false,
     handoff: response.headers.get(MUX_HANDOFF_HEADER) === '1',
+    ws: null, replies: new Map(),
   };
   opened = mux;
   live.add(mux);
@@ -199,11 +316,55 @@ async function freshMux(full: Mux): Promise<Mux> {
 
 function postDetach(mux: Mux, attachId: string): void {
   if (mux.dead) return;
+  if (mux.ws) {
+    try { mux.ws.send(JSON.stringify({ op: 'detach', attach_id: attachId })); } catch { /* closing */ }
+    return;
+  }
   fetch(`/api/chat/turns/mux/${mux.id}/detach`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ attach_id: attachId }),
   }).then(r => { void r.text().catch(() => { }); }).catch(() => { /* the mux closing detaches too */ });
+}
+
+/**
+ * The attach request on a socket mux.  Resolves to what the HTTP attach
+ * answers with: the status and the turn's headers.
+ */
+function wsAttach(
+  mux: Mux, attachId: string, conversationId: string, signal?: AbortSignal, handoff?: string,
+): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const onAbort = () => {
+      if (!mux.replies.delete(attachId)) return;
+      // The server handles messages in order, so this finds the attach.
+      postDetach(mux, attachId);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    mux.replies.set(attachId, {
+      resolve: reply => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(new Response(JSON.stringify(reply.error ? { error: reply.error } : {}), {
+          status: reply.status || 500, headers: reply.headers || {},
+        }));
+      },
+      reject: error => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      (mux.ws as WebSocket).send(JSON.stringify({
+        op: 'attach', attach_id: attachId, conversation_id: conversationId,
+        ...(handoff ? { handoff } : {}),
+      }));
+    } catch (e) {
+      mux.replies.delete(attachId);
+      signal?.removeEventListener('abort', onAbort);
+      reject(e);
+    }
+  });
 }
 
 /**
@@ -237,7 +398,8 @@ async function attachOn(
 
   let response: Response;
   try {
-    response = await fetch(`/api/chat/turns/mux/${mux.id}/attach`, {
+    response = mux.ws ? await wsAttach(mux, attachId, conversationId, signal, handoff)
+      : await fetch(`/api/chat/turns/mux/${mux.id}/attach`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -350,11 +512,14 @@ function partialTail(hay: Uint8Array, needle: Uint8Array): number {
 
 /**
  * Tell the module which conversation is on screen.  Dedicated streams of
- * every other conversation are handed off to the mux.
+ * every other conversation are handed off to the mux; with the mux on a
+ * socket, the one on screen is too.
  */
 export function setViewedConversation(conversationId: string | null): void {
   viewedConversationId = conversationId;
-  Array.from(tracked).forEach(t => { if (t.conversationId !== conversationId) t.move(); });
+  live.forEach(sendView);
+  const all = muxCarriesViewedTurn();
+  Array.from(tracked).forEach(t => { if (all || t.conversationId !== conversationId) t.move(); });
 }
 
 /**
@@ -401,6 +566,10 @@ export function trackDedicatedStream(
           try {
             const mux = await getMux();
             if (!mux.handoff) return null;       // it would replay the turn
+            // The conversation on screen moves only to a socket: an SSE
+            // mux is a connection of the six, as its own stream is.
+            if (!mux.ws && (viewedConversationId === undefined
+              || conversationId === viewedConversationId)) return null;
             const r = await attachOn(mux, conversationId, signal, token);
             if (muxResponses.has(r)) return r;
             void r.text().catch(() => { });
@@ -481,7 +650,8 @@ export function trackDedicatedStream(
   });
   tracked.add(entry);
   void run();
-  if (viewedConversationId !== undefined && viewedConversationId !== conversationId) entry.move();
+  if (muxCarriesViewedTurn()
+    || (viewedConversationId !== undefined && viewedConversationId !== conversationId)) entry.move();
 
   return new Response(body, {
     status: response.status, statusText: response.statusText, headers: response.headers,
@@ -499,6 +669,7 @@ export function _resetChatTurnMuxForTests(): void {
   opened = null;
   current = null;
   unavailableUntil = 0;
+  wsUnavailableUntil = 0;
   nextAttachId = 0;
   tracked.clear();
   viewedConversationId = undefined;

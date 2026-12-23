@@ -300,7 +300,7 @@ describe('a dedicated stream is handed off when its conversation leaves the scre
   const client = read('utils/chatTurnMux.ts');
 
   it('sendPayload wraps the response it is about to read', () => {
-    expect(api).toMatch(/import \{ attachViaMux, trackDedicatedStream \} from '\.\.\/utils\/chatTurnMux';/);
+    expect(api).toMatch(/import \{[^}]*\battachViaMux\b[^}]*\btrackDedicatedStream\b[^}]*\} from '\.\.\/utils\/chatTurnMux';/);
     const at = api.indexOf('response = trackDedicatedStream(conversationId, response, signal);');
     expect(at).toBeGreaterThan(-1);
     // After the error handling that may replace the response, before the read.

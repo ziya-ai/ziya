@@ -73,9 +73,14 @@ const suspended: Promise<unknown>[] = [];
 
 describe('a turn in flight and the stream map', () => {
     const realFetch = (global as any).fetch;
+    const realWebSocket = (globalThis as any).WebSocket;
     let fetchMock: jest.Mock;
 
     beforeEach(() => {
+        // With a WebSocket the viewed turn rides the shared socket
+        // (muxCarriesViewedTurn).  These cases are about the dedicated HTTP
+        // stream, which is what a browser without the socket still uses.
+        (globalThis as any).WebSocket = undefined;
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
         jest.spyOn(console, 'warn').mockImplementation(() => undefined);
         fetchMock = jest.fn(() => never);   // the turn never answers
@@ -83,6 +88,7 @@ describe('a turn in flight and the stream map', () => {
     });
     afterEach(() => {
         (global as any).fetch = realFetch;
+        (globalThis as any).WebSocket = realWebSocket;
         jest.restoreAllMocks();
     });
 

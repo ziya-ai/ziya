@@ -23,7 +23,7 @@ import { SERVER_MESSAGE_ID_HEADER, THINKING_TURN_ID_HEADER, serverThinkingTurnId
 import { finalTurnStatus, streamEndReasonOf } from '../utils/unreadOutcome';
 import { announceStreamBroken } from '../utils/streamBreakRecovery';
 import { announceTurnFailed, isTransientTurnError } from '../utils/turnAutoResume';
-import { attachViaMux, trackDedicatedStream } from '../utils/chatTurnMux';
+import { attachViaMux, muxCarriesViewedTurn, trackDedicatedStream } from '../utils/chatTurnMux';
 import { fetchApplyTimed } from '../utils/applyTiming';
 import { bumpFlightCounter } from '../utils/flightRecorder';
 import { announceReferencesChanged } from './referencesApi';
@@ -1151,9 +1151,11 @@ export const sendPayload = async (
 
         setIsStreaming(true);
         let response = reattach
-            // The conversation on screen keeps a stream of its own; turns in
-            // other conversations share one connection (utils/chatTurnMux.ts).
-            ? await (isStreamingToCurrentConversation
+            // Turns in other conversations share one connection.  The one on
+            // screen keeps a stream of its own only while that connection is
+            // an HTTP one: on a WebSocket it costs none of the browser's six
+            // (utils/chatTurnMux.ts).
+            ? await (isStreamingToCurrentConversation && !muxCarriesViewedTurn()
                 ? fetch(`/api/chat/turn/${encodeURIComponent(conversationId)}/stream`, {
                     method: 'GET',
                     signal,

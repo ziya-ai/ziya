@@ -358,7 +358,7 @@ class TestBounds:
         mux = mux_mod._muxes[resp.headers[mux_mod.MUX_ID_HEADER]]
         await mux_mod.attach(mux.mux_id, mux_mod.AttachBody(attach_id="1", conversation_id="conv-a"))
         await asyncio.sleep(0.1)
-        assert mux.queue.qsize() == mux_mod.QUEUE_FRAMES     # full, and no more
+        assert mux.lanes["1"][1].qsize() == mux_mod.LANE_FRAMES   # full, and no more
         # Reading drains it all, in order.
         got = []
         async for chunk in resp.body_iterator:

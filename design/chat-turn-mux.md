@@ -1,6 +1,8 @@
 # Chat turn mux: background turns over one connection
 
-Status: server and client built 2026-11-20. Stage 2 (below) not built.
+Status: server and client built 2026-11-20. Stage 2 (handoff) built
+2026-11-22. Stage 3 (the mux on a WebSocket, at the end of this document)
+built 2026-12-18: server in the tree, client as diffs.
 
 ## Problem
 
@@ -101,6 +103,11 @@ the inspector's EventStream tab.
   again.
 - A background turn (the handoff drawer's draft request) is not a relay
   turn and keeps its own connection.
+- The six are per origin, and `localhost` and `127.0.0.1` are different
+  origins for the same server. A second-origin "lane" for the conversation
+  that has priority (`priorityLane.ts`, decided 2026-12-11) was never built
+  and was dropped 2026-12-20: with stage 3 a tab's streams hold none of
+  the six, so there is no queue for it to pass.
 
 ## Stage 2: handing a dedicated stream off (built 2026-11-22)
 
@@ -153,3 +160,63 @@ sequenceDiagram
 Measured (16 live turns x 2,000 frames, loopback): wrapped and never
 moved 1.11 s against 1.12 s unwrapped; wrapped and moved 0.48 s; old
 connections released 28 ms after the view changed.
+
+## Stage 3: the mux on a WebSocket (2026-12-18)
+
+Stages 1 and 2 made streams cheap per tab, not per browser. The mux state
+is per tab, so each tab held one SSE mux (one of the six) and, for a
+running conversation on screen, one dedicated stream (another). Three such
+tabs held all six for as long as their turns ran. Reported with many
+long-running turns: the page never loaded from `localhost` and loaded from
+`127.0.0.1`, which is a separate pool, while the server answered `curl`.
+
+A browser does not count a WebSocket against the six HTTP connections.
+
+```
+WS /ws/chat/turns/mux
+  server -> client   text messages: whole frames of the SSE mux stream,
+                     unchanged, plus  data: {"re": attach_id, "status", "headers"}
+  client -> server   {"op": "attach", attach_id, conversation_id, handoff?}
+                     {"op": "detach", attach_id}
+```
+
+- Same `_Mux`, same pumps, same relay subscriptions as the SSE mux; only
+  the carrier differs. Both count toward `MAX_MUXES`.
+- Attach and detach travel on the socket, so they cannot queue behind a
+  full HTTP pool. Ops are handled one at a time in the order sent, so a
+  detach sent after an attach always finds its pump.
+- The attach answer carries the status and turn headers of the HTTP attach
+  (404, 409, 429, 422). The client turns it into a `Response`, so
+  `attachOn` and everything above it are unchanged.
+- The origin check is `is_websocket_origin_allowed`, before `accept`.
+- With a socket the conversation on screen uses the mux too
+  (`muxCarriesViewedTurn()`): a reattach attaches through it, and a turn
+  the tab sends is handed off (stage 2) as soon as its response starts. A
+  tab then holds no long-lived HTTP connection. The viewed turn no longer
+  has its own row in the network inspector; its frames are in the socket's
+  message list.
+- Write order (2026-12-21). Sharing the socket, the viewed turn queued
+  first-come behind every other attached turn's replay, its attach answer
+  too: up to minutes on a loaded server. Each attach has its own bounded
+  lane (`LANE_FRAMES`). The writer sends attach answers, then the lanes of
+  the conversation the `view` op names, then the other lanes round robin.
+  Order within one attach is unchanged.
+
+| Event | Result |
+|---|---|
+| No `WebSocket`, the socket is refused, or it has not opened in 5 s | the SSE mux, exactly as stages 1 and 2; the socket is not tried again for 60 s |
+| Socket drops | every reader, and every unanswered attach, rejects with `TypeError`, as a dropped stream does; the next attach opens a new socket |
+| Attach answers 429 | a second socket |
+| On the SSE mux | the conversation on screen keeps its dedicated stream |
+
+Not chosen: HTTP/2 (needs TLS in the browser, so a certificate each user
+would have to trust, and a server other than uvicorn); a SharedWorker
+owning one SSE mux for all tabs (still one of the six, and one more per
+tab for the viewed turn).
+
+Limits: after a socket fails to open, a tab stays on its SSE mux until
+that mux closes, even once the 60 s have passed. Short requests still
+share six connections; nothing here multiplexes them.
+
+Tests: `tests/test_chat_turn_mux_ws.py`,
+`frontend/src/utils/__tests__/chatTurnMuxWs.test.ts`.
