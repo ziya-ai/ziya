@@ -165,6 +165,11 @@ class ToolExecContext:
 
     # --- Mutable output flags (written by execute_single_tool) ---
     deferred_feedback: List[str] = field(default_factory=list)
+    # The drained items behind deferred_feedback, ids included.  The executor
+    # sends each one's feedback_delivered ack when it injects the text into
+    # the conversation.  Acking here, at staging, told the sender a message
+    # was delivered that a turn ending before injection then never delivered.
+    deferred_feedback_items: List[dict] = field(default_factory=list)
     feedback_received: bool = False
     should_stop_stream: bool = False
 
@@ -232,13 +237,10 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                 logger.info(f"🔄 FEEDBACK_INTEGRATION: Adding directive feedback: {fb_msg}")
                 # Defer conversation injection — append AFTER assistant msg + tool results
                 ctx.deferred_feedback.append(fb_msg)
+                ctx.deferred_feedback_items.append(fb)
                 yield ctx.track_yield_fn({
                     'type': 'text',
                     'content': f"\n\n**Feedback received:** {fb_msg}\n\n"
-                })
-                yield ctx.track_yield_fn({
-                    'type': 'feedback_delivered',
-                    'message': fb_msg[:80],
                 })
                 ctx.feedback_received = True
                 skip_due_to_feedback = True
@@ -894,11 +896,8 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
             logger.info(f"🔄 FEEDBACK_POST_TOOL: Injecting feedback: {fb_msg[:60]}")
             # Defer conversation injection — append AFTER assistant msg + tool results
             ctx.deferred_feedback.append(fb_msg)
+            ctx.deferred_feedback_items.append(fb)
             yield ctx.track_yield_fn({'type': 'text', 'content': f"\n\n**📝 Feedback received:** {fb_msg}\n\n"})
-            yield ctx.track_yield_fn({
-                'type': 'feedback_delivered',
-                'message': fb_msg[:80],
-            })
             ctx.feedback_received = True
 
     except ToolStopRequested as stop_req:

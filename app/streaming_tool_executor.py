@@ -3890,6 +3890,7 @@ class StreamingToolExecutor:
             # sits BETWEEN tool_use blocks and may not be moved).
             first_text_block_index = None
             deferred_feedback_messages: List[str] = []  # Feedback caught during tool exec, injected after conversation is built
+            deferred_feedback_items: List[dict] = []  # The same feedback as drained items; acked when injected
             continuation_happened = False  # Track if code block continuation occurred
 
             # Streaming repetition detection state (reset per iteration)
@@ -5224,6 +5225,7 @@ Please retry the tool call with valid JSON. Ensure:
                             yield _evt
                     await _prestart.discard()
                     deferred_feedback_messages.extend(_batch_outcome.deferred_feedback)
+                    deferred_feedback_items.extend(_batch_outcome.deferred_feedback_items)
                     if _batch_outcome.feedback_received:
                         _feedback_received = True
                     if _batch_outcome.executed:
@@ -5745,6 +5747,18 @@ Please retry the tool call with valid JSON. Ensure:
                             "content": f"[User feedback during tool execution]: {fb_msg}"
                         })
                     deferred_feedback_messages.clear()
+                    # Acked here, now that the text is in the conversation,
+                    # and not when the tool boundary staged it: a turn that
+                    # ends in between leaves the sender's copy unretired, so
+                    # it is resubmitted.  One ack per message (Task Card
+                    # steering settles one queued note per ack).
+                    for _fb_item in deferred_feedback_items:
+                        yield track_yield({
+                            'type': 'feedback_delivered',
+                            'message': str(_fb_item.get('message', ''))[:80],
+                            'feedback_ids': delivered_feedback_ids(_fb_item),
+                        })
+                    deferred_feedback_items.clear()
 
                 # SAFETY CHECK: Ensure conversation is in valid Bedrock format
                 # Verify that every tool_use in assistant messages has a corresponding tool_result
@@ -6804,6 +6818,7 @@ Please retry the tool call with valid JSON. Ensure:
                 _staged = []  # loop body never ran; nothing could be staged
             if _staged:
                 deferred_feedback_messages.clear()
+                deferred_feedback_items.clear()
                 logger.warning(
                     f"🔄 FEEDBACK_STAGED_RECOVERY: {len(_staged)} feedback "
                     f"item(s) were staged at a tool boundary but the turn ended "

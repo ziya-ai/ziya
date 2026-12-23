@@ -470,6 +470,8 @@ class BatchOutcome:
     feedback_received: bool = False
     cancelled: bool = False
     deferred_feedback: List[str] = field(default_factory=list)
+    # The drained items behind deferred_feedback; acked at injection.
+    deferred_feedback_items: List[dict] = field(default_factory=list)
 
 
 def _absorb(ctx: Any, outcome: BatchOutcome) -> None:
@@ -480,6 +482,9 @@ def _absorb(ctx: Any, outcome: BatchOutcome) -> None:
     fb = getattr(ctx, "deferred_feedback", None)
     if fb:
         outcome.deferred_feedback.extend(fb)
+    items = getattr(ctx, "deferred_feedback_items", None)
+    if items:
+        outcome.deferred_feedback_items.extend(items)
 
 
 async def _run_group(group: List[Any], outcome: BatchOutcome,

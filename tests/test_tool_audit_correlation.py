@@ -85,8 +85,9 @@ async def test_feedback_skip_records_once_without_logging_feedback(
     hook.assert_not_awaited()
     assert ctx.feedback_received and not ctx.should_stop_stream
     assert ctx.deferred_feedback == feedback
-    delivered = [e["message"] for e in events if e["type"] == "feedback_delivered"]
-    assert delivered == feedback
+    # Staged, not delivered: the executor acks when it injects the text.
+    assert [e for e in events if e["type"] == "feedback_delivered"] == []
+    assert [i["message"] for i in ctx.deferred_feedback_items] == feedback
     results = [e for e in events if e["type"] == "_tool_result"]
     assert len(results) == 1
     assert results[0]["tool_id"] == ctx.tool_id
