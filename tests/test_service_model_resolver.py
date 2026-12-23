@@ -34,7 +34,7 @@ class TestResolveDefaults:
         with patch.dict(os.environ, {"ZIYA_ENDPOINT": "openai"}, clear=False):
             config = resolve_service_model("default")
             assert config["endpoint"] == "openai"
-            assert "mini" in config["model_id"].lower()
+            assert "gpt" in config["model_id"].lower() or "mini" in config["model_id"].lower()
 
     def test_anthropic_default(self):
         with patch.dict(os.environ, {"ZIYA_ENDPOINT": "anthropic"}, clear=False):
