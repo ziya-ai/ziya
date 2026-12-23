@@ -2,14 +2,21 @@
  * Collapsing a conversation's children in the sidebar (utils/chatTreeChildren).
  *
  * 2026-11-22: a parent with 8 or 16 spawned children had no way to put them
- * away, and nothing said why rows came and went.  The rules under test:
- * nothing folds unless the user folds it; a folded parent still reports
- * running and unread children; the conversation on screen is never hidden.
+ * away, and nothing said why rows came and went.
+ *
+ * 2026-12-11: collapsing a parent left the whole path to the open
+ * conversation listed, so the result depended on what was selected, and
+ * folds were opt-in.  The rules under test: every parent starts folded and
+ * the default fold keeps the path to the conversation on screen; the user's
+ * own collapse hides everything; a folded parent still reports running and
+ * unread children; choices are held for the session and not stored.
  */
+import * as fs from 'fs';
+import * as path from 'path';
 import {
-  CHILD_FOLD_MAX_ENTRIES, CHILD_FOLD_STORAGE_KEY,
-  expandAllDescendants, hiddenSummaryParts, latestActivity, loadChildFolds, parseChildFolds,
-  saveChildFolds, splitChildren, summarizeChildren, summarizeNodes, withChildFold,
+  CHILD_FOLD_STORAGE_KEY, effectiveChildFold,
+  expandAllDescendants, forgetStoredChildFolds, hiddenSummaryParts, latestActivity,
+  splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../chatTreeChildren';
 
 const conv = (id: string, children: any[] = [], extra: any = {}) =>
@@ -65,10 +72,29 @@ describe('splitChildren', () => {
     expect(ids(hidden)).toEqual(['conv-a', 'conv-b', 'conv-c']);
   });
 
-  it('collapsed still lists the child that holds the conversation on screen', () => {
-    expect(ids(splitChildren(tree(), 'collapsed', ctx('b')).visible)).toEqual(['conv-b', 'plan']);
+  it('the default fold hides every child except the path to the conversation on screen', () => {
+    const none = splitChildren(tree(), 'default', ctx(null, ['a']));
+    expect(ids(none.visible)).toEqual(['plan']);
+    expect(ids(none.hidden)).toEqual(['conv-a', 'conv-b', 'conv-c']);
+    expect(ids(splitChildren(tree(), 'default', ctx('b')).visible)).toEqual(['conv-b', 'plan']);
     // Held deeper: the child on the path to it stays.
-    expect(ids(splitChildren(tree(), 'collapsed', ctx('c1')).visible)).toEqual(['conv-c', 'plan']);
+    expect(ids(splitChildren(tree(), 'default', ctx('c1')).visible)).toEqual(['conv-c', 'plan']);
+  });
+
+  it("the user's collapse hides the child that holds the conversation on screen too", () => {
+    // 2026-12-11: this child stayed, with its whole subtree under it.
+    for (const current of ['b', 'c1']) {
+      const { visible, hidden } = splitChildren(tree(), 'collapsed', ctx(current));
+      expect(ids(visible)).toEqual(['plan']);
+      expect(ids(hidden)).toEqual(['conv-a', 'conv-b', 'conv-c']);
+    }
+    // What is listed does not depend on which conversation is open.
+    expect(splitChildren(tree(), 'collapsed', ctx('c1')))
+      .toEqual(splitChildren(tree(), 'collapsed', ctx(null)));
+  });
+
+  it('finished still lists the child that holds the conversation on screen', () => {
+    expect(ids(splitChildren(tree(), 'finished', ctx('c1')).visible)).toEqual(['conv-b', 'conv-c', 'plan']);
   });
 
   it('finished lists running and unread children, and parents of running ones', () => {
@@ -98,35 +124,49 @@ describe('splitChildren', () => {
 });
 
 describe('fold state', () => {
+  it('a parent the user has not touched is in the default fold; open means no fold', () => {
+    expect(effectiveChildFold({}, 'conv-p')).toBe('default');
+    expect(effectiveChildFold({ 'conv-p': 'open' }, 'conv-p')).toBeUndefined();
+    expect(effectiveChildFold({ 'conv-p': 'collapsed' }, 'conv-p')).toBe('collapsed');
+    expect(effectiveChildFold({ 'conv-p': 'finished' }, 'conv-p')).toBe('finished');
+    expect(effectiveChildFold({ 'conv-p': 'open' }, 'conv-other')).toBe('default');
+  });
+
   it('set, change and clear; unchanged input is returned by identity', () => {
     const a = withChildFold({}, 'conv-p', 'collapsed');
     expect(a).toEqual({ 'conv-p': 'collapsed' });
     expect(withChildFold(a, 'conv-p', 'collapsed')).toBe(a);
     expect(withChildFold(a, 'conv-p', 'finished')).toEqual({ 'conv-p': 'finished' });
+    expect(withChildFold(a, 'conv-p', 'open')).toEqual({ 'conv-p': 'open' });
     expect(withChildFold(a, 'conv-p', null)).toEqual({});
     expect(withChildFold(a, 'conv-other', null)).toBe(a);
   });
 
-  it('expandAllDescendants clears the parent and everything under it only', () => {
+  it('expandAllDescendants opens the parent and every parent under it only', () => {
     const folds = { 'conv-p': 'collapsed', 'conv-c': 'finished', 'conv-elsewhere': 'collapsed' } as const;
-    expect(expandAllDescendants(folds, [conv('root', [tree()]), conv('elsewhere')], 'conv-p'))
-      .toEqual({ 'conv-elsewhere': 'collapsed' });
-    // A parent not in the tree: its own fold is still cleared.
+    const next = expandAllDescendants(folds, [conv('root', [tree()]), conv('elsewhere')], 'conv-p');
+    // p, c (two children) and the plan folder (one child) are parents;
+    // leaves get no entry.
+    expect(next).toEqual({
+      'conv-elsewhere': 'collapsed', 'conv-p': 'open', 'conv-c': 'open', plan: 'open',
+    });
+    // Seam: with those choices nothing under p is hidden at any level.
+    const t = tree();
+    expect(splitChildren(t, effectiveChildFold(next, t.id), ctx()).hidden).toEqual([]);
+    const c = t.children[2];
+    expect(splitChildren(c, effectiveChildFold(next, c.id), ctx()).hidden).toEqual([]);
+    // Control: untouched, the same nodes hide their children.
+    expect(splitChildren(c, effectiveChildFold({}, c.id), ctx()).hidden.length).toBe(2);
+    // A parent not in the tree: it is still opened.
     expect(expandAllDescendants(folds, [], 'conv-p'))
-      .toEqual({ 'conv-c': 'finished', 'conv-elsewhere': 'collapsed' });
+      .toEqual({ 'conv-c': 'finished', 'conv-elsewhere': 'collapsed', 'conv-p': 'open' });
   });
 
-  it('only known fold values are read back', () => {
-    expect(parseChildFolds('{"a":"collapsed","b":"finished","c":"open","d":1}'))
-      .toEqual({ a: 'collapsed', b: 'finished' });
-    for (const bad of ['not json', '[1]', 'null', null, undefined, 7]) {
-      expect(parseChildFolds(bad)).toEqual({});
-    }
-  });
-
-  it('survives a reload, and keeps the newest entries when over the cap', () => {
-    // jsdom provides localStorage and does not let it be replaced; the
-    // node environment has none.
+  it('nothing is stored, and what an earlier version stored is removed', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', 'chatTreeChildren.ts'), 'utf8');
+    expect(src).not.toContain('localStorage.setItem(');
+    expect(src).not.toContain('localStorage.getItem(');
+    // jsdom provides localStorage; the node environment has none.
     if (typeof localStorage === 'undefined') {
       const store = new Map<string, string>();
       (global as any).localStorage = {
@@ -135,21 +175,9 @@ describe('fold state', () => {
         removeItem: (k: string) => { store.delete(k); },
       };
     }
-    localStorage.removeItem(CHILD_FOLD_STORAGE_KEY);
-    expect(loadChildFolds()).toEqual({});
-    saveChildFolds({ 'conv-p': 'finished' });
-    expect(localStorage.getItem(CHILD_FOLD_STORAGE_KEY)).toBeTruthy();
-    expect(loadChildFolds()).toEqual({ 'conv-p': 'finished' });
-
-    let folds: any = {};
-    for (let i = 0; i < CHILD_FOLD_MAX_ENTRIES + 5; i++) folds = withChildFold(folds, `n${i}`, 'collapsed');
-    folds = withChildFold(folds, 'n0', 'finished');          // touched again: newest
-    saveChildFolds(folds);
-    const back = loadChildFolds();
-    expect(Object.keys(back).length).toBe(CHILD_FOLD_MAX_ENTRIES);
-    expect(back.n0).toBe('finished');
-    expect(back.n1).toBeUndefined();
-    expect(back[`n${CHILD_FOLD_MAX_ENTRIES + 4}`]).toBe('collapsed');
+    localStorage.setItem(CHILD_FOLD_STORAGE_KEY, '{"conv-p":"collapsed"}');
+    forgetStoredChildFolds();
+    expect(localStorage.getItem(CHILD_FOLD_STORAGE_KEY)).toBeNull();
   });
 });
 

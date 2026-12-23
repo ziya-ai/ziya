@@ -6,26 +6,34 @@
  * branchedFrom).  They were always drawn inline, so a 16-child spawn pushed
  * everything below it off screen with no way to put it away.
  *
- * Nothing folds on its own.  A parent is folded only by the user, and stays
- * that way (localStorage) until the user expands it.  Two folds:
- *   - 'collapsed': no child is listed;
- *   - 'finished':  only children that are running or unread are listed.
- * In both, a child whose subtree holds the conversation on screen is always
- * listed, and non-conversation children (task-plan folders) are never
- * hidden.  The hidden children are counted, so a child that finishes while
- * its parent is folded is still reported on the parent's summary line.
+ * Every parent starts folded.  The user opens it or folds it another way,
+ * and that choice lasts for the page session only: it is not stored, so a
+ * reload returns every tree to the folded default.  Three folds:
+ *   - 'default':   no child is listed, except the one whose subtree holds
+ *                  the conversation on screen (so the selected row is not
+ *                  lost on load);
+ *   - 'collapsed': the user collapsed it: no child is listed, the one
+ *                  holding the conversation on screen included;
+ *   - 'finished':  only children that are running or unread are listed,
+ *                  and the one holding the conversation on screen.
+ * Non-conversation children (task-plan folders) are never hidden.  The
+ * hidden children are counted, so a child that finishes while its parent
+ * is folded is still reported on the parent's summary line.
  *
  * Pure: runs on the output of the tree memo, like the recency filter, and
  * never mutates a node.
  */
 
-export type ChildFold = 'collapsed' | 'finished';
-export type ChildFolds = Readonly<Record<string, ChildFold>>;
+/** How a parent's children are folded right now. */
+export type ChildFold = 'default' | 'collapsed' | 'finished';
+/** What the user chose for a parent in this page session. */
+export type ChildFoldChoice = 'open' | 'collapsed' | 'finished';
+/** The user's choices, by parent node id.  A parent with no entry is in
+ *  the 'default' fold. */
+export type ChildFolds = Readonly<Record<string, ChildFoldChoice>>;
 
-// Global preference, like ZIYA_PINNED_FOLDERS; node ids are unique across projects.
+// Where folds were stored before 2026-12-11.  No longer read or written.
 export const CHILD_FOLD_STORAGE_KEY = 'ZIYA_CHAT_CHILD_FOLDS';
-/** Oldest entries beyond this are dropped on save. */
-export const CHILD_FOLD_MAX_ENTRIES = 500;
 
 export interface ChildSummary {
   /** Conversation descendants, at any depth. */
@@ -54,40 +62,24 @@ interface TreeNode {
   children?: TreeNode[];
 }
 
-export function parseChildFolds(raw: unknown): Record<string, ChildFold> {
-  let value: unknown = raw;
-  if (typeof raw === 'string') {
-    try { value = JSON.parse(raw); } catch { return {}; }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  const out: Record<string, ChildFold> = {};
-  for (const [id, fold] of Object.entries(value as Record<string, unknown>)) {
-    if (fold === 'collapsed' || fold === 'finished') out[id] = fold;
-  }
-  return out;
+/** Remove the folds an earlier version kept in localStorage. */
+export function forgetStoredChildFolds(): void {
+  try { localStorage.removeItem(CHILD_FOLD_STORAGE_KEY); } catch { /* storage unavailable */ }
 }
 
-export function loadChildFolds(): Record<string, ChildFold> {
-  try {
-    return parseChildFolds(localStorage.getItem(CHILD_FOLD_STORAGE_KEY));
-  } catch {
-    return {};
-  }
+/** The fold in force on a parent: undefined when the user opened it,
+ *  'default' when the user has not touched it. */
+export function effectiveChildFold(folds: ChildFolds, nodeId: string): ChildFold | undefined {
+  const choice = folds[nodeId];
+  if (choice === 'open') return undefined;
+  return choice ?? 'default';
 }
 
-export function saveChildFolds(folds: ChildFolds): void {
-  try {
-    const entries = Object.entries(folds);
-    const kept = entries.slice(Math.max(0, entries.length - CHILD_FOLD_MAX_ENTRIES));
-    localStorage.setItem(CHILD_FOLD_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch { /* storage unavailable */ }
-}
-
-/** `folds` with one parent's fold set, or cleared when `fold` is null.
- *  Returns `folds` itself when nothing changes. */
-export function withChildFold(folds: ChildFolds, nodeId: string, fold: ChildFold | null): ChildFolds {
+/** `folds` with one parent's choice set, or cleared (back to the default
+ *  fold) when `fold` is null.  Returns `folds` itself when nothing changes. */
+export function withChildFold(folds: ChildFolds, nodeId: string, fold: ChildFoldChoice | null): ChildFolds {
   if ((folds[nodeId] ?? null) === fold) return folds;
-  const next: Record<string, ChildFold> = { ...folds };
+  const next: Record<string, ChildFoldChoice> = { ...folds };
   delete next[nodeId];                 // re-inserted last, so it is the newest
   if (fold) next[nodeId] = fold;
   return next;
@@ -105,16 +97,17 @@ function findNode(nodes: ReadonlyArray<TreeNode>, nodeId: string, depth = 0): Tr
   return null;
 }
 
-/** `folds` with the fold cleared on `nodeId` and on everything under it. */
+/** `folds` with `nodeId` and every parent under it opened.  Every parent
+ *  starts folded, so each one needs its own 'open'. */
 export function expandAllDescendants(
   folds: ChildFolds, nodes: ReadonlyArray<TreeNode>, nodeId: string,
 ): ChildFolds {
   const root = findNode(nodes, nodeId);
-  if (!root) return withChildFold(folds, nodeId, null);
+  if (!root) return withChildFold(folds, nodeId, 'open');
   let next = folds;
   const walk = (n: TreeNode, depth: number) => {
     if (depth > 30) return;
-    next = withChildFold(next, n.id, null);
+    if (n === root || n.children?.length) next = withChildFold(next, n.id, 'open');
     n.children?.forEach(c => walk(c, depth + 1));
   };
   walk(root, 0);
@@ -173,7 +166,10 @@ export function splitChildren(
 ): ChildSplit {
   const children = node.children ?? [];
   if (!fold) return { visible: children, hidden: [] };
-  const holdsCurrent = (c: TreeNode) => !!ctx.currentConversationId
+  // The user's own collapse hides everything.  The other folds keep the
+  // path to the conversation on screen.
+  const keepCurrent = fold !== 'collapsed';
+  const holdsCurrent = (c: TreeNode) => keepCurrent && !!ctx.currentConversationId
     && subtreeHas(c, x => x.conversation?.id === ctx.currentConversationId);
   const needsAttention = (c: TreeNode) =>
     subtreeHas(c, x => isRunning(x, ctx) || isUnread(x, ctx));

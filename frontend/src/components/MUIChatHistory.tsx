@@ -37,7 +37,7 @@ import { stableIdSet } from '../utils/chatPins';
 import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded, rollUpFolderStatus } from '../utils/chatTreeFolderBadge';
 import type { FolderStatusRollup } from '../utils/chatTreeFolderBadge';
 import {
-  expandAllDescendants, hiddenSummaryParts, latestActivity, loadChildFolds, saveChildFolds,
+  effectiveChildFold, expandAllDescendants, forgetStoredChildFolds, hiddenSummaryParts, latestActivity,
   splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../utils/chatTreeChildren';
 import { postTreeAction, stopChildrenQuestion } from '../utils/childTreeActions';
@@ -46,7 +46,7 @@ import {
   getPausedConversations, refreshPausedConversations, subscribePausedConversations,
 } from '../utils/pausedConversations';
 import { spawnedDescendantIds } from '../utils/spawnedDescendants';
-import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary, LatestActivity } from '../utils/chatTreeChildren';
+import type { ChildFold, ChildFoldChoice, ChildFoldContext, ChildFolds, ChildSummary, LatestActivity } from '../utils/chatTreeChildren';
 import {
   childActivityTime, childIsActive, conversationRollup, rollUpConversationChildren,
 } from '../utils/chatTreeActivity';
@@ -272,7 +272,7 @@ interface ChatTreeItemProps {
   // continued) and how the user has folded them (utils/chatTreeChildren).
   childSummary?: ChildSummary | null;
   childFold?: ChildFold;
-  onSetChildFold?: (id: string, fold: ChildFold | null) => void;
+  onSetChildFold?: (id: string, fold: ChildFoldChoice | null) => void;
   onExpandDescendants?: (id: string) => void;
   // Open-work indicators (conversation rows only): parked+active beads and
   // open work items.  openWorkItemCount is a correct shell — always 0 until
@@ -753,7 +753,7 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                       + (childSummary.total > childSummary.direct ? ` (${childSummary.total} with nested)` : '')}>
                     <button
                       type="button" data-testid="child-fold-toggle" aria-expanded={!childFold}
-                      onClick={(e) => { e.stopPropagation(); onSetChildFold?.(nodeId, childFold ? null : 'collapsed'); }}
+                      onClick={(e) => { e.stopPropagation(); onSetChildFold?.(nodeId, childFold ? 'open' : 'collapsed'); }}
                       onDoubleClick={(e) => e.stopPropagation()}
                       onMouseDown={(e) => e.stopPropagation()}
                       style={{
@@ -1008,8 +1008,8 @@ const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, 
 
     // Child conversations: fold and unfold (utils/chatTreeChildren).
     if (childSummary && onSetChildFold) {
-      const setFold = (e: any, value: ChildFold | null) => { e.domEvent.stopPropagation(); onSetChildFold(nodeId, value); };
-      if (childFold) items.push({ key: 'children-expand', label: 'Expand children', onClick: (e: any) => setFold(e, null) });
+      const setFold = (e: any, value: ChildFoldChoice) => { e.domEvent.stopPropagation(); onSetChildFold(nodeId, value); };
+      if (childFold) items.push({ key: 'children-expand', label: 'Expand children', onClick: (e: any) => setFold(e, 'open') });
       if (childFold !== 'collapsed') items.push({ key: 'children-collapse', label: 'Collapse children', onClick: (e: any) => setFold(e, 'collapsed') });
       if (childFold !== 'finished') items.push({ key: 'children-finished', label: 'Collapse finished only', onClick: (e: any) => setFold(e, 'finished') });
       if (onExpandDescendants && childSummary.total > childSummary.direct) {
@@ -1301,7 +1301,7 @@ function flattenVisibleNodes(
     if (chainFolds?.hidden.has(node.id)) continue;
     const childSummary = !isFolder && hasChildren && childFolding
       ? summarizeChildren(node, childFolding.ctx) : null;
-    const childFold = childSummary && childFolding ? childFolding.folds[node.id] : undefined;
+    const childFold = childSummary && childFolding ? effectiveChildFold(childFolding.folds, node.id) : undefined;
     result.push({
       id: node.id,
       name: node.name,
@@ -1599,13 +1599,12 @@ const MUIChatHistory = () => {
     prevSeenConvRef.current = currentConversationId ?? null;
   }, [currentProject?.id, currentConversationId]);
   const [expandedNodes, setExpandedNodes] = useState<React.Key[]>([]);
-  // Child conversations the user folded away, per parent row.  Nothing
-  // folds on its own (utils/chatTreeChildren).
-  const [childFolds, setChildFolds] = useState<ChildFolds>(() => loadChildFolds());
+  // What the user did to each parent's child conversations in this page
+  // session.  Not stored: every parent starts folded (utils/chatTreeChildren).
+  const [childFolds, setChildFolds] = useState<ChildFolds>(() => { forgetStoredChildFolds(); return {}; });
   // Long handoff chains whose folded middle is open.  Not persisted: a
   // reload returns to the folded default.
   const [expandedChains, setExpandedChains] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => { saveChildFolds(childFolds); }, [childFolds]);
   const chatHistoryRef = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState<string>('');
@@ -4160,7 +4159,7 @@ const MUIChatHistory = () => {
     [treeData, expandedSet, childFolds, childFoldCtx, expandedChains]);
   const flatNodesRef = useRef(flatNodes);
   flatNodesRef.current = flatNodes;
-  const handleSetChildFold = useCallback((nodeId: string, fold: ChildFold | null) => {
+  const handleSetChildFold = useCallback((nodeId: string, fold: ChildFoldChoice | null) => {
     setChildFolds(prev => withChildFold(prev, nodeId, fold));
   }, []);
   const handleExpandDescendants = useCallback((nodeId: string) => {
@@ -5109,7 +5108,7 @@ const MUIChatHistory = () => {
                   };
                   return (
                     <div data-testid="hidden-children-summary" title="Show child conversations"
-                      onClick={() => handleSetChildFold(foldedParentId, null)}
+                      onClick={() => handleSetChildFold(foldedParentId, 'open')}
                       style={{
                         ...rowStyle, display: 'flex', alignItems: 'center', gap: 10, boxSizing: 'border-box',
                         padding: `0 8px 0 ${20 + flat.depth * 20}px`, fontSize: 11,

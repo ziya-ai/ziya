@@ -23,7 +23,9 @@ describe('child conversations can be folded from the sidebar', () => {
   it('the flatten pass applies the fold and reports what it hid', () => {
     const fn = slice('function flattenVisibleNodes(', '\nconst VIRTUAL_ROW_HEIGHT');
     expect(fn).toContain('summarizeChildren(node, childFolding.ctx)');
-    expect(fn).toContain('childFolding.folds[node.id]');
+    // Every parent is folded unless the session's choices say otherwise.
+    expect(fn).toContain('effectiveChildFold(childFolding.folds, node.id)');
+    expect(fn).not.toContain('childFolding.folds[node.id]');
     expect(fn).toContain('splitChildren(node, childFold, childFolding.ctx)');
     expect(fn).toContain('hiddenChildren: summarizeNodes(split.hidden, childFolding.ctx)');
     // The summary line is not a conversation row.
@@ -47,9 +49,10 @@ describe('child conversations can be folded from the sidebar', () => {
     expect(ctx).toContain('currentConversationId');
   });
 
-  it('folds are loaded once and saved when they change', () => {
-    expect(src).toContain('useState<ChildFolds>(() => loadChildFolds())');
-    expect(src).toContain('useEffect(() => { saveChildFolds(childFolds); }, [childFolds]);');
+  it('choices start empty each session and are not stored', () => {
+    expect(src).toContain('useState<ChildFolds>(() => { forgetStoredChildFolds(); return {}; })');
+    expect(src).not.toContain('loadChildFolds');
+    expect(src).not.toContain('saveChildFolds');
   });
 
   it('nothing sets a fold except the user-facing handlers', () => {
@@ -67,7 +70,7 @@ describe('child conversations can be folded from the sidebar', () => {
   it('the count on the row is a button that toggles the fold', () => {
     const toggle = slice('data-testid="child-fold-toggle"', '</button>');
     expect(src).toMatch(/<button\s+type="button" data-testid="child-fold-toggle"/);
-    expect(toggle).toContain("onSetChildFold?.(nodeId, childFold ? null : 'collapsed')");
+    expect(toggle).toContain("onSetChildFold?.(nodeId, childFold ? 'open' : 'collapsed')");
     expect(toggle).toContain('e.stopPropagation()');
     expect(toggle).toContain('{childSummary.direct}');
   });
@@ -75,7 +78,7 @@ describe('child conversations can be folded from the sidebar', () => {
   it('the summary line under a folded parent expands it', () => {
     const line = slice('if (flat.hiddenChildren && flat.hiddenChildrenOf) {', 'if (flat.isDivider) {');
     expect(line).toContain('data-testid="hidden-children-summary"');
-    expect(line).toContain('handleSetChildFold(foldedParentId, null)');
+    expect(line).toContain("handleSetChildFold(foldedParentId, 'open')");
     expect(line).toContain('hiddenSummaryParts(flat.hiddenChildren)');
   });
 
@@ -83,7 +86,7 @@ describe('child conversations can be folded from the sidebar', () => {
     const menu = slice('const AntActionMenu = ', 'return <AntMenu items={items}');
     const conv = menu.slice(0, menu.indexOf("key: 'fork'"));
     for (const [key, call] of [
-      ['children-expand', 'setFold(e, null)'],
+      ['children-expand', "setFold(e, 'open')"],
       ['children-collapse', "setFold(e, 'collapsed')"],
       ['children-finished', "setFold(e, 'finished')"],
       ['children-expand-all', 'onExpandDescendants(nodeId)'],
