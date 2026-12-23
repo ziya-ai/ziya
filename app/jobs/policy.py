@@ -102,11 +102,18 @@ _POLICY = _ShellPolicy()
 
 def _strip_escalation_keys(env: Dict[str, str]) -> Dict[str, str]:
     """Signatures, grants and nonces authorise the shell subprocess; a job's
-    command has no use for them.  Dropping them cannot widen anything."""
+    command has no use for them.  Dropping them cannot widen anything.
+
+    The escalated values they sign go back to the floor with them.  Left in
+    place without their signature, any Ziya code run by the job (a test
+    suite, ``ziya data``) found an unsigned escalation, clamped to the floor
+    and said so: the same policy, announced as a verification failure."""
     from app.config.scope_canonical import (
         SIG_ENV_KEY, SESSION_GRANT_ENV_KEY, SESSION_NONCE_ENV_KEY, EPHEMERAL_PUBKEY_ENV_KEY,
+        strip_escalations,
     )
     drop = {SIG_ENV_KEY, SESSION_GRANT_ENV_KEY, SESSION_NONCE_ENV_KEY, EPHEMERAL_PUBKEY_ENV_KEY}
+    env = strip_escalations(env)
     return {k: v for k, v in env.items() if k not in drop and not k.startswith("Malloc")}
 
 

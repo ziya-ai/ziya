@@ -223,7 +223,12 @@ def test_job_read_pages_and_searches(proj):
 # ── kill: always the process group ────────────────────────────────────────
 
 def test_kill_leaves_no_process_of_the_group_alive(proj):
-    r = _tool("JobStartTool", command='bash -c "sleep 300 & sleep 300"')
+    # Floor commands only: the test ran `bash -c ...`, which only an
+    # escalated shell config allows, and failed under the floor (in a job,
+    # or on a machine without that escalation).  The job's shell still puts
+    # both sleeps in its process group.
+    r = _tool("JobStartTool", command="sleep 300 & sleep 300")
+    assert "job_id" in r, r            # a refusal names its reason
     time.sleep(1.0)
     st = _tool("JobStatusTool", job_id=r["job_id"])
     assert st["state"] == "running" and st["pgid"]
