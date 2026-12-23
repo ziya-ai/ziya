@@ -91,8 +91,15 @@ const BusyList: React.FC<{ busy: BusyItem[]; onNavigate: () => void }> = ({ busy
         }
         return text;
     };
+    // Scrolls once taller than 40% of the window: a long list ran off the
+    // bottom of the screen and took the buttons under it along.
     return (
-        <ul style={{ margin: '0 0 12px', paddingLeft: 18, fontSize: 12 }}>
+        <ul data-testid="update-busy-list"
+            style={{
+                margin: '0 0 12px', paddingLeft: 18, fontSize: 12, boxSizing: 'border-box',
+                width: 'max-content', minWidth: '100%', maxWidth: PANEL_MAX_WIDTH,
+                maxHeight: '40vh', overflowY: 'auto',
+            }}>
             {busy.map(b => <li key={`${b.kind}:${b.id}`}>{label(b)}</li>)}
         </ul>
     );
