@@ -137,6 +137,9 @@ def is_document_file(file_path: str) -> bool:
     # Extension first.  This runs for every file read, and the library probe
     # below imports pandas and pdfplumber, which takes seconds on a cold
     # start; a non-document path must not pay for it.
+    if archive_kind(file_path):
+        # Read with the standard library; no optional dependency involved.
+        return os.path.exists(file_path)
     ext = os.path.splitext(file_path)[1].lower()
     supported_extensions = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}
     if ext not in supported_extensions:
@@ -192,6 +195,28 @@ def _document_upload_handler(tmp_path: str, filename: str) -> dict:
     return {"text": text, "chars": len(text)}
 
 
+def _zip_upload_handler(tmp_path: str, filename: str) -> dict:
+    unsafe = _check_document_safe_to_extract(tmp_path, '.zip')
+    if unsafe:
+        raise NoExtractableTextError(f"Refusing to read {filename}: {unsafe}")
+    text = extract_zip_text(tmp_path, display_name=filename)
+    if text is None:
+        raise NoExtractableTextError(
+            f"Could not read {filename}: it is not a valid ZIP archive."
+        )
+    return {"text": text, "chars": len(text)}
+
+
+def _tar_upload_handler(tmp_path: str, filename: str) -> dict:
+    unsafe = _check_document_safe_to_extract(tmp_path, '.tar')
+    if unsafe:
+        raise NoExtractableTextError(f"Refusing to read {filename}: {unsafe}")
+    text, reason = _render_tar(tmp_path, display_name=filename)
+    if text is None:
+        raise NoExtractableTextError(f"Could not read {filename}: {reason}.")
+    return {"text": text, "chars": len(text)}
+
+
 # Registry: maps lowercase extension (with dot) to a handler callable.
 # Each handler receives (tmp_path: str, filename: str) and returns a dict
 # with at least {"text": str, "chars": int}.  To add support for a new
@@ -203,6 +228,14 @@ UPLOAD_HANDLER_REGISTRY: dict = {
 UPLOAD_HANDLER_REGISTRY.update({
     ext: _pcap_upload_handler
     for ext in ('.pcap', '.pcapng', '.cap')
+})
+UPLOAD_HANDLER_REGISTRY['.zip'] = _zip_upload_handler
+# The upload route keys on the last extension only, so 'logs.tar.gz' arrives
+# as '.gz'.  The handler reads the content: a .gz/.bz2/.xz that does not
+# hold a tar is refused with a message.
+UPLOAD_HANDLER_REGISTRY.update({
+    ext: _tar_upload_handler
+    for ext in ('.tar', '.tgz', '.tbz', '.tbz2', '.txz', '.gz', '.bz2', '.xz')
 })
 
 
@@ -605,7 +638,7 @@ _MAX_DOCUMENT_DISK_BYTES = int(os.environ.get("ZIYA_MAX_DOCUMENT_DISK_BYTES", st
 _MAX_ZIP_UNCOMPRESSED_BYTES = int(os.environ.get("ZIYA_MAX_ZIP_UNCOMPRESSED_BYTES", str(1024 * 1024 * 1024)))
 _MAX_ZIP_COMPRESSION_RATIO = int(os.environ.get("ZIYA_MAX_ZIP_COMPRESSION_RATIO", "200"))
 
-_ZIP_CONTAINER_EXTS = frozenset({'.docx', '.xlsx', '.pptx'})
+_ZIP_CONTAINER_EXTS = frozenset({'.docx', '.xlsx', '.pptx', '.zip'})
 
 
 def _check_document_safe_to_extract(file_path: str, ext: str) -> Optional[str]:
@@ -656,6 +689,390 @@ def _check_document_safe_to_extract(file_path: str, ext: str) -> Optional[str]:
     return None
 
 
+# ── Archives (ZIP, TAR) ─────────────────────────────────────────────────
+# An archive is presented as one document: a listing of its members followed
+# by the content of the members that are text (or documents this module can
+# extract).  Members are read from the archive in memory, each read bounded
+# by a byte cap; nothing is ever written to a path derived from a member
+# name, so a crafted name ("../../x") cannot escape anywhere, and a tar
+# symlink or device entry is listed, never followed.
+# The ZIYA_ZIP_* caps apply to tar archives as well.
+_ZIP_MAX_TOTAL_CHARS = int(os.environ.get("ZIYA_ZIP_MAX_TOTAL_CHARS", "200000"))
+_ZIP_MAX_MEMBER_CHARS = int(os.environ.get("ZIYA_ZIP_MAX_MEMBER_CHARS", "60000"))
+_ZIP_MAX_LISTED_ENTRIES = int(os.environ.get("ZIYA_ZIP_MAX_LISTED_ENTRIES", "1000"))
+_ZIP_MAX_NESTED_DOC_BYTES = int(os.environ.get("ZIYA_ZIP_MAX_NESTED_DOC_BYTES", str(25 * 1024 * 1024)))
+
+_ZIP_NESTED_DOC_EXTS = frozenset({'.pdf', '.docx', '.xlsx', '.pptx'})
+# Binary by extension, in addition to file_utils.BINARY_EXTENSIONS.
+_ZIP_BINARY_EXTS = frozenset({
+    '.bmp', '.tiff', '.tif', '.heic', '.psd', '.icns',
+    '.mp3', '.mp4', '.m4a', '.wav', '.flac', '.ogg', '.mov', '.avi', '.mkv', '.webm',
+    '.tar', '.gz', '.tgz', '.bz2', '.tbz', '.tbz2', '.xz', '.txz', '.zst',
+    '.7z', '.rar', '.jar', '.war', '.whl', '.egg',
+    '.o', '.a', '.lib', '.wasm', '.pdb', '.sqlite', '.db', '.parquet', '.npy', '.npz',
+    '.pkl', '.pickle', '.doc', '.xls', '.ppt', '.pcap', '.pcapng', '.cap', '.dmp',
+})
+
+# Names read as tar archives.  The compression is detected from the file's
+# first bytes, not from the name.
+_TAR_SUFFIXES = ('.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tbz', '.tar.xz', '.txz')
+# The ratio check on a compressed tar starts only past this much output: a
+# small archive of repetitive text exceeds any ratio without being a bomb.
+_TAR_RATIO_FLOOR_BYTES = 64 * 1024 * 1024
+
+
+def archive_kind(file_path: str) -> Optional[str]:
+    """'zip' or 'tar' when *file_path* is named as a readable archive, else
+    None.  By name only; os.path.splitext cannot see '.tar.gz'."""
+    name = str(file_path).lower()
+    if name.endswith('.zip'):
+        return 'zip'
+    if name.endswith(_TAR_SUFFIXES):
+        return 'tar'
+    return None
+
+
+def _zip_binary_exts() -> frozenset:
+    try:
+        # Imported here: file_utils imports this module at load time.
+        from app.utils.file_utils import BINARY_EXTENSIONS
+        return _ZIP_BINARY_EXTS | frozenset(BINARY_EXTENSIONS)
+    except Exception:
+        return _ZIP_BINARY_EXTS
+
+
+def _name_kind(name: str, binary_exts: frozenset) -> str:
+    """Classify a regular-file member by name: 'junk', 'document', 'binary'
+    or 'text'."""
+    base = name.rsplit('/', 1)[-1]
+    if name.startswith('__MACOSX/') or base == '.DS_Store' or base.startswith('._'):
+        return 'junk'
+    ext = os.path.splitext(base)[1].lower()
+    if ext in _ZIP_NESTED_DOC_EXTS:
+        return 'document'
+    if ext in binary_exts:
+        return 'binary'
+    return 'text'
+
+
+def _zip_member_kind(info, binary_exts: frozenset) -> str:
+    """Classify a member from the central directory alone:
+    'dir', 'junk', 'encrypted', 'document', 'binary' or 'text'."""
+    if info.is_dir():
+        return 'dir'
+    kind = _name_kind(info.filename, binary_exts)
+    if kind != 'junk' and info.flag_bits & 0x1:
+        return 'encrypted'
+    return kind
+
+
+def _zip_display_name(name: str) -> str:
+    return ''.join(c if c.isprintable() else '?' for c in name)
+
+
+def _looks_binary(chunk: bytes) -> bool:
+    if not chunk:
+        return False
+    if b'\x00' in chunk:
+        return True
+    non_printable = sum(1 for b in chunk if b < 32 and b not in (9, 10, 13))
+    return non_printable / len(chunk) > 0.3
+
+
+def _extract_nested_document(data: bytes, ext: str) -> Optional[str]:
+    """Text of a PDF/DOCX/XLSX/PPTX held in memory, or None."""
+    if len(data) > _ZIP_MAX_NESTED_DOC_BYTES:
+        return None
+    _check_libraries()
+    if ext == '.pdf':
+        # From bytes, so a large PDF is not routed to the RAG index, which
+        # would be keyed to a temporary path.
+        return extract_pdf_text_from_bytes(data)
+    import tempfile
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+            tmp_path = tmp.name
+            tmp.write(data)
+        if _check_document_safe_to_extract(tmp_path, ext):
+            return None
+        if ext == '.docx':
+            return extract_docx_text(tmp_path)
+        if ext == '.xlsx':
+            return extract_excel_text(tmp_path)
+        return extract_pptx_text(tmp_path)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+class _ArchiveLimitExceeded(Exception):
+    """A tar stream expanded past the uncompressed-size or ratio cap."""
+
+
+class _ArchiveRender:
+    """Accumulates the listing and member contents of one archive, within
+    the caps.  Shared by the ZIP and TAR readers."""
+
+    def __init__(self, label: str, title: str, source: str):
+        self.label = label
+        self.title = title
+        self.source = source
+        self.listing: List[str] = []
+        self.bodies: List[str] = []
+        self.used = 0
+        self.n_files = 0
+        self.n_shown = 0
+        self.total_bytes = 0
+
+    def saturated(self) -> bool:
+        """No further member can add content or a listing line."""
+        return (self.used >= _ZIP_MAX_TOTAL_CHARS
+                and len(self.listing) >= _ZIP_MAX_LISTED_ENTRIES)
+
+    def add(self, raw_name: str, size: int, kind: str, read) -> None:
+        """Record one member.  *read(n)* returns up to n bytes of it."""
+        if kind in ('dir', 'junk'):
+            return
+        self.n_files += 1
+        self.total_bytes += size
+        name = _zip_display_name(raw_name)
+        note = ''
+        text = None
+
+        if kind == 'encrypted':
+            note = 'encrypted, not shown'
+        elif kind == 'special':
+            note = 'link or special file, not shown'
+        elif kind == 'binary':
+            note = 'binary, not shown'
+        elif self.used >= _ZIP_MAX_TOTAL_CHARS:
+            note = 'not shown, archive size limit reached'
+        else:
+            try:
+                if kind == 'document':
+                    if size > _ZIP_MAX_NESTED_DOC_BYTES:
+                        note = 'document too large, not shown'
+                    else:
+                        ext = os.path.splitext(raw_name)[1].lower()
+                        text = _extract_nested_document(read(_ZIP_MAX_NESTED_DOC_BYTES + 1), ext)
+                        if not text:
+                            text = None
+                            note = 'no text extracted'
+                else:
+                    byte_cap = _ZIP_MAX_MEMBER_CHARS * 4
+                    raw = read(byte_cap + 1)
+                    if _looks_binary(raw[:1024]):
+                        note = 'binary, not shown'
+                    else:
+                        text = raw[:byte_cap].decode('utf-8', errors='replace')
+                        if len(raw) > byte_cap:
+                            note = 'truncated'
+            except _ArchiveLimitExceeded:
+                raise
+            except Exception as e:
+                logger.debug(f"archive member {raw_name!r} in {self.source} unreadable: {e}")
+                text = None
+                note = 'unreadable'
+
+        if text is not None:
+            limit = min(_ZIP_MAX_MEMBER_CHARS, _ZIP_MAX_TOTAL_CHARS - self.used)
+            if len(text) > limit:
+                text = text[:limit]
+                note = 'truncated'
+            self.used += len(text)
+            self.n_shown += 1
+            self.bodies.append(
+                f"===== {name}{' (truncated)' if note == 'truncated' else ''} =====\n"
+                f"{text}\n===== end {name} ====="
+            )
+
+        if len(self.listing) < _ZIP_MAX_LISTED_ENTRIES:
+            self.listing.append(
+                f"  {name}  ({size:,} bytes)" + (f"  [{note}]" if note else "")
+            )
+
+    def render(self, trailer: Optional[str] = None) -> str:
+        listing = list(self.listing)
+        if self.n_files > len(listing):
+            listing.append(f"  ... and {self.n_files - len(listing):,} more file(s) not listed")
+        if trailer:
+            listing.append(f"  ... {trailer}")
+        header = (
+            f"{self.label} archive: {self.title}\n"
+            f"{self.n_files:,} file(s), {self.total_bytes:,} bytes uncompressed; "
+            f"content of {self.n_shown:,} shown below.\n\nContents:\n"
+            + ("\n".join(listing) if listing else "  (empty archive)")
+        )
+        return header + ("\n\n" + "\n\n".join(self.bodies) if self.bodies else "") + "\n"
+
+
+def extract_zip_text(file_path: str, display_name: Optional[str] = None) -> Optional[str]:
+    """Render a ZIP archive as text: a member listing, then the content of
+    each text or extractable-document member, within the size caps.
+
+    Returns None when the file is not a readable ZIP archive.  The caller is
+    responsible for the zip-bomb check (_check_document_safe_to_extract).
+    """
+    import zipfile
+    binary_exts = _zip_binary_exts()
+    out = _ArchiveRender('ZIP', display_name or os.path.basename(file_path), file_path)
+    try:
+        with zipfile.ZipFile(file_path) as zf:
+            for info in zf.infolist():
+                def read(n, _info=info):
+                    with zf.open(_info) as fh:
+                        return fh.read(n)
+                out.add(info.filename, info.file_size, _zip_member_kind(info, binary_exts), read)
+    except (zipfile.BadZipFile, OSError) as e:
+        logger.error(f"Failed to read ZIP archive {file_path}: {e}")
+        return None
+    return out.render()
+
+
+class _BoundedReader:
+    """Counts the bytes a tar reader pulls from a (decompressing) stream and
+    stops it at the expansion caps.  A tar has no central directory, so the
+    declared sizes cannot be summed up front the way a ZIP's are; the bound
+    is enforced as the stream is read instead."""
+
+    def __init__(self, raw, compressed_size: int):
+        self._raw = raw
+        self._compressed_size = compressed_size   # 0: input is not compressed
+        self.count = 0
+
+    def read(self, size=-1):
+        data = self._raw.read(size)
+        self.count += len(data)
+        if _MAX_ZIP_UNCOMPRESSED_BYTES > 0 and self.count > _MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise _ArchiveLimitExceeded(
+                f"archive expands past the {_MAX_ZIP_UNCOMPRESSED_BYTES:,}-byte "
+                f"uncompressed cap (possible decompression bomb)"
+            )
+        if (_MAX_ZIP_COMPRESSION_RATIO > 0 and self._compressed_size > 0
+                and self.count > _TAR_RATIO_FLOOR_BYTES
+                and self.count / self._compressed_size > _MAX_ZIP_COMPRESSION_RATIO):
+            raise _ArchiveLimitExceeded(
+                f"archive compression ratio exceeds the "
+                f"{_MAX_ZIP_COMPRESSION_RATIO}:1 cap (possible decompression bomb)"
+            )
+        return data
+
+
+def _open_tar_stream(fh):
+    """(stream, is_compressed) for an open tar file, by its magic bytes."""
+    magic = fh.read(6)
+    fh.seek(0)
+    if magic[:2] == b'\x1f\x8b':
+        import gzip
+        return gzip.GzipFile(fileobj=fh), True
+    if magic[:3] == b'BZh':
+        import bz2
+        return bz2.BZ2File(fh), True
+    if magic == b'\xfd7zXZ\x00':
+        import lzma
+        return lzma.LZMAFile(fh), True
+    return fh, False
+
+
+def _render_tar(file_path: str, display_name: Optional[str] = None):
+    """(text, None) for a readable tar archive, else (None, reason)."""
+    import tarfile
+    binary_exts = _zip_binary_exts()
+    out = _ArchiveRender('TAR', display_name or os.path.basename(file_path), file_path)
+    trailer = None
+    fh = None
+    try:
+        disk_size = os.path.getsize(file_path)
+        fh = open(file_path, 'rb')
+        stream, compressed = _open_tar_stream(fh)
+        bounded = _BoundedReader(stream, disk_size if compressed else 0)
+        # Stream mode: one forward pass, members read in archive order.
+        with tarfile.open(fileobj=bounded, mode='r|') as tf:
+            for member in tf:
+                if member.isdir():
+                    continue
+                kind = _name_kind(member.name, binary_exts) if member.isfile() else 'special'
+
+                def read(n, _m=member):
+                    f = tf.extractfile(_m)
+                    return f.read(n) if f is not None else b''
+
+                out.add(member.name, member.size, kind, read)
+                if out.saturated():
+                    # Going on would decompress the rest only to count it.
+                    trailer = "listing stopped here; the archive may hold more files"
+                    break
+    except _ArchiveLimitExceeded as e:
+        return None, str(e)
+    except ImportError as e:
+        return None, f"this Python build cannot read its compression ({e})"
+    except Exception as e:
+        # tarfile.TarError, EOFError (cut-off gzip), OSError, zlib/lzma errors.
+        if out.n_files == 0:
+            logger.error(f"Failed to read tar archive {file_path}: {e}")
+            return None, "it is not a readable tar archive"
+        logger.warning(f"Tar archive {file_path} ended early: {e}")
+        trailer = "the archive is truncated or damaged; reading stopped here"
+    finally:
+        if fh is not None:
+            fh.close()
+    return out.render(trailer), None
+
+
+def extract_tar_text(file_path: str, display_name: Optional[str] = None) -> Optional[str]:
+    """Render a tar archive (plain, gzip, bzip2 or xz) as text, in the same
+    form as extract_zip_text.  Returns None when the file is not a readable
+    tar archive or expands past the decompression caps."""
+    text, reason = _render_tar(file_path, display_name)
+    if text is None:
+        logger.warning(f"Not extracting {file_path}: {reason}")
+    return text
+
+
+def estimate_zip_tokens(file_path: str) -> int:
+    """Approximate token cost of extract_zip_text(file_path), from the
+    archive's central directory only (no member is decompressed)."""
+    import zipfile
+    binary_exts = _zip_binary_exts()
+    chars = 0
+    listed = 0
+    try:
+        with zipfile.ZipFile(file_path) as zf:
+            for info in zf.infolist():
+                kind = _zip_member_kind(info, binary_exts)
+                if kind in ('dir', 'junk'):
+                    continue
+                listed += 1
+                if kind == 'text':
+                    chars += min(info.file_size, _ZIP_MAX_MEMBER_CHARS)
+                elif kind == 'document':
+                    # Office/PDF containers hold far less text than bytes.
+                    chars += min(info.file_size // 10, _ZIP_MAX_MEMBER_CHARS)
+    except (zipfile.BadZipFile, OSError):
+        return 0
+    chars = min(chars, _ZIP_MAX_TOTAL_CHARS)
+    chars += 60 * min(listed, _ZIP_MAX_LISTED_ENTRIES) + 120
+    return max(1, chars // 4)
+
+
+def estimate_archive_tokens(file_path: str) -> int:
+    """Approximate token cost of an archive in context, without
+    decompressing anything.  A ZIP is sized from its central directory.  A
+    tar has none, and reading its headers means decompressing the whole
+    stream, so it is sized from the file alone: an upper-leaning guess that
+    assumes the content is text."""
+    if archive_kind(file_path) == 'zip':
+        return estimate_zip_tokens(file_path)
+    try:
+        size = os.path.getsize(file_path)
+    except OSError:
+        return 0
+    compressed = not str(file_path).lower().endswith('.tar')
+    chars = min(size * (4 if compressed else 1), _ZIP_MAX_TOTAL_CHARS)
+    return max(1, (chars + 120) // 4)
+
+
 def _extract_document_text_impl(file_path: str) -> Optional[str]:
     """
     Internal implementation of document text extraction.
@@ -667,6 +1084,16 @@ def _extract_document_text_impl(file_path: str) -> Optional[str]:
     Returns:
         Extracted text or None if extraction failed
     """
+    # An archive is read with the standard library, so it is handled before
+    # the optional-library gate below.
+    _archive = archive_kind(file_path)
+    if _archive:
+        _unsafe = _check_document_safe_to_extract(file_path, '.' + _archive)
+        if _unsafe:
+            logger.warning(f"Refusing to extract {file_path}: {_unsafe}")
+            return None
+        return extract_zip_text(file_path) if _archive == 'zip' else extract_tar_text(file_path)
+
     # Check if we have any document processing libraries
     _check_libraries()
 

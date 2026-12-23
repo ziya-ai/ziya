@@ -691,7 +691,8 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
   }, []);
 
   const [documentExtensions, setDocumentExtensions] = useState<Set<string>>(
-    () => new Set(['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pcap', 'pcapng', 'cap'])
+    () => new Set(['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pcap', 'pcapng', 'cap', 'zip',
+      'tar', 'tgz', 'tbz', 'tbz2', 'txz', 'gz', 'bz2', 'xz'])
   );
 
   useEffect(() => {

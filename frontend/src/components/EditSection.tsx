@@ -238,7 +238,10 @@ export const EditSection: React.FC<EditSectionProps> = ({ index, isInline = fals
     const ingestFiles = async (files: FileList | null) => {
         if (!files || files.length === 0) return;
 
-        const docExts = new Set(['pdf','doc','docx','xls','xlsx','ppt','pptx']);
+        // gz/bz2/xz: a name like logs.tar.gz ends in the compression suffix;
+        // the server refuses one that does not hold a tar.
+        const docExts = new Set(['pdf','doc','docx','xls','xlsx','ppt','pptx','zip',
+            'tar','tgz','tbz','tbz2','txz','gz','bz2','xz']);
         const textExts = new Set([
             'js', 'jsx', 'ts', 'tsx', 'py', 'rb', 'rs', 'go', 'java', 'kt', 'swift', 'c', 'cpp',
             'h', 'hpp', 'cs', 'php', 'scala', 'sh', 'bash', 'zsh', 'sql', 'html', 'htm', 'css',

@@ -523,6 +523,17 @@ _VARS: List[EnvVar] = [
            "Days a finished managed job's directory (.ziya/jobs/<job_id>) is "
            "kept before the periodic sweep removes it, unless the evidence "
            "ledger cites it. 0 turns automatic expiry off."),
+    EnvVar("ZIYA_ZIP_MAX_TOTAL_CHARS", int, 200000, EnvCategory.MCP,
+           "Most text taken from one ZIP or tar archive, over all its "
+           "members."),
+    EnvVar("ZIYA_ZIP_MAX_MEMBER_CHARS", int, 60000, EnvCategory.MCP,
+           "Most text taken from one member of a ZIP or tar archive."),
+    EnvVar("ZIYA_ZIP_MAX_LISTED_ENTRIES", int, 1000, EnvCategory.MCP,
+           "Members of a ZIP or tar archive named in its listing; the rest "
+           "are counted."),
+    EnvVar("ZIYA_ZIP_MAX_NESTED_DOC_BYTES", int, 25 * 1024 * 1024, EnvCategory.MCP,
+           "Largest document inside a ZIP or tar archive (PDF, Office file) "
+           "that is extracted rather than only listed."),
     EnvVar("ZIYA_TASK_MAX_CONCURRENCY", int, None, EnvCategory.MCP,
            "Concurrency of a Repeat block that sets none. 0 or less means "
            "unbounded. Unset: the built-in default."),

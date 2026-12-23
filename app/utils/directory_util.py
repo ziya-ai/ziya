@@ -1224,6 +1224,13 @@ def estimate_tokens_fast(file_path: str) -> int:
         # Handle document files specially (PDF, DOCX, XLSX, PPTX)
         # These are compressed binary formats where file_size != text content size
         _, ext = os.path.splitext(file_path.lower())
+        from app.utils.document_extractor import archive_kind, estimate_archive_tokens
+        if archive_kind(file_path):
+            # Sized from the archive itself and the extractor's own caps;
+            # the file_size/40 document heuristic below is far off for an
+            # archive of text.
+            return estimate_archive_tokens(file_path)
+
         if ext in {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}:
             calibrator = get_token_calibrator()
             
@@ -1502,7 +1509,8 @@ def get_accurate_token_count(file_path: str) -> int:
         
         # Handle document files (PDF, DOCX, XLSX, PPTX) by extracting text
         _, ext = os.path.splitext(file_path.lower())
-        if ext in {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}:
+        from app.utils.document_extractor import archive_kind
+        if ext in {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'} or archive_kind(file_path):
             # For large PDFs, extract_document_text would synchronously build
             # a BM25 index over every page — for a 5000-page manual this can
             # block the event loop for minutes and hang the server.  Detect

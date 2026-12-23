@@ -191,3 +191,40 @@ describe('EditSection: files with an unrecognised name', () => {
         }
     });
 });
+
+// An archive is sent to the server for extraction, like a PDF.  The name of
+// a compressed tar ends in the compression suffix, so that is what must route.
+describe('EditSection: archives', () => {
+    const pick = (...files: File[]) => {
+        const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+        fireEvent.change(input, { target: { files } });
+    };
+    const realFetch = (global as any).fetch;
+    afterEach(() => { (global as any).fetch = realFetch; });
+
+    it.each(['bundle.zip', 'logs.tar', 'logs.tgz', 'logs.tar.gz', 'logs.tar.bz2', 'logs.txz'])(
+        'uploads %s for extraction and attaches the result', async (name) => {
+            const posted: string[] = [];
+            (global as any).fetch = jest.fn(async (url: string, init?: any) => {
+                if (url === '/api/extract-document') {
+                    posted.push((init.body.get('file') as File).name);
+                    return { ok: true, json: async () => ({ filename: name, text: `archive: ${name}\nmember-marker` }) };
+                }
+                return { ok: true, json: async () => ({}) };
+            });
+            const warn = jest.spyOn(message, 'warning').mockImplementation((() => undefined) as any);
+            const ok = jest.spyOn(message, 'success').mockImplementation((() => undefined) as any);
+            try {
+                render(<EditSection index={0} />);
+                pick(new File(['\u001f\u008b\u0000binary'], name));
+                expect(await screen.findByText(name)).toBeTruthy();
+                expect(posted).toEqual([name]);
+                expect(warn).not.toHaveBeenCalled();
+                await act(async () => { fireEvent.click(button('Submit')); });
+                expect((mockSend.mock.calls[0] as any)[0].question).toContain('member-marker');
+            } finally {
+                warn.mockRestore();
+                ok.mockRestore();
+            }
+        });
+});

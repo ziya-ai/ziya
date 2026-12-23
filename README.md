@@ -19,7 +19,7 @@
 - **Run ten things at once and lose none of them.** Keep many conversations and background jobs going in parallel. Ziya tells you when one is ready for input, and switching back costs nothing because each thread keeps its own files, model and history.
 - **Point it at a repo and ask for a change.** You get validated diffs to review, apply with a click, and undo if they're wrong. Your editor stays your editor.
 - **Ask a structural question, get a picture.** Dependency graphs, sequence and state diagrams, charts, typeset math and packet layouts render inline, and broken diagram syntax from the model is repaired before you see it.
-- **Drop in the real material.** PDFs (including very large ones), Word, Excel, PowerPoint, images and packet captures go straight into context.
+- **Drop in the real material.** PDFs (including very large ones), Word, Excel, PowerPoint, ZIP and tar archives, images and packet captures go straight into context.
 - **Keep the conversation.** Threads persist, fork and resume weeks later, and Ziya tells the model what changed in the project while you were away. When a thread gets long, fork it or hand it off with an editable summary; the continuation keeps a link back, so the model can go read what it's missing instead of forgetting it.
 - **Point it at a terminal, not just a repo.** `ziya shadow ssh prod-42` wraps a terminal so a chat can read what happened there, and, if you allow it, run commands there under the same allowlist, with a confirm keystroke at that terminal for anything that writes.
 - **Use any model, and switch mid-thread.** Bedrock, Anthropic, OpenAI, Gemini, z.ai, or a local model through Ollama or LM Studio with no cloud account at all.
