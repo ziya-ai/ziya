@@ -24,6 +24,11 @@ is more surgical than a level change.
 
 Idempotent: calling :func:`install_pdfminer_noise_filter` repeatedly
 adds at most one filter.
+
+:func:`quiet_pypdf_repair_warnings` is the pypdf counterpart, a level
+change rather than a filter (see its docstring).  Call it wherever pypdf
+opens a PDF, not only in ``document_extractor``: the folder scan's token
+estimate (``pdf_rag.should_use_pdf_rag``) runs first in a fresh process.
 """
 import logging
 
@@ -59,3 +64,22 @@ def install_pdfminer_noise_filter() -> None:
     if any(isinstance(f, _PdfminerNoiseFilter) for f in target.filters):
         return
     target.addFilter(_PdfminerNoiseFilter())
+
+
+def quiet_pypdf_repair_warnings() -> None:
+    """Raise the ``pypdf`` logger to ERROR (idempotent).
+
+    pypdf logs a warning for every malformed xref entry it repairs while
+    reading a non-compliant PDF (``Ignoring wrong pointing object N G
+    (offset O)`` and similar, see ``pypdf._reader``), then reads the file
+    anyway.  A PDF whose xref lists its objects at offset 0 prints one line
+    per object, hundreds per file.  The conditions are handled and carry no
+    user action.
+
+    A level change on the parent covers ``pypdf._reader`` and the other
+    child loggers, which keep level NOTSET.  It used to be applied only in
+    ``document_extractor._check_libraries``, which every PDF reader relied
+    on having run already; since ``is_document_file`` checks the extension
+    first, that is no longer true for the first PDF a scan opens.
+    """
+    logging.getLogger("pypdf").setLevel(logging.ERROR)

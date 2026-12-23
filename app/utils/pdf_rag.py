@@ -40,9 +40,17 @@ from app.config.env_registry import ziya_env
 # Skia/Chromium-produced PDF, incl. Ziya's own exports) before any
 # pdfplumber extraction in this module runs.  Message-targeted; other
 # pdfminer warnings remain visible.  See app/utils/pdf_noise.py.
-from app.utils.pdf_noise import install_pdfminer_noise_filter
+from app.utils.pdf_noise import (
+    install_pdfminer_noise_filter,
+    quiet_pypdf_repair_warnings,
+)
 
 install_pdfminer_noise_filter()
+# Same for pypdf's per-xref-entry repair warnings.  This module opens PDFs
+# with pypdf before anything else may have (the folder scan's token
+# estimate calls should_use_pdf_rag first), so it cannot rely on
+# document_extractor having set the level.
+quiet_pypdf_repair_warnings()
 
 # --------------------------------------------------------------------------- #
 # Configuration
