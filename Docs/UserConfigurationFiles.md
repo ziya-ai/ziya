@@ -158,7 +158,7 @@ Search order — the **first** file found wins, and this one is last:
 
 ## `<project>/.ziya/hooks.yaml`
 
-Shell commands the project runs at fixed points in a turn (lifecycle hooks). Three events:
+Shell commands the project runs at fixed points in a turn (lifecycle hooks). Five events:
 
 | event | fires | placeholders |
 |---|---|---|
@@ -202,6 +202,23 @@ A hook command is checked by the same shell policy as `run_shell_command` — al
 Restricts or extends the models available in the model picker.
 
 ## `~/.ziya/tool_enhancements.json`
+
+Text appended to an MCP tool's description, for a tool whose own description
+leaves the model guessing (a parameter format, a cost, a safer alternative).
+Keyed by tool name, with or without the `mcp_` prefix:
+
+```json
+{
+  "enhancements": {
+    "search_docs": { "description_suffix": " The query is a keyword list; quote phrases." }
+  }
+}
+```
+
+Only `description_suffix` is read. When an installed plugin already enhances
+the same tool, the plugin's text is kept and your entry is ignored with a
+warning in the log. The file is read once per process: restart Ziya after
+editing it.
 
 ## `~/.ziya/templates.json`
 
