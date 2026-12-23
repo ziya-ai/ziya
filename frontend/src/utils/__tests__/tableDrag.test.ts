@@ -82,13 +82,72 @@ describe('serializeTableForImage', () => {
         try {
             const out = serializeTableForImage(table, '#fff')!;
             expect(out.height).toBe(124);
-            expect(out.width).toBe(416); // live box + padding still wins when larger
-            expect(out.svgString).toMatch(/^<svg [^>]*width="416" height="124"><foreignObject width="416" height="124">/);
+            // The clone is what the image draws, so its box is the frame in
+            // both directions; the live box (416 wide) is not a floor.
+            expect(out.width).toBe(410);
+            expect(out.svgString).toMatch(/^<svg [^>]*width="410" height="124"><foreignObject width="410" height="124">/);
             // The measuring styles do not travel into the image, and the probe is gone.
             expect(out.svgString).not.toMatch(/visibility|position:\s*absolute|-100000px/);
             expect(document.body.querySelector('div[style*="-100000px"]')).toBeNull();
         } finally {
             Element.prototype.getBoundingClientRect = origRect;
+        }
+    });
+
+    it('a clone that lays out shorter than the live table leaves no blank strip under it', () => {
+        // The page can draw the table taller than the image does (line boxes
+        // round up under body zoom; resized columns wrap more). With the live
+        // box as a floor the image carried the difference as empty space:
+        // 252 px for a table with resized columns in Chromium.
+        const { table } = makeTable(); // live 400x90, so 416x106 with padding
+        const origRect = Element.prototype.getBoundingClientRect;
+        let probed = 0;
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this instanceof HTMLDivElement && this.style.left === '-100000px') {
+                probed++;
+                return { width: 416, height: 96, top: 0, left: 0, right: 416, bottom: 96, x: 0, y: 0, toJSON() {} } as DOMRect;
+            }
+            return origRect.call(this);
+        };
+        try {
+            const out = serializeTableForImage(table, '#fff')!;
+            expect(probed).toBe(1);
+            expect(out.height).toBe(96);
+            expect(out.svgString).toMatch(/^<svg [^>]*width="416" height="96"><foreignObject width="416" height="96">/);
+        } finally {
+            Element.prototype.getBoundingClientRect = origRect;
+        }
+    });
+
+    it('the image keeps the sort arrow out of flow and long code breakable; the rich-text table is not positioned', () => {
+        // Both come from the page stylesheet, which the image does not have.
+        const sheet = document.createElement('style');
+        sheet.textContent =
+            '.ztbl-th{position:relative}' +
+            '.ztbl-hint{position:absolute;top:50%;right:12px;transform:translateY(-50%)}' +
+            'code{word-break:break-all}';
+        document.head.appendChild(sheet);
+        try {
+            const { table } = makeTable();
+            const th = table.querySelector('th')!;
+            th.classList.add('ztbl-th');
+            th.insertAdjacentHTML('beforeend', '<span class="ztbl-hint ztbl-hint--on">↓</span>');
+            table.querySelector('td')!.insertAdjacentHTML('beforeend', '<code>a/long/path</code>');
+            const out = serializeTableForImage(table, '#fff')!;
+            const arrow = out.svgString.match(/<span[^>]*ztbl-hint--on[^>]*>/)![0];
+            expect(arrow).toMatch(/position: absolute/);
+            expect(arrow).toMatch(/top: 50%/);
+            expect(arrow).toMatch(/right: 12px/);
+            expect(arrow).toMatch(/transform: translateY\(-50%\)/);
+            // The arrow's containing block travels with it.
+            expect(out.svgString.match(/<th[^>]*ztbl-th[^>]*>/)![0]).toMatch(/position: relative/);
+            expect(out.svgString).toMatch(/<code[^>]*word-break: break-all/);
+            // text/html: the arrow is still there, as inline text.
+            expect(out.html).toContain('ztbl-hint--on');
+            expect(out.html).not.toMatch(/position/);
+            expect(out.html).toMatch(/<code[^>]*word-break: break-all/);
+        } finally {
+            sheet.remove();
         }
     });
 
@@ -103,7 +162,9 @@ describe('serializeTableForImage', () => {
         const probes: Array<{ inHost: boolean }> = [];
         Element.prototype.getBoundingClientRect = function (this: Element) {
             if (this instanceof HTMLDivElement && this.style.left === '-100000px') {
-                const inHost = !!this.closest(`.${UI_ZOOM_MEASURE_HOST_CLASS}`);
+                // The probe sits in a shadow root; closest() stops at its boundary.
+                const root = this.getRootNode();
+                const inHost = !!(root instanceof ShadowRoot ? root.host : this).closest(`.${UI_ZOOM_MEASURE_HOST_CLASS}`);
                 probes.push({ inHost });
                 // Inside the zoom-neutral host the clone measures its CSS
                 // size; in the zoomed body it measures 0.8x of that.
@@ -130,6 +191,76 @@ describe('serializeTableForImage', () => {
             applyUiZoom(1);
             Element.prototype.getBoundingClientRect = origRect;
         }
+    });
+
+    it('measures the clone where page stylesheets cannot reach it, so a sorted table keeps its bottom rows', () => {
+        // The image has no stylesheet. Measured in the page, the clone was
+        // still styled by unscoped rules (.ztbl-hint is position:absolute
+        // there, inline text in the image where it can wrap the header), so
+        // the frame was shorter than the image contents: 460 against 478 px
+        // for a sorted 12-row table in Chromium.
+        const { table } = makeTable();
+        table.querySelector('th')!.insertAdjacentHTML('beforeend', '<span class="ztbl-hint ztbl-hint--on">↓</span>');
+        const origRect = Element.prototype.getBoundingClientRect;
+        const probes: Array<{ isolated: boolean; underHost: boolean; hasArrow: boolean }> = [];
+        Element.prototype.getBoundingClientRect = function (this: Element) {
+            if (this instanceof HTMLDivElement && this.style.left === '-100000px') {
+                const root = this.getRootNode();
+                const isolated = root instanceof ShadowRoot;
+                probes.push({
+                    isolated,
+                    underHost: isolated && !!(root as ShadowRoot).host.closest(`.${UI_ZOOM_MEASURE_HOST_CLASS}`),
+                    hasArrow: !!this.querySelector('.ztbl-hint--on'),
+                });
+                return { width: 416, height: isolated ? 124 : 106, top: 0, left: 0, right: 416, bottom: 124, x: 0, y: 0, toJSON() {} } as DOMRect;
+            }
+            return origRect.call(this);
+        };
+        try {
+            const out = serializeTableForImage(table, '#fff')!;
+            expect(probes).toEqual([{ isolated: true, underHost: true, hasArrow: true }]);
+            expect(out.height).toBe(124);
+            expect(document.querySelector(`.${UI_ZOOM_MEASURE_HOST_CLASS}`)).toBeNull();
+        } finally {
+            Element.prototype.getBoundingClientRect = origRect;
+        }
+    });
+
+    it('a block table whose columns stop short of its box travels at the width of the columns', () => {
+        // In the chat the table is display:block and 100% wide; resized
+        // columns keep their widths inside it. Given the box's width, the
+        // clone (a plain table) stretched them back out: five columns of
+        // 40-120 px came out 80-239 px wide in Chromium, and the image was
+        // 252 px shorter than the table on the page.
+        const { table } = makeTable(); // box 400 wide
+        const row = table.rows[0];
+        let rowWidth = 240;
+        (row as any).getBoundingClientRect = () => ({ width: rowWidth, height: 30, top: 0, left: 0, right: rowWidth, bottom: 30, x: 0, y: 0, toJSON() {} });
+        Object.defineProperty(table, 'offsetWidth', { configurable: true, value: 402 });
+        Object.defineProperty(table, 'clientWidth', { configurable: true, value: 400 });
+        table.style.borderSpacing = '0';
+
+        // Not display:block: the box is the table, and its width is kept.
+        expect(serializeTableForImage(table, '#fff')!.html).toMatch(/[^-]width: 400px/);
+
+        table.style.display = 'block';
+        const out = serializeTableForImage(table, '#fff')!;
+        // Row 240 + the table's own 2 px of border.
+        expect(out.html).toMatch(/[^-]width: 242px/);
+        expect(out.html).not.toMatch(/[^-]width: 400px/);
+        expect(out.width).toBe(242 + 2 * TABLE_IMAGE_PADDING);
+        expect(out.svgString).toMatch(/<table[^>]*[^-]width: 242px/);
+
+        // Under body zoom the row is measured in viewport px: 192 at 0.8.
+        rowWidth = 192;
+        applyUiZoom(0.8);
+        try {
+            expect(serializeTableForImage(table, '#fff')!.html).toMatch(/[^-]width: 242px/);
+        } finally {
+            applyUiZoom(1);
+        }
+        // The live table is untouched.
+        expect(table.style.width).toBe('');
     });
 
     it('under body zoom the live-table floor is also converted to CSS px', () => {

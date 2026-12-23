@@ -86,10 +86,57 @@ const TABLE_INLINED_PROPS = [
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
     'text-align', 'vertical-align', 'white-space',
     'font-family', 'font-size', 'font-weight', 'font-style', 'line-height',
-    'text-decoration', 'width',
+    'text-decoration', 'width', 'word-break', 'overflow-wrap',
 ];
 
+// Where an out-of-flow element sits. Carried by the image only: the sort
+// arrow is position:absolute on the page, and as inline text it wrapped the
+// header and made the image taller than the table on the page. The rich-text
+// payload leaves it inline, since a pasted absolutely positioned span lands
+// wherever the receiving editor decides.
+const TABLE_OFFSET_PROPS = ['top', 'right', 'bottom', 'left', 'transform'];
+
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+
+/**
+ * Where the clone is laid out to size the image frame: a shadow root, which
+ * page stylesheets do not reach, under a cell that inherits nothing. The
+ * image is rendered with no stylesheet, so a clone measured in the page
+ * itself was still styled by unscoped rules the image never sees (the sort
+ * arrow is position:absolute on the page and inline text in the image, where
+ * it can wrap the header), and the frame came out shorter than its contents.
+ * Falls back to the host itself where shadow DOM is unavailable.
+ */
+function isolatedMeasureRoot(host: HTMLElement): Node {
+    if (typeof host.attachShadow !== 'function') return host;
+    const cell = host.ownerDocument.createElement('div');
+    cell.style.cssText = 'all:initial;display:block;';
+    host.appendChild(cell);
+    return cell.attachShadow({ mode: 'open' });
+}
+
+/**
+ * Width (CSS px) of the table's columns as shown, with its own border, or
+ * null when the table's box already is that width. In the chat a table is
+ * display:block: the box takes the message's width while the columns inside
+ * keep their own, stopping short of it when they need less (resized columns
+ * especially) and running past it when they need more. A clone given the
+ * box's width is a plain table and stretches its columns to fill it, so
+ * resized columns lost their widths and the rows wrapped differently.
+ */
+function shownColumnsWidth(table: HTMLTableElement, zoom: number): number | null {
+    const row = table.rows[0];
+    if (!row) return null;
+    const style = window.getComputedStyle(table);
+    if (style.getPropertyValue('display') !== 'block') return null;
+    const rowWidth = row.getBoundingClientRect().width / zoom;
+    if (!(rowWidth >= 1)) return null;
+    // A row excludes the spacing on either side of it.
+    const spacing = style.getPropertyValue('border-collapse') === 'collapse'
+        ? 0 : parseFloat(style.getPropertyValue('border-spacing')) || 0;
+    const frame = Math.max(0, table.offsetWidth - table.clientWidth);
+    return Math.ceil(rowWidth + 2 * spacing + frame - 1e-6);
+}
 
 /**
  * Clone a live table with its computed styles inlined, so it looks the same
@@ -115,6 +162,7 @@ export function serializeTableForImage(
     const clone = table.cloneNode(true) as HTMLTableElement;
     const origEls = [table, ...Array.from(table.querySelectorAll('*'))];
     const cloneEls = [clone, ...Array.from(clone.querySelectorAll('*'))];
+    const placements: Array<() => void> = [];
     origEls.forEach((origEl, i) => {
         const target = cloneEls[i] as HTMLElement | undefined;
         if (!target || !target.style) return;
@@ -123,6 +171,11 @@ export function serializeTableForImage(
             const v = computed.getPropertyValue(prop);
             if (v && v !== 'normal') target.style.setProperty(prop, v);
         }
+        const position = computed.getPropertyValue('position');
+        if (position !== 'relative' && position !== 'absolute') return;
+        const props = position === 'absolute' ? ['position', ...TABLE_OFFSET_PROPS] : ['position'];
+        const values = props.map((p) => [p, computed.getPropertyValue(p)]);
+        placements.push(() => values.forEach(([p, v]) => { if (v) target.style.setProperty(p, v); }));
     });
     // External images would taint the canvas and abort the PNG; nothing else
     // inside a markdown table needs to travel.
@@ -133,9 +186,12 @@ export function serializeTableForImage(
     // exported markup.
     clone.removeAttribute('draggable');
     clone.style.margin = '0';
-    clone.style.width = `${tableWidth}px`;
+    const cloneWidth = shownColumnsWidth(table, zoom) ?? tableWidth;
+    clone.style.width = `${cloneWidth}px`;
 
     const html = new XMLSerializer().serializeToString(clone);
+    // After the rich-text payload is taken: positioning is for the image.
+    placements.forEach((place) => place());
 
     const root = window.getComputedStyle(table);
     const wrapper = document.createElementNS(XHTML_NS, 'div');
@@ -149,11 +205,13 @@ export function serializeTableForImage(
     // table as display:block with half its collapsed outer border outside the
     // box, while the clone (no page stylesheet) is a plain display:table with
     // the border inside, and a cell may wrap differently. Sizing from the live
-    // box alone clipped the bottom gridline or the last row. Lay the clone out
-    // off-screen, inside a zoom-neutral host so the measurement is in CSS px,
-    // and take the larger measurement; jsdom reports 0 here, so the live box
-    // remains the floor.
-    let width = tableWidth + 2 * padding;
+    // box clipped the bottom gridline or the last row, and using it as a floor
+    // left a blank strip under the table whenever the page drew it taller than
+    // the image does (body zoom, resized columns). Lay the clone out
+    // off-screen, inside a zoom-neutral host so the measurement is in CSS px;
+    // its box is the frame. The live box is used only where nothing is laid
+    // out (jsdom reports 0 here).
+    let width = cloneWidth + 2 * padding;
     let height = tableHeight + 2 * padding;
     let host: HTMLElement | null = null;
     try {
@@ -162,10 +220,12 @@ export function serializeTableForImage(
         wrapper.style.top = '0';
         wrapper.style.visibility = 'hidden';
         host = createUnzoomedMeasureHost();
-        host.appendChild(wrapper);
+        isolatedMeasureRoot(host).appendChild(wrapper);
         const laid = wrapper.getBoundingClientRect();
-        width = Math.max(width, Math.ceil(laid.width));
-        height = Math.max(height, Math.ceil(laid.height));
+        if (laid.width >= 1 && laid.height >= 1) {
+            width = Math.ceil(laid.width);
+            height = Math.ceil(laid.height);
+        }
     } finally {
         wrapper.remove();
         host?.remove();
