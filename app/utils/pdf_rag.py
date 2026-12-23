@@ -274,6 +274,26 @@ def _extract_heuristic_figures_tables(pages_text: List[str]) -> Tuple[List[Dict[
 # Page extraction
 # --------------------------------------------------------------------------- #
 
+def _release_page(page: Any) -> None:
+    """Drop what pdfplumber parsed for ``page``.
+
+    A page keeps every object it parsed (a dict per character) until the
+    document is closed, so walking a whole PDF held all of them at once:
+    274,770 objects the collector tracks for a 58-page file, 2,897 with
+    each page released.  Full collections over that heap are what the stall
+    reports of 2026-12-13 show (16 s and 19 s, one of them started inside
+    pdfplumber during an index build), and a collection stops every thread.
+    """
+    for name in ("close", "flush_cache"):
+        release = getattr(page, name, None)
+        if callable(release):
+            try:
+                release()
+            except Exception:  # noqa: BLE001 -- releasing is an optimisation
+                pass
+            return
+
+
 def _extract_page_ranges(path: str, ranges: List[Tuple[int, int]]) -> List[Dict[str, Any]]:
     """Extract text for specific 1-based inclusive page ranges only.
 
@@ -309,6 +329,7 @@ def _extract_page_ranges(path: str, ranges: List[Tuple[int, int]]) -> List[Dict[
                     except Exception:
                         text = ""
                         has_images = False
+                    _release_page(pdf.pages[page_no - 1])
                     pages.append({
                         "page": page_no, "text": text,
                         "token_count": _count_tokens(text),
@@ -362,6 +383,7 @@ def _extract_pages_text(path: str, page_count_hint: int = 0) -> List[Dict[str, A
                         has_images = bool(getattr(page, "images", []))
                     except Exception:
                         has_images = False
+                    _release_page(page)
                     pages.append({
                         "page": i + 1,
                         "text": text,
@@ -413,6 +435,9 @@ def _extract_image_captions(path: str, pages_text: List[str]) -> List[Dict[str, 
                     images = list(getattr(page, "images", []) or [])
                 except Exception:
                     images = []
+                # ``images`` is a list of plain dicts; the page's other
+                # parsed objects are not needed past this point.
+                _release_page(page)
                 if not images:
                     continue
                 page_text = pages_text[i] if i < len(pages_text) else ""
