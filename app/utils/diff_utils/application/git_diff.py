@@ -619,6 +619,11 @@ def reduce_hunk_context(hunk: Dict[str, Any], context_lines: int = 1) -> Dict[st
     
     return reduced_hunk
 
+# patch's per-file summary: "1 out of 5 hunks failed--saving rejects to -"
+# (BSD) or "1 out of 5 hunks FAILED -- saving rejects to file x.rej" (GNU).
+_PATCH_SUMMARY_RE = re.compile(r'^\s*\d+ out of \d+ hunks? (?:failed|FAILED|ignored)\b')
+
+
 def parse_patch_output(patch_output: str, stderr: str = "") -> Dict[int, Dict[str, Any]]:
 
     """
@@ -681,8 +686,21 @@ def parse_patch_output(patch_output: str, stderr: str = "") -> Dict[int, Dict[st
     for line in patch_output.splitlines():
         if "Patching file" in line:
             in_patch_output = True
+            current_hunk = None
             continue
         if not in_patch_output:
+            continue
+
+        # "1 out of 5 hunks failed--saving rejects to -" ends the file's hunk
+        # lines.  It names no hunk, so it was read as a second status of the
+        # hunk named last: a final hunk that patch had applied was recorded
+        # as failed and handed to the later stages to apply again.  With
+        # --reject-file=- the rejected hunk bodies follow on stdout; those are
+        # file content, not status lines, so nothing is read until the next
+        # "Patching file".
+        if _PATCH_SUMMARY_RE.match(line):
+            in_patch_output = False
+            current_hunk = None
             continue
 
         # Track the current hunk number

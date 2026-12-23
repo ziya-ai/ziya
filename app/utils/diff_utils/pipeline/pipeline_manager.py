@@ -2514,13 +2514,20 @@ def run_difflib_stage(pipeline: DiffPipeline, file_path: str, git_diff: str, ori
         hunks_to_apply = []
         hunks_to_skip = []
         
+        # Two numberings are in play.  ``hunk_id`` is the hunk's id in the
+        # pipeline (its position in the diff as submitted).  The appliers
+        # below read ``git_diff`` -- only the hunks earlier stages left over --
+        # and know each hunk by its number in THAT diff.  The skip list is
+        # read by the appliers, so it holds their numbers.  Holding pipeline
+        # ids, a skip of pipeline hunk 5 matched nothing in a two-hunk
+        # remainder, and a hunk already in the file was applied a second time.
         for i, hunk in enumerate(hunks, 1):
             hunk_id = hunk_id_mapping.get(i, hunk.get('number', i))
             if hunk_id in pipeline.result.hunks:
                 tracker = pipeline.result.hunks[hunk_id]
                 if tracker.status in (HunkStatus.ALREADY_APPLIED, HunkStatus.SUCCEEDED):
                     logger.info(f"Skipping hunk #{i} (ID #{hunk_id}) - status is {tracker.status.value}")
-                    hunks_to_skip.append(hunk_id)
+                    hunks_to_skip.append(hunk.get('number', i))
                 else:
                     hunks_to_apply.append(hunk)
             else:
@@ -2537,11 +2544,12 @@ def run_difflib_stage(pipeline: DiffPipeline, file_path: str, git_diff: str, ori
             malformed_hunks = []
             for i, hunk in enumerate(hunks, 1):
                 if detect_malformed_state(original_lines, hunk):
+                    # Skip list: the applier's number.  Status: the pipeline's id.
                     hunk_id = hunk.get('number', i)
                     malformed_hunks.append(hunk_id)
                     logger.info(f"Hunk #{hunk_id} detected as malformed - marking as failed")
                     pipeline.update_hunk_status(
-                        hunk_id=hunk_id,
+                        hunk_id=hunk_id_mapping.get(i, hunk_id),
                         stage=PipelineStage.DIFFLIB,
                         status=HunkStatus.FAILED,
                         error_details={"error": "Malformed state detected - both old and new content exist"}

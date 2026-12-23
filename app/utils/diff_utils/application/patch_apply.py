@@ -391,6 +391,13 @@ def _apply_changes_by_structure(original_lines: List[str], hunk: Dict[str, Any],
     each added line is emitted in its structural position relative to those
     anchors. Returns the rebuilt file, or None if the structure can't be
     confidently mapped (caller then falls back to existing behavior).
+
+    The rebuild drops a file line only when the hunk removes it or adds it
+    back.  File lines between two anchors must be the hunk's removed lines
+    there (replaced), its added lines there (already applied; kept), lines
+    where the hunk changes nothing (kept), or its removed lines plus lines
+    its additions repeat (a diff that left old lines out of its '-' side and
+    wrote them again as '+'; replaced).  Anything else returns None.
     """
     new_lines = hunk.get('new_lines') or []
     flags = hunk.get('new_lines_is_addition') or []
@@ -437,15 +444,43 @@ def _apply_changes_by_structure(original_lines: List[str], hunk: Dict[str, Any],
     # content-search and already-applied guards decide, rather than guess.
     raw = [l for l in (hunk.get('lines') or []) if not l.startswith('\\')]
     ctx_positions = [i for i, l in enumerate(raw) if not l.startswith(('+', '-'))]
+
+    def _matches(file_slice: List[str], wanted: List[str]) -> bool:
+        return len(file_slice) == len(wanted) and all(
+            normalize_line_for_comparison(a) == normalize_line_for_comparison(b)
+            for a, b in zip(file_slice, wanted)
+        )
+
+    def _without(seq: List[str], sub: List[str]) -> Optional[List[str]]:
+        """``seq`` (normalized) minus ``sub`` taken out in order; None if
+        ``sub`` is not an ordered subsequence of it."""
+        rest: List[str] = []
+        j = 0
+        for x in seq:
+            if j < len(sub) and x == sub[j]:
+                j += 1
+            else:
+                rest.append(x)
+        return rest if j == len(sub) else None
+
+    def _norm(lines: List[str]) -> List[str]:
+        return [normalize_line_for_comparison(l) for l in lines]
+
+    # The hunk's removed lines, by where they sit among its context lines:
+    # removed_runs[k] lies between context line k-1 and context line k.
+    # None when the body does not have one context line per anchor.
+    removed_runs: Optional[List[List[str]]] = [[]]
+    for l in raw:
+        if l.startswith('-'):
+            removed_runs[-1].append(l[1:])
+        elif not l.startswith('+'):
+            removed_runs.append([])
+    if len(removed_runs) != len(ctx_file_idx) + 1:
+        removed_runs = None
+
     if raw and ctx_positions:
         lead_rm = [l[1:] for l in raw[:ctx_positions[0]] if l.startswith('-')]
         trail_rm = [l[1:] for l in raw[ctx_positions[-1] + 1:] if l.startswith('-')]
-
-        def _matches(file_slice: List[str], wanted: List[str]) -> bool:
-            return len(file_slice) == len(wanted) and all(
-                normalize_line_for_comparison(a) == normalize_line_for_comparison(b)
-                for a, b in zip(file_slice, wanted)
-            )
 
         if trail_rm:
             if _matches(original_lines[region_end:region_end + len(trail_rm)], trail_rm):
@@ -470,14 +505,49 @@ def _apply_changes_by_structure(original_lines: List[str], hunk: Dict[str, Any],
 
     # Rebuild the region: context lines preserved verbatim from the file (so we
     # never "fix" the file's own context), added lines taken from the diff.
+    #
+    # The anchors are found by content, first match from 20 lines above the
+    # hunk, so one can land on a line that only looks like the context line:
+    # a blank context line matched a blank line 18 lines up, and everything
+    # between it and the next anchor (17 lines of unrelated code) was dropped
+    # because the region was rebuilt from the hunk's lines alone.  Each gap
+    # between anchors is now accounted for, and what the hunk does not remove
+    # is kept.
     rebuilt: List[str] = []
+    pending: List[str] = []   # added lines waiting for the next context line
     ctx_i = 0
     for line, is_add in zip(new_lines, flags):
         if is_add:
-            rebuilt.append(line.rstrip('\r\n') + ending)
+            pending.append(line.rstrip('\r\n') + ending)
+            continue
+        if ctx_i == 0:
+            rebuilt.extend(pending)   # additions above the first context line
         else:
-            rebuilt.append(original_lines[ctx_file_idx[ctx_i]])
-            ctx_i += 1
+            gap = original_lines[ctx_file_idx[ctx_i - 1] + 1:ctx_file_idx[ctx_i]]
+            removed = removed_runs[ctx_i] if removed_runs is not None else None
+            if removed is not None and _matches(gap, removed):
+                rebuilt.extend(pending)   # the removed lines, replaced (or a plain insertion)
+            elif _matches(gap, pending):
+                rebuilt.extend(gap)       # this part of the hunk is already in the file
+            elif removed == [] and not pending:
+                rebuilt.extend(gap)       # the hunk changes nothing here: not its lines to drop
+            elif removed is None and not gap:
+                rebuilt.extend(pending)
+            else:
+                # The diff may have left file lines out of its old side and
+                # written them again as additions (mui_chat_history_tree_
+                # optimization).  Then every line here is either removed by
+                # the hunk or added back by it, and the additions stand for
+                # the whole gap.
+                extra = _without(_norm(gap), _norm(removed)) if removed is not None else None
+                if extra is not None and _without(_norm(pending), extra) is not None:
+                    rebuilt.extend(pending)
+                else:
+                    return None           # lines the hunk does not account for
+        pending = []
+        rebuilt.append(original_lines[ctx_file_idx[ctx_i]])
+        ctx_i += 1
+    rebuilt.extend(pending)           # additions below the last context line
 
     result = original_lines[:region_start] + rebuilt + original_lines[region_end:]
     return result
@@ -1013,6 +1083,14 @@ def apply_diff_with_difflib_hybrid_forced(
     applied_hunks = []
 
     for hunk_idx, h in enumerate(hunks, start=1):
+        # Skip hunks the caller listed (already in the file, or refused).
+        # Checked before every way of applying a hunk: it used to sit below
+        # the corrected-position and short-content paths, which applied a
+        # listed hunk wherever its old lines still matched.
+        if h.get('number') in skip_hunks:
+            logger.info(f"Skipping hunk #{hunk_idx} (ID #{h.get('number')}) as it's in the skip list")
+            continue
+
         # PRIORITY: If this hunk has a corrected line number with high confidence, use it directly
         if h.get('line_number_corrected') and h.get('correction_confidence', 0) > 0.80:
             logger.info(f"Hunk #{hunk_idx}: Using corrected line number {h['old_start']} (confidence {h.get('correction_confidence'):.2f})")
@@ -1075,12 +1153,7 @@ def apply_diff_with_difflib_hybrid_forced(
         # Initialize fuzzy match tracking
         fuzzy_match_applied = False
         skip_duplicate_check = False  # Initialize duplicate check flag
-        
-        # Skip hunks that are in the skip_hunks list
-        if h.get('number') in skip_hunks:
-            logger.info(f"Skipping hunk #{hunk_idx} (ID #{h.get('number')}) as it's in the skip list")
-            continue
-            
+
         logger.debug(f"Processing hunk #{hunk_idx} with offset {offset}")
         logger.debug(f"Hunk #{hunk_idx}: Raw old_start={h['old_start']}")
 
