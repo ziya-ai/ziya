@@ -20,7 +20,8 @@ class ShowDocumentInput(BaseModel):
     start_line: Optional[int] = Field(None, description="First line to show (1-based).")
     end_line: Optional[int] = Field(None, description="Last line to show (inclusive).")
     render: str = Field(
-        "auto", description="'markdown' renders the text; 'code' shows it as a code block; 'auto' picks by extension.")
+        "auto", description="'markdown' renders the text; 'code' shows it as a code block (for an .html file, "
+                            "its source); 'auto' picks by extension.")
 
 
 class ShowDocumentTool(BaseMCPTool):
@@ -31,8 +32,9 @@ class ShowDocumentTool(BaseMCPTool):
         "Show a file to the user, rendered in the chat (markdown, tables, diagrams and math "
         "included). Use this whenever the user asks to see, show, open or render a file or "
         "report; never retype file content into your reply. You receive only a summary "
-        "(path, lines, size, sha256, headings), not the text. Up to 512 KB per call; for a "
-        "larger file pass 'heading' or a line range."
+        "(path, lines, size, sha256, headings), not the text. A .pdf opens in a PDF viewer and "
+        "a whole .html file as the rendered page (scripts do not run). Text files: up to "
+        "512 KB per call; for a larger file pass 'heading' or a line range."
     )
     InputSchema = ShowDocumentInput
 

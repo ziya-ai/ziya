@@ -14,14 +14,16 @@ blocking work that must not park the loop.  Guarded by
 tests/test_drag_helper_not_event_loop_blocking.py.
 """
 
+import os
 import subprocess
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from ..utils.drag_file_source import (DragFileError, is_local_client, open_argv,
-                                      resolve_drag_file)
+                                      resolve_drag_file, resolve_view_pdf)
 from ..utils.drag_pasteboard_helper import get_supervisor, is_supported
 
 router = APIRouter(prefix="/api/v1/drag", tags=["drag"])
@@ -76,6 +78,37 @@ def drag_file(path: str = Query(..., description="Project-relative file path")):
     return FileResponse(
         str(resolved), media_type=mime, filename=resolved.name,
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/pdf")
+def view_pdf(path: str = Query(..., description="Project-relative path of a PDF"),
+             root: Optional[str] = Query(None, description="Project root, for a caller "
+                                         "that cannot send X-Project-Root")):
+    """A project PDF, inline, for the chat's PDF viewer (an <iframe>).
+
+    The only response the app's pages may frame: SecurityHeadersMiddleware
+    sends it with ``frame-ancestors 'self'`` when it is a 200/206
+    application/pdf.  ``resolve_view_pdf`` serves only a file that is a PDF
+    by name and by content, confined exactly like ``file_read``.
+
+    An <iframe> request carries no X-Project-Root, so the root may be given
+    as ``root``: an existing directory, the same check the header gets
+    (ProjectContextMiddleware).  The header wins when both are present.
+    """
+    from ..context import get_project_root_or_none, set_project_root
+    project_root = get_project_root_or_none()
+    if not project_root and root and os.path.isdir(root):
+        # Also for the readable-prefix lookup, which is per project root.
+        set_project_root(root)
+        project_root = root
+    try:
+        resolved = resolve_view_pdf(path, project_root)
+    except DragFileError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return FileResponse(
+        str(resolved), media_type="application/pdf", filename=resolved.name,
+        content_disposition_type="inline", headers={"Cache-Control": "no-store"},
     )
 
 

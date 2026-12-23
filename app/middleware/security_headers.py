@@ -5,6 +5,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.utils.drag_file_source import VIEW_PDF_PATH
+
 # Specific jsdelivr script paths the bundled UI legitimately loads
 # (marked, mermaid, vega-embed). Strict mode pins to these instead of
 # allowlisting the whole cdn.jsdelivr.net origin.
@@ -53,9 +55,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
-        
+
+        # The chat's PDF viewer is an <iframe> on the app's own page.  Only a
+        # PDF actually served from that one route may be framed, and only by
+        # this origin; its refusals (JSON) keep the default headers.  The
+        # route sends nothing but a file that is a PDF by name and content
+        # (drag_file_source.resolve_view_pdf).  The app CSP is not sent with
+        # it: it governs a page's subresources, and a PDF has none.
+        framable_pdf = (
+            request.url.path == VIEW_PDF_PATH
+            and response.status_code in (200, 206)
+            and response.headers.get("content-type", "").startswith("application/pdf")
+        )
+
         # Prevent clickjacking
-        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN" if framable_pdf else "DENY"
         
         # Prevent MIME type sniffing
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -68,7 +82,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         
         # Add CSP for non-streaming responses
         content_type = response.headers.get("content-type", "")
-        if "text/event-stream" not in content_type:
+        if framable_pdf:
+            response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        elif "text/event-stream" not in content_type:
             mode = os.environ.get("ZIYA_CSP_MODE", "relaxed").strip().lower()
             response.headers["Content-Security-Policy"] = build_csp(mode)
         

@@ -74,6 +74,34 @@ def resolve_drag_file(path: str, project_root: Optional[str],
     return resolved, mime_for(rel)
 
 
+# GET /api/v1/drag/pdf: the one response the app's own pages may frame
+# (app/middleware/security_headers.py).  It is served only for a file that is
+# a PDF by name and by content, so nothing that could run as a page in the
+# app's origin is ever sent with the framing headers.
+VIEW_PDF_PATH = "/api/v1/drag/pdf"
+_PDF_MAGIC_WINDOW = 1024  # the header may be preceded by junk (PDF 1.7, App. H)
+
+
+def resolve_view_pdf(path: str, project_root: Optional[str]) -> Path:
+    """The absolute path of a readable PDF, or DragFileError.
+
+    Confined as ``resolve_drag_file`` (no size cap: the file is streamed to
+    the browser's viewer, not copied into a drag payload).  415 for a file
+    that is not a PDF.
+    """
+    resolved, _ = resolve_drag_file(path, project_root, max_bytes=None)
+    is_pdf = resolved.suffix.lower() == ".pdf"
+    if is_pdf:
+        try:
+            with open(resolved, "rb") as fh:
+                is_pdf = b"%PDF-" in fh.read(_PDF_MAGIC_WINDOW)
+        except OSError as e:
+            raise DragFileError(404, f"cannot read {path}: {e}")
+    if not is_pdf:
+        raise DragFileError(415, f"not a PDF: {path}")
+    return resolved
+
+
 # Hosts a browser on the server's own machine connects from.  An SSH tunnel
 # also arrives as loopback, so this is a necessary, not sufficient, test.
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})

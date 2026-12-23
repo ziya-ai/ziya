@@ -38,6 +38,8 @@ import { repairNearMissTableSeparator } from '../utils/tableSeparatorRepair';
 import { SortableTable } from './SortableTable';
 import { FailedHunkList } from './FailedHunkList';
 import { FileDragChip, FileDragIcon, FilePathLink, filePathFromHeader } from './FileDragChip';
+import { DocumentViewer } from './DocumentViewer';
+import { viewerKind } from '../utils/documentViewer';
 import { fileLinkPath } from '../utils/fileLinks';
 import { isDebugLoggingEnabled, debugLog } from '../utils/logUtils';
 import 'katex/dist/katex.min.css';
@@ -711,6 +713,13 @@ const ToolBlock: React.FC<ToolBlockProps> = (props) => {
     if (name.replace(/^mcp_/, '') === 'show_document'
         && props.content.startsWith(DOCUMENT_CAPTION_PREFIX)) {
         const header = rest.length > 1 ? rest.slice(0, -1).join('|') : (rest[0] || '');
+        // A PDF or a whole HTML file is shown as the document it is.
+        const shown = parseDocumentCaption(props.content);
+        const viewer = viewerKind(shown.fields);
+        if (viewer) {
+            return <DocumentViewer kind={viewer} fields={shown.fields} body={shown.body}
+                                   isDarkMode={props.isDarkMode} />;
+        }
         return <DocumentBlock content={props.content} isDarkMode={props.isDarkMode} header={header} />;
     }
     if (paneModel) {

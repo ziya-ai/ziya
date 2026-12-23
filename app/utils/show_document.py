@@ -16,6 +16,12 @@ note when the history is replayed to the model.
 
 The displayed markdown starts with a caption comment (``CAPTION_PREFIX``)
 that the frontend reads for the header and strips before rendering.
+
+Viewer kinds.  A PDF, and an HTML file shown whole with ``render="auto"``,
+are not sent as text: the caption carries ``kind="pdf"`` / ``kind="html"``
+and the frontend shows the file in a frame (frontend DocumentViewer), read
+when the block is displayed (``GET /api/v1/drag/pdf``, ``/api/v1/drag/file``).
+The one line under the caption is what an export of the conversation shows.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_HEADINGS_IN_SUMMARY = 100
 
 _MARKDOWN_EXTS = {".md", ".markdown", ".mdx"}
+_HTML_EXTS = {".html", ".htm"}
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 _CODE_LANG = {
     ".py": "python", ".js": "javascript", ".ts": "typescript", ".tsx": "tsx",
@@ -183,16 +190,45 @@ def build_display(path_str: str, resolved: str, *, heading: Optional[str] = None
         pages = None
         try:
             from pypdf import PdfReader  # optional
+            from app.utils.pdf_noise import quiet_pypdf_repair_warnings
+            quiet_pypdf_repair_warnings()
             pages = len(PdfReader(resolved).pages)
         except Exception:
             pages = None
         page_txt = f", {pages} pages" if pages is not None else ""
-        display = (_caption(path=path_str, bytes=size, kind="pdf") + "\n"
-                   f"📄 **{path_str}** — PDF{page_txt}. PDFs are not rendered inline; "
-                   "open the file, or ask for specific pages.")
+        # kind="pdf": the frontend shows the file in a viewer (DocumentViewer),
+        # read from GET /api/v1/drag/pdf.  The line under the caption is what
+        # an export of the conversation, or a client without the viewer, shows.
+        fields: Dict[str, Any] = {"path": path_str, "bytes": size, "kind": "pdf"}
+        if pages is not None:
+            fields["pages"] = pages
+        display = _caption(**fields) + "\n" + f"📄 **{path_str}** — PDF{page_txt}."
         summary = {"path": path_str, "kind": "pdf", "pages": pages, "bytes": size,
-                   "shown_to_user": True,
-                   "note": "PDF not rendered inline; the user was shown its name and page count."}
+                   "render": "viewer", "shown_to_user": True,
+                   "note": ("The user sees this PDF in a viewer in the chat. "
+                            "Do not describe or retype its content.")}
+        return {"content": json.dumps(summary), "path": path_str, DISPLAY_KEY: display}
+
+    if (ext in _HTML_EXTS and render not in ("markdown", "code")
+            and not heading and not start_line and not end_line):
+        # A whole HTML file is shown as the page it is, not as its source.
+        # kind="html": the frontend reads the file (GET /api/v1/drag/file) and
+        # renders it in a sandboxed frame with scripts off.  render="code", a
+        # heading or a line range shows source, below.
+        from app.utils.drag_file_source import MAX_DRAG_FILE_BYTES
+        if size > MAX_DRAG_FILE_BYTES:
+            return _error(
+                f"{path_str} is {size:,} bytes, over the {MAX_DRAG_FILE_BYTES:,}-byte limit "
+                "of the HTML viewer. Show part of its source with a line range.")
+        with open(resolved, "rb") as fh:
+            file_sha = hashlib.sha256(fh.read()).hexdigest()
+        display = (_caption(path=path_str, bytes=size, sha256=file_sha, kind="html") + "\n"
+                   f"📄 **{path_str}** — HTML page, {size:,} bytes.")
+        summary = {"path": path_str, "kind": "html", "bytes": size, "sha256": file_sha,
+                   "render": "viewer", "shown_to_user": True,
+                   "note": ("The user sees this page rendered in a viewer in the chat "
+                            "(scripts do not run). Do not repeat or retype it. "
+                            "render='code' shows its source instead.")}
         return {"content": json.dumps(summary), "path": path_str, DISPLAY_KEY: display}
 
     if size > MAX_FILE_BYTES:
