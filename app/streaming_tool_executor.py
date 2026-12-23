@@ -1581,10 +1581,14 @@ class StreamingToolExecutor:
             self.model_config.get('supports_thinking_level')
             or str(self.model_config.get('family', '')).startswith('gemini')
         ):
-            # Gemini always thinks; the level travels on the provider itself
-            # (thinking_level ctor arg).  This config only carries the display
-            # tier so include_thoughts can follow it.
-            thinking = ThinkingConfig(enabled=True, mode="enabled", display=display)
+            # Gemini always thinks; pass any per-request effort override
+            # (falling back to the model's configured thinking_level) alongside
+            # the display tier for include_thoughts.
+            effort = ziya_env(
+                "ZIYA_THINKING_EFFORT",
+                default=self.model_config.get('thinking_level'),
+            )
+            thinking = ThinkingConfig(enabled=True, mode="enabled", effort=effort or "", display=display)
         elif self.model_config and self.model_config.get('supports_thinking'):
             thinking_on = ziya_env("ZIYA_THINKING_MODE")
             if thinking_on:
@@ -2675,7 +2679,10 @@ class StreamingToolExecutor:
                     _system_chars = sum(len(b.get('text', '')) for b in system_content if isinstance(b, dict))
                 else:
                     _system_chars = 0
-                _conv_chars = sum(len(str(m.get('content', ''))) for m in conversation)
+                _conv_chars = sum(
+                    len(str(m.get('content') if m.get('content') is not None else m.get('parts', '')))
+                    for m in conversation
+                )
             record_iteration(
                 conversation_id, iteration,
                 fresh_tokens=fresh, cache_read_tokens=cached,
@@ -2742,7 +2749,7 @@ class StreamingToolExecutor:
                     model_id = ModelManager.get_model_id()
                     if isinstance(model_id, dict):
                         model_id = list(model_id.values())[0]
-                    endpoint = ziya_env("ZIYA_ENDPOINT")
+                    endpoint = getattr(self, 'endpoint', None) or ziya_env("ZIYA_ENDPOINT")
                     model_name = ziya_env("ZIYA_MODEL")
                     model_config = ModelManager.get_model_config(endpoint, model_name)
                     estimation_model_family = model_config.get('family', 'claude')
@@ -2880,6 +2887,27 @@ class StreamingToolExecutor:
                         tokens += calibrator.estimate_tokens(_thk, model_family=model_family)
                     else:
                         tokens += len(_thk) // 4
+        if not content and isinstance(msg.get('parts'), list):
+            for part in msg['parts']:
+                if not isinstance(part, dict):
+                    continue
+                if isinstance(part.get('text'), str):
+                    _pt = part['text']
+                    if has_calibration and calibrator:
+                        tokens += calibrator.estimate_tokens(_pt, model_family=model_family)
+                    else:
+                        tokens += len(_pt) // 4
+                elif isinstance(part.get('_function_call'), dict):
+                    fc_json = json.dumps(part['_function_call'].get('args', {}))
+                    tokens += len(fc_json) // 4
+                elif isinstance(part.get('_function_response'), dict):
+                    fr_resp = part['_function_response'].get('response', {})
+                    fr_text = fr_resp.get('content', '') if isinstance(fr_resp, dict) else ''
+                    if isinstance(fr_text, str) and fr_text:
+                        if has_calibration and calibrator:
+                            tokens += calibrator.estimate_tokens(fr_text, model_family=model_family)
+                        else:
+                            tokens += len(fr_text) // 4
         return tokens
 
     @staticmethod
@@ -2974,7 +3002,7 @@ class StreamingToolExecutor:
             if isinstance(model_id, dict):
                 model_id = list(model_id.values())[0]
 
-            endpoint = ziya_env("ZIYA_ENDPOINT")
+            endpoint = getattr(self, 'endpoint', None) or ziya_env("ZIYA_ENDPOINT")
             model_name = ziya_env("ZIYA_MODEL")
             model_config = ModelManager.get_model_config(endpoint, model_name)
             model_family = model_config.get('family', 'default')
