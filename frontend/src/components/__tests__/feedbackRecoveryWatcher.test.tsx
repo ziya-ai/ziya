@@ -1,4 +1,7 @@
 /**
+ * @jest-environment jsdom
+ */
+/**
  * Tests for FeedbackRecoveryWatcher — the presence-independent recovery of
  * mid-stream feedback that a turn ended without consuming.
  *
