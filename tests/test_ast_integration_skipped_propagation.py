@@ -40,11 +40,14 @@ class TestSkippedFlagPropagation:
         with mock.patch(
             "app.utils.ast_parser.integration.check_dependencies", return_value=True
         ), mock.patch(
-            "app.utils.ast_parser.ziya_ast_enhancer.ZiyaASTEnhancer.process_codebase",
+            # What integration calls since indexing moved to a worker
+            # process (process_codebase runs in the child, or as its fallback).
+            "app.utils.ast_parser.ziya_ast_enhancer.ZiyaASTEnhancer.index_codebase",
             return_value=enhancer_result,
-        ):
+        ) as called:
             result = integration.initialize_ast_capabilities(str(tmp_path))
 
+        assert called.called                         # control: the patch is the seam
         assert result["skipped"] is True
         assert result["files_processed"] == 0
 
@@ -60,7 +63,7 @@ class TestSkippedFlagPropagation:
         with mock.patch(
             "app.utils.ast_parser.integration.check_dependencies", return_value=True
         ), mock.patch(
-            "app.utils.ast_parser.ziya_ast_enhancer.ZiyaASTEnhancer.process_codebase",
+            "app.utils.ast_parser.ziya_ast_enhancer.ZiyaASTEnhancer.index_codebase",
             return_value=enhancer_result,
         ):
             result = integration.initialize_ast_capabilities(str(tmp_path))
