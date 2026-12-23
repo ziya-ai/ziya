@@ -54,6 +54,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Any, Optional
@@ -67,6 +68,15 @@ CHAT_TITLE_PREFIX = "[auto] chat-message render"
 
 #: Orphaned seeded chats older than this are swept opportunistically.
 ORPHAN_MAX_AGE_MS = 60 * 60 * 1000
+
+#: Minimum time between sweeps of one project.  A seeded chat cannot become
+#: an orphan sooner than ORPHAN_MAX_AGE_MS, so sweeping after every render
+#: only repeats the same listing.
+ORPHAN_SWEEP_INTERVAL_S = 10 * 60
+
+# One sweep at a time, process-wide, and each project's last sweep (monotonic).
+_sweep_lock = threading.Lock()
+_last_sweep: dict[str, float] = {}
 
 #: Settle delay after the render predicate passes, for post-render fixups
 #: (KaTeX sizing, enhancers) that mutate already-mounted output.
@@ -643,12 +653,30 @@ def delete_conversation(project_id: str, chat_id: str) -> bool:
 
 
 def sweep_orphans(project_id: str, max_age_ms: int = ORPHAN_MAX_AGE_MS) -> int:
-    """Delete stale seeded chats left behind by a crashed render."""
+    """Delete stale seeded chats left behind by a crashed render.
+
+    Called after every render, so it must cost almost nothing when there is
+    nothing to sweep.  It reads chat summaries (``list_summaries`` caches
+    them per file by mtime and size), never ``list()``, which reads,
+    decrypts and validates every message of every chat in the project:
+    530 MB across 2,026 chats in one project, held five times over by five
+    concurrent renders in the stall report of 2026-12-22, which ended in a
+    12.3 s generation-2 collection.  At most one sweep per project per
+    ORPHAN_SWEEP_INTERVAL_S, and a render that finds a sweep already
+    running skips its own.
+    """
+    if not _sweep_lock.acquire(blocking=False):
+        return 0
     try:
+        now = time.monotonic()
+        last = _last_sweep.get(project_id)
+        if last is not None and now - last < ORPHAN_SWEEP_INTERVAL_S:
+            return 0
+        _last_sweep[project_id] = now
         storage = _chat_storage(project_id)
         cutoff = int(time.time() * 1000) - max_age_ms
         removed = 0
-        for entry in (storage.list() or []):
+        for entry in (storage.list_summaries() or []):
             title = getattr(entry, "title", "") or ""
             created = getattr(entry, "createdAt", None)
             if not title.startswith(CHAT_TITLE_PREFIX):
@@ -663,6 +691,8 @@ def sweep_orphans(project_id: str, max_age_ms: int = ORPHAN_MAX_AGE_MS) -> int:
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("chat-screenshot orphan sweep skipped: %s", exc)
         return 0
+    finally:
+        _sweep_lock.release()
 
 
 # -- the render ------------------------------------------------------------

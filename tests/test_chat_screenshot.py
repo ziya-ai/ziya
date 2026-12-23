@@ -266,7 +266,7 @@ def test_sweep_orphans_only_removes_old_seeded_chats(monkeypatch):
             self.id, self.title, self.createdAt = cid, title, created
 
     class _Listing(_FakeStorage):
-        def list(self):
+        def list_summaries(self):
             return [
                 # ours, stale -> delete
                 _Entry("a", f"{cs.CHAT_TITLE_PREFIX} aaa", 0),
@@ -278,6 +278,7 @@ def test_sweep_orphans_only_removes_old_seeded_chats(monkeypatch):
 
     st = _Listing()
     monkeypatch.setattr(cs, "_chat_storage", lambda pid: st)
+    monkeypatch.setattr(cs, "_last_sweep", {})
     monkeypatch.setattr(cs.time, "time", lambda: now_ms / 1000.0)
     removed = cs.sweep_orphans("pid", max_age_ms=1000)
     assert removed == 1
@@ -286,11 +287,76 @@ def test_sweep_orphans_only_removes_old_seeded_chats(monkeypatch):
 
 def test_sweep_orphans_survives_a_storage_that_cannot_list(monkeypatch):
     class _NoList:
-        def list(self):
+        def list_summaries(self):
             raise RuntimeError("index unavailable")
 
     monkeypatch.setattr(cs, "_chat_storage", lambda pid: _NoList())
+    monkeypatch.setattr(cs, "_last_sweep", {})
     assert cs.sweep_orphans("pid") == 0
+
+
+class _Summary:
+    def __init__(self, cid, title, created):
+        self.id, self.title, self.createdAt = cid, title, created
+
+
+def test_sweep_orphans_never_loads_full_chats(monkeypatch):
+    """list() reads, decrypts and validates every message of every chat.
+    Run after each render, concurrently, it held the project's whole history
+    in memory several times over (12.3 s gen-2 collection, 2026-12-22)."""
+    class _SummariesOnly(_FakeStorage):
+        def list(self):
+            raise AssertionError("sweep must not load full chats")
+
+        def list_summaries(self):
+            return [_Summary("a", f"{cs.CHAT_TITLE_PREFIX} a", 0)]
+
+    st = _SummariesOnly()
+    monkeypatch.setattr(cs, "_chat_storage", lambda pid: st)
+    monkeypatch.setattr(cs, "_last_sweep", {})
+    assert cs.sweep_orphans("pid") == 1
+    assert st.deleted == ["a"]
+
+
+def test_sweep_orphans_runs_once_per_interval_per_project(monkeypatch):
+    calls = []
+
+    class _Counting(_FakeStorage):
+        def list_summaries(self):
+            calls.append(1)
+            return [_Summary("a", f"{cs.CHAT_TITLE_PREFIX} a", 0)]
+
+    monkeypatch.setattr(cs, "_chat_storage", lambda pid: _Counting())
+    last = {}
+    monkeypatch.setattr(cs, "_last_sweep", last)
+    assert cs.sweep_orphans("p1") == 1
+    assert cs.sweep_orphans("p1") == 0          # throttled: no listing
+    assert len(calls) == 1
+    assert cs.sweep_orphans("p2") == 1          # other project unaffected
+    assert len(calls) == 2
+    last["p1"] = cs.time.monotonic() - cs.ORPHAN_SWEEP_INTERVAL_S - 1
+    assert cs.sweep_orphans("p1") == 1          # interval elapsed
+    assert len(calls) == 3
+
+
+def test_sweep_orphans_skips_while_another_sweep_runs(monkeypatch):
+    listed = []
+
+    class _Empty(_FakeStorage):
+        def list_summaries(self):
+            listed.append(1)
+            return []
+
+    monkeypatch.setattr(cs, "_chat_storage", lambda pid: _Empty())
+    monkeypatch.setattr(cs, "_last_sweep", {})
+    assert cs._sweep_lock.acquire(blocking=False)
+    try:
+        assert cs.sweep_orphans("pid") == 0
+    finally:
+        cs._sweep_lock.release()
+    assert listed == []
+    cs.sweep_orphans("pid")                      # lock free: the sweep runs
+    assert listed == [1]
 
 
 def test_resolve_project_id_error_names_every_path_tried(monkeypatch):
