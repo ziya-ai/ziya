@@ -1,7 +1,8 @@
 /**
  * UpdateChip — the header's "Update ready" indicator (option A+C of the
  * 2026-11-11 mockups).  A quiet chip opens a popover that restarts now when
- * nothing is running, or queues the restart behind what is; an opt-in
+ * nothing is running, or queues the restart behind what is; while work is
+ * listed, "Restart now" stops it and restarts without waiting.  An opt-in
  * switch restarts automatically whenever nothing is running.  While the
  * server restarts, a card replaces the "server unreachable" banner.
  * State and polling: utils/updateStatus.ts; server: app/utils/update_watch.py.
@@ -110,11 +111,15 @@ const useCloseOnZiyaLink = (onDone: () => void) => {
 export const QueuedPanel: React.FC<{ status: UpdateStatus; onDone: () => void }> = ({ status, onDone }) => {
     const panelRef = useCloseOnZiyaLink(onDone);
     return (
-        <div ref={panelRef} data-testid="update-queued-panel" style={{ width: 300, fontSize: 13 }}>
+        <div ref={panelRef} data-testid="update-queued-panel" style={panelStyle}>
             <div style={{ fontWeight: 600, marginBottom: 2 }}>Restarting into {status.update!.version}</div>
             <div style={{ ...muted, marginBottom: 6 }}>Waiting for these to finish:</div>
             <BusyList busy={status.busy} onNavigate={onDone} />
-            <Button size="small" onClick={() => { void cancelRestart(); onDone(); }}>Cancel restart</Button>
+            <div style={{ display: 'flex', gap: 8 }}>
+                <Button size="small" danger disabled={status.prepare_failed}
+                    onClick={() => { void requestRestart(true); onDone(); }}>Restart now</Button>
+                <Button size="small" onClick={() => { void cancelRestart(); onDone(); }}>Cancel restart</Button>
+            </div>
         </div>
     );
 };
@@ -156,9 +161,13 @@ export const UpdatePanel: React.FC<{ status: UpdateStatus; onDone: () => void }>
                     <a href={u.notes_url} target="_blank" rel="noreferrer">What changed →</a>
                 </div>
             )}
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 <Button type="primary" size="small" disabled={!status.can_restart || status.prepare_failed}
                     onClick={() => { void requestRestart(); onDone(); }}>{primary}</Button>
+                {busy.length > 0 && (
+                    <Button size="small" danger disabled={!status.can_restart || status.prepare_failed}
+                        onClick={() => { void requestRestart(true); onDone(); }}>Restart now</Button>
+                )}
                 <Button size="small" onClick={() => { dismissUpdate(u.version); onDone(); }}>Later</Button>
             </div>
             <div style={{
@@ -213,7 +222,8 @@ export const UpdateChip: React.FC = () => {
     const s = st.status;
     if (!s || !s.update) return null;
     if (s.restart_requested) {
-        const n = s.busy.length;
+        // A forced restart waits for nothing, so it has no list to show.
+        const n = s.restart_forced ? 0 : s.busy.length;
         const chip = (
             <Chip tone="amber" dark={isDarkMode} ring title={`Restarting into ${s.update.version}`}>
                 {n ? `Restarting after ${n} ${n === 1 ? 'task' : 'tasks'}` : 'Restarting…'}

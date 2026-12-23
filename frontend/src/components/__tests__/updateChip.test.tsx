@@ -17,14 +17,14 @@ jest.mock('../../hooks/useTaskBindings', () => ({ TASK_CARD_OPEN_EVENT: 'task-ca
 const mockServerStatus = { isServerReachable: true };
 jest.mock('../../context/ServerStatusContext', () => ({ useServerStatus: () => mockServerStatus }));
 
-import { UpdateChip, UpdatePanel } from '../UpdateChip';
+import { QueuedPanel, UpdateChip, UpdatePanel } from '../UpdateChip';
 import { ServerStatusBanner } from '../ServerStatusBanner';
 import * as us from '../../utils/updateStatus';
 
 const base = (over: Partial<us.UpdateStatus> = {}): us.UpdateStatus => ({
     boot_id: 'boot-1', running_version: '1.0',
     update: { version: '2.0', ready: true, notes_url: null },
-    preparing: false, prepare_failed: false, busy: [], restart_requested: false,
+    preparing: false, prepare_failed: false, busy: [], restart_requested: false, restart_forced: false,
     restarting: false, auto_restart: false, can_restart: true, ...over,
 });
 
@@ -43,7 +43,10 @@ beforeEach(() => {
         calls.push({ url, init });
         if (statusBody === null) throw new TypeError('Failed to fetch');
         const body = init?.body ? JSON.parse(String(init.body)) : {};
-        if (url === '/api/update/restart') statusBody = { ...statusBody, restart_requested: !body.cancel };
+        if (url === '/api/update/restart') statusBody = {
+            ...statusBody, restart_requested: !body.cancel,
+            restart_forced: !body.cancel && (!!statusBody.restart_forced || !!body.force),
+        };
         if (url === '/api/update/prefs') statusBody = { ...statusBody, auto_restart: body.auto_restart };
         return { ok: true, json: async () => statusBody };
     });
@@ -235,4 +238,91 @@ it('the tab that asked reloads on the new boot id; any other tab only offers to'
     expect(reload).not.toHaveBeenCalled();
     expect(us.getUpdateState().restartedInto).toBe('2.0');
     reload.mockRestore();
+});
+
+// 2026-12-12: with many things running the list ran off the bottom of the
+// window and the buttons under it could not be reached; and a restart could
+// only wait for that work.
+describe('a long list scrolls, and Restart now does not wait', () => {
+    const many = (n: number): us.BusyItem[] =>
+        Array.from({ length: n }, (_, i) => ({ kind: 'task_run' as const, id: `r${i}`, label: `Run ${i}` }));
+    const restartCalls = () => calls.filter(c => c.url === '/api/update/restart');
+
+    it('the list in the update panel scrolls, with every entry and the buttons after it', () => {
+        render(<UpdatePanel status={base({ busy: many(60) })} onDone={() => {}} />);
+        const list = screen.getByTestId('update-busy-list');
+        expect(list.style.overflowY).toBe('auto');
+        expect(list.style.maxHeight).toBe('40vh');
+        expect(within(list).getByText('Run 0')).toBeTruthy();
+        expect(within(list).getByText('Run 59')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Restart when these finish' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Restart now' })).toBeTruthy();
+    });
+
+    it('the list behind a queued restart scrolls too', () => {
+        render(<QueuedPanel status={base({ restart_requested: true, busy: many(60) })} onDone={() => {}} />);
+        const list = within(screen.getByTestId('update-queued-panel')).getByTestId('update-busy-list');
+        expect(list.style.overflowY).toBe('auto');
+        expect(list.style.maxHeight).toBe('40vh');
+    });
+
+    it('with nothing running there is one Restart now, and it does not force', async () => {
+        statusBody = base();
+        render(<UpdatePanel status={statusBody} onDone={() => {}} />);
+        const buttons = screen.getAllByRole('button', { name: 'Restart now' });
+        expect(buttons).toHaveLength(1);
+        fireEvent.click(buttons[0]);
+        await waitFor(() => expect(restartCalls()).toHaveLength(1));
+        expect(restartCalls()[0].init!.body).toBe('{}');
+    });
+
+    it('with work listed, Restart when these finish waits and Restart now forces', async () => {
+        statusBody = base({ busy: many(2) });
+        render(<UpdatePanel status={statusBody} onDone={() => {}} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Restart when these finish' }));
+        await waitFor(() => expect(restartCalls()).toHaveLength(1));
+        expect(restartCalls()[0].init!.body).toBe('{}');
+        fireEvent.click(screen.getByRole('button', { name: 'Restart now' }));
+        await waitFor(() => expect(restartCalls()).toHaveLength(2));
+        expect(restartCalls()[1].init!.body).toBe(JSON.stringify({ force: true }));
+    });
+
+    it('Restart now from the queued list forces, and the chip stops counting tasks', async () => {
+        statusBody = base({ restart_requested: true, busy: many(2) });
+        render(<UpdateChip />);
+        fireEvent.click(await screen.findByText('Restarting after 2 tasks'));
+        const panel = await screen.findByTestId('update-queued-panel');
+        fireEvent.click(within(panel).getByRole('button', { name: 'Restart now' }));
+        await waitFor(() => expect(restartCalls().map(c => c.init!.body)).toEqual([JSON.stringify({ force: true })]));
+        expect(await screen.findByText('Restarting…')).toBeTruthy();
+        expect(screen.queryByText('Restarting after 2 tasks')).toBeNull();
+        expect(us.restartLooksPlanned()).toBe(true);
+    });
+});
+
+// 2026-12-18: both panels were a fixed 300px, so a long conversation title
+// or run label wrapped over several lines of a tall, narrow box.  jsdom does
+// no layout and drops the `min-content` / `max-content` keywords, so this
+// checks the limits the panel and its list are given, not rendered widths.
+describe('a panel grows to fit a wide entry, within the window', () => {
+    const wide: us.BusyItem[] = [{ kind: 'task_run', id: 'r1', label: 'A run label much wider than three hundred pixels' }];
+    const cases: Array<[string, () => void]> = [
+        ['update-panel', () => { render(<UpdatePanel status={base({ busy: wide })} onDone={() => {}} />); }],
+        ['update-queued-panel', () => {
+            render(<QueuedPanel status={base({ restart_requested: true, busy: wide })} onDone={() => {}} />);
+        }],
+    ];
+    it.each(cases)('%s is at least 300px, not fixed at it, and capped by the window', (testId, mount) => {
+        mount();
+        const panel = screen.getByTestId(testId);
+        expect(panel.style.width).not.toBe('300px');
+        expect(panel.style.minWidth).toBe('300px');
+        expect(panel.style.maxWidth).toContain('100vw');
+        const list = within(panel).getByTestId('update-busy-list');
+        expect(within(list).getByText(wide[0].label!)).toBeTruthy();
+        // The list is what widens the panel; it has the same cap and still scrolls.
+        expect(list.style.maxWidth).toBe(panel.style.maxWidth);
+        expect(list.style.minWidth).toBe('100%');
+        expect(list.style.overflowY).toBe('auto');
+    });
 });

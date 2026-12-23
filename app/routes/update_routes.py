@@ -16,6 +16,9 @@ router = APIRouter(tags=["update"])
 
 class RestartRequest(BaseModel):
     cancel: bool = False
+    #: Restart as soon as the new version is ready, without waiting for
+    #: what is running (it is stopped as Ctrl-C stops it).
+    force: bool = False
 
 
 class UpdatePrefs(BaseModel):
@@ -30,11 +33,12 @@ def get_update_status():
 @router.post("/api/update/restart")
 def post_update_restart(req: RestartRequest):
     """Restart into the installed version as soon as nothing is running
-    (immediately when nothing is), or cancel a queued restart."""
+    (immediately when nothing is; with ``force``, without waiting), or
+    cancel a queued restart."""
     if req.cancel:
         update_watch.cancel_restart()
     else:
-        update_watch.request_restart()
+        update_watch.request_restart(force=req.force)
     return update_watch.status()
 
 

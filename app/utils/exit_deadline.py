@@ -100,7 +100,8 @@ def arm(exit_code: Callable[[], int] = lambda: 0, *,
         grace: float = EXIT_GRACE_SECONDS,
         before_exit: Optional[Callable[[], None]] = None,
         cleanup: Callable[[], None] = _run_exit_handlers,
-        exit_fn: Callable[[int], None] = os._exit) -> threading.Thread:
+        exit_fn: Callable[[int], None] = os._exit,
+        reason: str = "after the server finished") -> threading.Thread:
     """Exit the process if it is still running ``grace`` seconds from now.
 
     ``exit_code`` is read when the deadline passes.  ``before_exit`` runs
@@ -121,8 +122,8 @@ def arm(exit_code: Callable[[], int] = lambda: 0, *,
             try:
                 held = waiting_on()
                 logger.warning(
-                    "Exit was still waiting %gs after the server finished; exiting now. "
-                    "Waiting on: %s", grace, "; ".join(held) or "nothing identifiable")
+                    "Exit was still waiting %gs %s; exiting now. "
+                    "Waiting on: %s", grace, reason, "; ".join(held) or "nothing identifiable")
             except Exception:  # noqa: BLE001 -- the report is optional, the exit is not
                 pass
             # Exit handlers get CLEANUP_SECONDS; one that blocks does not

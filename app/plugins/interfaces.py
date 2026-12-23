@@ -742,6 +742,10 @@ class UpdateProvider(ABC):
     this provider for that poll.
 
     ``prepare`` runs off the event loop and may take minutes.
+    ``stop_prepare`` is called when the server stops while ``prepare`` is
+    still running; a provider whose ``prepare`` starts a process must stop
+    it there, since nothing else will (it outlived the server and broke the
+    next start, 2026-12-21).
     """
 
     provider_id: str = "base"
@@ -754,6 +758,14 @@ class UpdateProvider(ABC):
     def prepare(self, info: UpdateInfo) -> bool:
         """Make ``info`` ready to restart into.  True on success."""
         return True
+
+    def stop_prepare(self) -> None:
+        """The server is stopping while ``prepare`` runs in another thread.
+        Stop what it started and leave nothing half-built for the next
+        start.  Must not block: it runs as the server exits, with seconds
+        left.  ``prepare`` may then return False.
+        """
+        return None
 
 
 class RemoteAuthError(RuntimeError):

@@ -1138,8 +1138,14 @@ async def lifespan(app: FastAPI):
         try:
             from app.mcp.manager import get_mcp_manager
             mcp_manager = get_mcp_manager()
-            await mcp_manager.shutdown()
+            # Bounded: shutdown() waits on the manager lock (held by any stuck
+            # connect) and on each remote session close, none of which has its
+            # own timeout.  Unbounded, it keeps uvicorn's serve() from returning,
+            # so neither the update restart nor Ctrl-C ever completes.
+            await asyncio.wait_for(mcp_manager.shutdown(), timeout=15.0)
             logger.info("MCP manager shutdown completed")
+        except asyncio.TimeoutError:
+            logger.warning("MCP shutdown did not finish within 15 s; continuing shutdown without it")
         except (OSError, RuntimeError, asyncio.TimeoutError) as e:
             logger.warning(f"MCP shutdown failed: {str(e)}")
 

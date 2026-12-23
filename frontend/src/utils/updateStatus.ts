@@ -36,6 +36,9 @@ export interface UpdateStatus {
     prepare_failed: boolean;
     busy: BusyItem[];
     restart_requested: boolean;
+    /** Asked for with force: restarts as soon as the new version is ready,
+     *  stopping whatever is in `busy`. */
+    restart_forced: boolean;
     restarting: boolean;
     auto_restart: boolean;
     can_restart: boolean;
@@ -177,9 +180,11 @@ async function send(path: string, method: string, body: object): Promise<void> {
     }
 }
 
-export function requestRestart(): Promise<void> {
+/** Restart once nothing is running; with `force`, as soon as the new version
+ *  is ready, stopping what is (app/utils/update_watch.py). */
+export function requestRestart(force = false): Promise<void> {
     initiatedHere = true;
-    return send('/api/update/restart', 'POST', {});
+    return send('/api/update/restart', 'POST', force ? { force: true } : {});
 }
 
 export function cancelRestart(): Promise<void> {

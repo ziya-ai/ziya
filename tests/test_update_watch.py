@@ -31,9 +31,16 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_turn_relay, "_turns", {})
     monkeypatch.setattr(live_runs, "_LIVE", {})
     monkeypatch.setattr(delegate_manager, "_instances", {})
+    # A begun restart arms a real os._exit deadline; record it instead.
+    from app.utils import exit_deadline
+    armed.clear()
+    monkeypatch.setattr(exit_deadline, "arm", lambda *a, **kw: armed.append(kw))
     uw._reset_for_tests()
     yield
     uw._reset_for_tests()
+
+
+armed: list = []
 
 
 def _info(**kw):
@@ -215,6 +222,66 @@ def test_routes_drive_the_watcher():
     assert client.post("/api/update/restart", json={}).json()["restart_requested"] is True
     assert client.post("/api/update/restart", json={"cancel": True}).json()["restart_requested"] is False
     assert client.put("/api/update/prefs", json={"auto_restart": True}).json()["auto_restart"] is True
+
+
+# 2026-12-12: a restart queued behind running work had no way to go ahead
+# anyway; "Restart now" beside the list forces it.
+def test_a_forced_restart_does_not_wait_for_running_work():
+    from app.agents import chat_turn_relay as relay
+    server = _setup(_Provider(_info()))
+    relay._turns["conv-1"] = relay._Turn("conv-1", None)
+    uw.request_restart()
+    _tick()
+    assert server.should_exit is False                      # a plain request waits
+    uw.request_restart(force=True)
+    assert uw.status()["restart_forced"] is True
+    _tick()
+    assert server.should_exit is True
+    assert server.config.timeout_graceful_shutdown == uw.SHUTDOWN_GRACE_SECONDS
+    s = uw.status()
+    assert s["restarting"] is True
+    assert s["busy"] == [{"kind": "chat", "id": "conv-1"}]  # the turn it stops
+
+
+def test_a_forced_restart_still_needs_the_new_version_ready():
+    from app.agents import chat_turn_relay as relay
+    provider = _Provider(_info(ready=False), prepare_ok=False)
+    server = _setup(provider)
+    relay._turns["conv-1"] = relay._Turn("conv-1", None)
+    uw.request_restart(force=True)
+    _tick()
+    _tick()                                                 # reaches _due: prepare is not retried
+    assert provider.prepared == ["2.0"] and server.should_exit is False
+    assert uw.status()["prepare_failed"] is True
+
+
+def test_cancel_clears_force_and_a_later_plain_request_waits_again():
+    from app.agents import chat_turn_relay as relay
+    server = _setup(_Provider(_info()))
+    relay._turns["conv-1"] = relay._Turn("conv-1", None)
+    uw.request_restart(force=True)
+    uw.cancel_restart()
+    assert uw.status()["restart_forced"] is False
+    uw.request_restart()
+    _tick()
+    assert server.should_exit is False
+    uw.request_restart(force=True)                          # positive control
+    _tick()
+    assert server.should_exit is True
+
+
+def test_the_restart_route_passes_force_through():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.update_routes import router
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    s = client.post("/api/update/restart", json={}).json()
+    assert s["restart_requested"] is True and s["restart_forced"] is False
+    s = client.post("/api/update/restart", json={"force": True}).json()
+    assert s["restart_requested"] is True and s["restart_forced"] is True
+    assert client.post("/api/update/restart", json={"cancel": True}).json()["restart_forced"] is False
 
 
 def test_start_server_execs_only_after_uvicorn_returns():
@@ -563,3 +630,200 @@ def test_the_executor_announces_the_hold_in_frames_the_relay_reads():
     assert "'type': 'diff_wait', 'state': 'done'" in executor
     # app/server.py forwards the chunk whole, so those keys are the frame's.
     assert "chunk.get('type') == 'diff_wait'" in (app_dir / "server.py").read_text()
+
+
+# ── a restart whose shutdown hangs still execs (reported 2026-12-13) ─────
+#
+# The lifespan shutdown hung after the chat turns were stopped, so uvicorn's
+# serve() never returned and the exec after it never ran: the server stopped
+# taking requests (listening socket closed) while Task Card runs went on,
+# until it was killed.
+
+def test_beginning_a_restart_arms_a_deadline_that_execs(monkeypatch):
+    calls = []
+    monkeypatch.setattr(uw.os, "execve", lambda path, argv, env: calls.append(path))
+    server = _setup(_Provider(_info()))
+    uw.request_restart()
+    _tick()
+    assert server.should_exit is True
+    [kw] = armed
+    assert kw["grace"] == uw.RESTART_DEADLINE_SECONDS
+    kw["before_exit"]()                                     # the deadline passes
+    assert calls == ["/tools/ziya/2.0/bin/ziya"]
+
+
+def test_no_deadline_before_a_restart_begins():
+    from app.agents import chat_turn_relay as relay
+    _setup(_Provider(_info()))
+    relay._turns["conv-1"] = relay._Turn("conv-1", None)
+    uw.request_restart()
+    _tick()
+    assert armed == []                                      # waiting, not restarting
+
+
+def test_ctrl_c_during_the_restart_is_not_turned_into_an_exec(monkeypatch):
+    calls = []
+    monkeypatch.setattr(uw.os, "execve", lambda path, argv, env: calls.append(path))
+    server = _setup(_Provider(_info()))
+    uw.request_restart()
+    _tick()
+    server._captured_signals = [2]
+    armed[0]["before_exit"]()
+    assert calls == []
+
+
+HUNG_SHUTDOWN = """
+    import asyncio, contextlib, sys
+    import uvicorn
+    from starlette.applications import Starlette
+    from app.plugins import register_update_provider
+    from app.plugins.interfaces import UpdateInfo, UpdateProvider
+    from app.utils import update_watch as uw
+
+    armed = sys.argv[1] == "armed"
+    if not armed:
+        uw._arm_restart_deadline = lambda info: None        # the code before the fix
+    uw.RESTART_DEADLINE_SECONDS = 2.0
+
+    class P(UpdateProvider):
+        provider_id = "t"
+        def check(self):
+            return UpdateInfo("2.0", "1.0", sys.executable,
+                              [sys.executable, "-c", "print('NEW_PROCESS', flush=True)"])
+        def prepare(self, info):
+            return True
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        register_update_provider(P())
+        uw.request_restart()
+        asyncio.get_running_loop().call_later(0.2, lambda: asyncio.ensure_future(uw.tick()))
+        print("READY", flush=True)
+        yield
+        print("SHUTDOWN_STARTED", flush=True)
+        await asyncio.Event().wait()                         # an MCP shutdown that never ends
+
+    server = uvicorn.Server(uvicorn.Config(
+        Starlette(lifespan=lifespan), host="127.0.0.1", port=0, log_level="warning"))
+    uw.set_server(server)
+    server.run()
+    uw.exec_if_pending()
+"""
+
+
+def _run_hung(mode, within):
+    import os, subprocess, textwrap
+    repo = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, PYTHONUNBUFFERED="1", ZIYA_HOME=str(Path(sys.prefix) / ".nohome"))
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (env.get("PYTHONPATH"), str(repo)) if p)
+    proc = subprocess.Popen([sys.executable, "-c", textwrap.dedent(HUNG_SHUTDOWN), mode],
+                            cwd=str(repo), env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        out, _ = proc.communicate(timeout=within)
+        return proc.returncode, out
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return None, proc.communicate()[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX exec")
+def test_a_restart_whose_shutdown_hangs_still_execs_the_new_version(tmp_path, monkeypatch):
+    code, out = _run_hung("armed", within=30)
+    assert "SHUTDOWN_STARTED" in out, out                   # the shutdown really hung
+    assert "NEW_PROCESS" in out, out                        # and the new version ran anyway
+    assert code == 0, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX exec")
+def test_control_without_the_deadline_the_hung_restart_never_execs():
+    code, out = _run_hung("unarmed", within=8)
+    assert "SHUTDOWN_STARTED" in out, out
+    assert code is None and "NEW_PROCESS" not in out, out   # wedged, as reported
+
+
+# -- a prepare still running when the server stops ---------------------------
+#
+# Reported 2026-12-21: Ctrl-C while the toolbox provider was building the next
+# version's venv in a launcher in its own session.  Nothing stopped it, its pip
+# outlived the server, and the next `ziya` ran rm -rf on the venv under that
+# pip ("Directory not empty") on every start.
+
+class _SlowProvider(_Provider):
+    """prepare blocks until stop_prepare is called, as a running build does."""
+
+    def __init__(self, info):
+        super().__init__(info)
+        self.started, self.release, self.stops = threading.Event(), threading.Event(), 0
+
+    def prepare(self, info):
+        self.prepared.append(info.installed_version)
+        self.started.set()
+        self.release.wait(10)
+        return False          # a stopped build did not finish
+
+    def stop_prepare(self):
+        self.stops += 1
+        self.release.set()
+
+
+def test_stopping_the_server_stops_a_running_prepare():
+    provider = _SlowProvider(_info(ready=False))
+    server = _setup(provider)
+    t = threading.Thread(target=_tick)
+    t.start()
+    assert provider.started.wait(5), "prepare never ran"
+    assert uw.status()["preparing"] is True
+    uw.stop_preparing()
+    t.join(5)
+    assert not t.is_alive(), "prepare was not stopped"
+    assert provider.stops == 1
+    assert server.should_exit is False and uw.status()["preparing"] is False
+
+
+def test_no_prepare_starts_once_the_server_is_stopping():
+    provider = _Provider(_info(ready=False))
+    _setup(provider)
+    uw.stop_preparing()
+    _tick()
+    assert provider.prepared == []
+
+
+def test_stop_without_a_prepare_running_asks_nothing_of_the_provider():
+    provider = _SlowProvider(_info(ready=False))
+    _setup(provider)
+    asyncio.run(asyncio.to_thread(uw.find_update))   # known, never prepared
+    uw.stop_preparing()
+    assert provider.stops == 0
+
+
+def test_a_provider_without_stop_prepare_or_one_that_raises_does_not_break_the_exit():
+    class Raises(_SlowProvider):
+        def stop_prepare(self):
+            self.release.set()
+            raise RuntimeError("boom")
+    for provider in (Raises(_info(ready=False)), SimpleNamespace(
+            provider_id="duck", check=lambda: None)):
+        uw._reset_for_tests()
+        uw._provider, uw._preparing = provider, True
+        uw.stop_preparing()                            # must not raise
+
+
+def test_the_interface_declares_a_non_blocking_stop_prepare():
+    assert UpdateProvider.stop_prepare is not None
+    assert UpdateProvider.stop_prepare(_Provider()) is None
+
+
+def test_start_server_stops_preparing_where_every_stop_passes():
+    """The seam: uvicorn's return hook (on_return), not the lifespan, which a
+    second Ctrl-C skips."""
+    import ast
+    import textwrap
+    import app.main as m
+    src = textwrap.dedent(inspect.getsource(m.start_server))
+    fns = {n.name: n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
+    assert "_halt_running_turns" in fns
+    assert "on_return=_halt_running_turns" in src
+    calls = [ast.unparse(n.func) for n in ast.walk(fns["_halt_running_turns"])
+             if isinstance(n, ast.Call)]
+    assert "update_watch.stop_preparing" in calls, calls

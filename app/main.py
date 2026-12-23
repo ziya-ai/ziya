@@ -708,6 +708,11 @@ def start_server(args):
                 # supervisor, which resumes them after the restart.  A second
                 # Ctrl-C skips the lifespan shutdown, so this is the one
                 # place every stop passes.
+                # First, and non-blocking: a background build of the next
+                # version (UpdateProvider.prepare) runs in its own session,
+                # out of Ctrl-C's reach; left running, the next launcher
+                # deleted its venv under it (2026-12-21).
+                update_watch.stop_preparing()
                 from app.agents import chat_turn_relay
                 chat_turn_relay.halt_for_shutdown()
 
