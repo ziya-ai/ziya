@@ -371,3 +371,15 @@ def _enforce_test_timeout():
     finally:
         signal.alarm(0)  # cancel pending alarm
         signal.signal(signal.SIGALRM, old_handler)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_readable_skill_dirs():
+    """``readable_skill_dirs`` answers from one walk for a few seconds
+    (app/utils/skill_resources.py).  Tests build their skill roots in
+    tmp_path and replace ``user_skill_roots``; without this a test would be
+    answered from the walk its predecessor made."""
+    from app.utils import skill_resources
+    skill_resources.invalidate_readable_skill_dirs()
+    yield
+    skill_resources.invalidate_readable_skill_dirs()

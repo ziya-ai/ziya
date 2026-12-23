@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from app.utils.logging_utils import logger
+from app.utils.thread_cpu import busiest, thread_cpu_times
 
 PING_INTERVAL_S = 1.0
 STALL_LOG_NAME = "stalls.log"
@@ -109,8 +110,10 @@ def executor_census(loop) -> Dict[str, Optional[int]]:
             "live_threads": live, "queue_depth": depth}
 
 
-def format_all_stacks(main_ident: Optional[int] = None) -> str:
-    """Every thread's stack, main thread first, named where possible."""
+def format_all_stacks(main_ident: Optional[int] = None,
+                      tags: Optional[Dict[int, str]] = None) -> str:
+    """Every thread's stack, main thread first, named where possible.
+    ``tags`` maps a thread ident to a note for its header line."""
     names = {t.ident: t.name for t in threading.enumerate()}
     frames = sys._current_frames()
     order = sorted(frames, key=lambda i: (i != main_ident, names.get(i, "")))
@@ -118,6 +121,8 @@ def format_all_stacks(main_ident: Optional[int] = None) -> str:
     for ident in order:
         label = names.get(ident, "?")
         tag = " (event loop)" if ident == main_ident else ""
+        if tags and ident in tags:
+            tag += f" ({tags[ident]})"
         out.append(f"--- thread {label} 0x{ident:x}{tag}")
         out.extend(line.rstrip("\n") for line in traceback.format_stack(frames[ident]))
     return "\n".join(out)
@@ -136,27 +141,135 @@ class GcPauses:
     and one that releases the GIL waits to get it back.  A 7,830 ms
     "generation 0" collection was reported among ~300 threads (2026-12-07),
     so the collecting thread's own CPU time is recorded beside it.
+
+    A collection is recorded when it ends.  A report written before that
+    (the watchdog runs when a finalizer inside the collection gives up the
+    GIL) used to say nothing of it: of twelve reports of 2026-12-21 in
+    which one thread held the GIL for 12 to 38 s, one named a 19 s
+    collection and eleven gave "longest garbage collection: 20 ms".
+    ``in_progress`` is the collection that has started and not ended.
+
+    Collections of the oldest generation are counted apart (``full_count``,
+    ``last_full``, ``longest_full``): the young ones run many times a second
+    and push them out of the recent list within seconds.  With
+    ``note_floor_s`` set, a collection of any generation that took at least
+    that long is also queued for ``take_long``.
     """
 
-    def __init__(self) -> None:
-        self._started: Optional[tuple] = None     # (monotonic, thread_time)
+    def __init__(self, note_floor_s: Optional[float] = None) -> None:
+        # (monotonic, thread_time, generation, thread ident)
+        self._started: Optional[tuple] = None
         self._pauses: deque = deque(maxlen=256)   # (ended_at, seconds, generation, cpu)
+        self.note_floor_s = note_floor_s
+        self._long: deque = deque(maxlen=16)      # (ended_at, seconds, generation, cpu, ident)
+        self.full_count = 0
+        self.full_seconds = 0.0
+        self.last_full: Optional[tuple] = None    # (ended_at, seconds, cpu)
+        self.longest_full: Optional[tuple] = None
 
     def __call__(self, phase: str, info: Dict) -> None:
         now = time.monotonic()
         if phase == "start":
-            self._started = (now, time.thread_time())
+            self._started = (now, time.thread_time(), info.get("generation"),
+                             threading.get_ident())
         elif self._started is not None:
-            began, cpu = self._started
-            self._pauses.append((now, now - began, info.get("generation"),
-                                 time.thread_time() - cpu))
+            began, cpu, _gen, ident = self._started
+            secs, used, gen = now - began, time.thread_time() - cpu, info.get("generation")
+            self._pauses.append((now, secs, gen, used))
+            if gen == 2:
+                self.full_count += 1
+                self.full_seconds += secs
+                self.last_full = (now, secs, used)
+                if self.longest_full is None or secs > self.longest_full[1]:
+                    self.longest_full = self.last_full
+            if self.note_floor_s is not None and secs >= self.note_floor_s:
+                self._long.append((now, secs, gen, used, ident))
             self._started = None
+
+    def in_progress(self, now: Optional[float] = None) -> Optional[tuple]:
+        """``(seconds so far, generation, thread ident)`` of a collection
+        that has started and not ended; None when none is running."""
+        started = self._started
+        if started is None:
+            return None
+        return ((time.monotonic() if now is None else now) - started[0],
+                started[2], started[3])
+
+    def take_long(self) -> List[tuple]:
+        """The queued long collections, oldest first; each is returned once."""
+        out: List[tuple] = []
+        while self._long:
+            try:
+                out.append(self._long.popleft())
+            except IndexError:       # another thread emptied it
+                break
+        return out
 
     def longest_since(self, since: float) -> Optional[tuple]:
         """``(seconds, generation, cpu_seconds)`` of the longest collection
         that ended at or after ``since``; None when there was none."""
         hits = [(secs, gen, cpu) for ended, secs, gen, cpu in list(self._pauses) if ended >= since]
         return max(hits, key=lambda h: h[0]) if hits else None
+
+
+# A collection in progress is named in a report once it has run this long.
+# The callback that records its start is Python code, so a collection of a
+# few milliseconds can be seen "in progress" by chance.
+GC_IN_PROGRESS_FLOOR_S = 0.05
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f}s"
+    if seconds < 5400:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+def _thread_label(ident: Optional[int]) -> str:
+    if ident is None:
+        return "an unknown thread"
+    for t in threading.enumerate():
+        if t.ident == ident:
+            return f"{t.name} 0x{ident:x}"
+    return f"a thread that has ended (0x{ident:x})"
+
+
+def describe_collector(pauses: GcPauses, now: Optional[float] = None) -> str:
+    """One line on the collector for a report: the full collections seen
+    since the watchdog started, the thresholds and counters, and the number
+    of allocated blocks (the size of what a full collection has to walk
+    grows with it).  Every figure is read without walking the heap."""
+    now = time.monotonic() if now is None else now
+    if pauses.full_count:
+        longest, last = pauses.longest_full, pauses.last_full
+        parts = [f"{pauses.full_count} full collection{'s' if pauses.full_count != 1 else ''} "
+                 f"since the watchdog started ({pauses.full_seconds:.1f}s in total), "
+                 f"the longest {longest[1]:.1f}s, "
+                 f"the last {_ago(now - last[0])} ago ({last[1]:.1f}s)"]
+    else:
+        parts = ["no full collection since the watchdog started"]
+    try:
+        thresholds = gc.get_threshold()
+        held, frozen = False, 0
+        try:
+            from app.utils import gc_bulk_load
+            held = gc_bulk_load.active()
+            # Frozen objects are not visited by a full collection.
+            frozen = gc_bulk_load.frozen_count()
+        except Exception:  # noqa: BLE001
+            pass
+        parts.append(f"thresholds {tuple(thresholds)}"
+                     + (" (full collections held off by a bulk load)" if held else "")
+                     + f", counts {tuple(gc.get_count())}"
+                     + (f", {frozen / 1e6:.1f}M objects frozen" if frozen else ""))
+    except Exception:  # noqa: BLE001 -- a report line, never a failure
+        pass
+    try:
+        parts.append(f"{sys.getallocatedblocks() / 1e6:.1f}M allocated blocks")
+    except Exception:  # noqa: BLE001
+        pass
+    return "; ".join(parts)
 
 
 class StallWatchdog:
@@ -180,7 +293,9 @@ class StallWatchdog:
         # "started" flag and the time the loop handed it to the executor.
         self._probe_done: Optional[threading.Event] = None
         self._probe_submitted: Optional[float] = None
-        self._gc = GcPauses()
+        # A collection that took at least the threshold gets a line of its
+        # own when it ends (see _note_collections).
+        self._gc = GcPauses(note_floor_s=self.threshold)
 
     def start(self) -> "StallWatchdog":
         gc.callbacks.append(self._gc)
@@ -246,10 +361,28 @@ class StallWatchdog:
         submitted = self._probe_submitted
         return 0.0 if submitted is None else time.monotonic() - submitted
 
+    def _note_collections(self, ended: List[tuple]) -> None:
+        """One short entry per collection that took at least the threshold.
+
+        A stall report is written once per episode, often while the
+        collection that caused it is still running; this is where its final
+        length is recorded.  No stacks: the collection is over."""
+        now = time.monotonic()
+        for ended_at, secs, gen, cpu, ident in ended:
+            try:
+                self.emit(
+                    f"⏱️  GC: a generation {gen} collection took {secs:.1f}s "
+                    f"({cpu:.1f}s of it CPU in the collecting thread, {_thread_label(ident)}) "
+                    f"and ended {_ago(now - ended_at)} ago. A collection holds the GIL "
+                    f"except inside finalizers.\n"
+                    f"collector: {describe_collector(self._gc, now)}")
+            except Exception:  # noqa: BLE001 -- the watchdog must never raise
+                pass
+
     def _run(self) -> None:
         in_episode = False
         saturated_since: Optional[float] = None
-        mark = (time.monotonic(), time.process_time())
+        mark = (time.monotonic(), time.process_time(), thread_cpu_times())
         while not self._stop.wait(self.ping_interval):
             if self.loop.is_closed():
                 return
@@ -259,9 +392,14 @@ class StallWatchdog:
             # It starts when the previous ping ended, not when this one is
             # sent: a collection that holds the GIL also holds up this
             # thread's wake-up, and would end before a later start.
-            window_start, cpu_start = mark
+            window_start, cpu_start, threads_start = mark
             latency = self._ping()
-            mark = (time.monotonic(), time.process_time())
+            # Per-thread CPU at both ends of the window: the stacks below
+            # are one sample taken after the stall and often show no thread
+            # in the code that used the CPU (app/utils/thread_cpu.py).
+            threads_now = thread_cpu_times()
+            mark = (time.monotonic(), time.process_time(), threads_now)
+            long_ended = self._gc.take_long()
             census = executor_census(self.loop)
             depth, live, mx = census["queue_depth"], census["live_threads"], census["max_workers"]
             saturated = bool(depth) and live is not None and mx is not None and live >= mx
@@ -278,9 +416,12 @@ class StallWatchdog:
 
             if not (stalled_loop or stalled_exec or stalled_probe):
                 in_episode = False
+                self._note_collections(long_ended)
                 continue
             if in_episode:
+                self._note_collections(long_ended)
                 continue  # one report per episode
+            # The report below names a collection that ended in its window.
             in_episode = True
             self.reports += 1
             why = []
@@ -299,16 +440,33 @@ class StallWatchdog:
                 f"{probe_wait:.0f}s to start")
             wall = time.monotonic() - window_start
             cpu = time.process_time() - cpu_start
+            by_thread = busiest(threads_start, threads_now,
+                                {t.native_id: t.name for t in threading.enumerate()})
             pause = self._gc.longest_since(window_start)
             collected = ("none" if pause is None else
                          f"{pause[0] * 1000:.0f} ms, {pause[2] * 1000:.0f} ms of it CPU in "
                          f"the collecting thread (generation {pause[1]})")
+            # A collection that has started and not ended: the thread shown
+            # collecting holds the GIL except inside a finalizer.
+            running = self._gc.in_progress()
+            running_line, tags = "", None
+            if running is not None and running[0] >= GC_IN_PROGRESS_FLOOR_S:
+                secs, gen, ident = running
+                running_line = (f"garbage collection running: generation {gen}, for "
+                                f"{secs:.1f}s so far, in thread {_thread_label(ident)}\n")
+                tags = {ident: f"collecting garbage, generation {gen}"}
+            from app.utils.responsiveness import describe as _waits
+            waits = _waits()
             self.emit(
                 "⏱️  STALL: " + "; ".join(why)
                 + f"\nexecutor: {shown}"
                 + f"\nprocess CPU: {cpu:.1f}s in the {wall:.1f}s before this report; "
                   f"longest garbage collection in that time: {collected}\n"
-                + format_all_stacks(self.main_ident)
+                + running_line
+                + f"collector: {describe_collector(self._gc)}\n"
+                + (f"thread CPU in that time: {by_thread}\n" if by_thread else "")
+                + (f"waits in the last minute: {waits}\n" if waits else "")
+                + format_all_stacks(self.main_ident, tags)
             )
 
 

@@ -157,7 +157,12 @@ def initialize_ast_capabilities(codebase_path: str, exclude_patterns: Optional[L
                 # Remove the oldest entries (first inserted)
                 to_remove = list(_enhancers.keys())[:len(_enhancers) - _MAX_ENHANCER_INSTANCES]
                 for key in to_remove:
-                    del _enhancers[key]
+                    evicted = _enhancers.pop(key)
+                    # Frozen and in a cycle, it would never be freed.
+                    try:
+                        evicted.release()
+                    except Exception as e:  # noqa: BLE001 -- eviction must not fail indexing
+                        logger.debug(f"AST enhancer release failed for {key}: {e}")
                     # Do not remove from _initialized_projects: the project was indexed and
                     # should not be re-indexed just because its enhancer was freed from memory.
                     logger.info(f"Evicted AST enhancer from memory cache (already indexed): {key}")

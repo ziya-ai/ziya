@@ -386,8 +386,8 @@ def set_update_policy(server: str, policy: str, scope: str = "server") -> None:
 SKILLS_CATEGORY = "skills"
 
 
-def collect_items(project_id: str) -> List[BenchItem]:
-    return _skill_items(project_id) + _mcp_items() + _builtin_items()
+def collect_items(project_id: str, skills: Optional[list] = None) -> List[BenchItem]:
+    return _skill_items(project_id, skills) + _mcp_items() + _builtin_items()
 
 
 def _norm_name(name: Any) -> str:
@@ -654,7 +654,15 @@ _OVERRIDE_FIELDS = ("temperature", "maxOutputTokens", "thinkingMode")
 
 def prompt_inputs(project_id: str, conversation_id: Optional[str],
                   items: Optional[List[BenchItem]] = None) -> PromptInputs:
-    items = collect_items(project_id) if items is None else items
+    # One listing serves the bench items, the always-on skills and the agent
+    # overlay.  Each was its own SkillStorage.list(), and each of those walks
+    # every skills root; with a full discovery more per always-on skill, a
+    # turn start made three or more walks.  Stall reports of 2026-12-21: the
+    # UI turn workers were all in those walks and the turn on screen waited
+    # 155 to 341 s for one.
+    storage = _skill_storage(project_id)
+    skills = storage.list()
+    items = collect_items(project_id, skills=skills) if items is None else items
     result = resolve_activation(load_layers(project_id, conversation_id),
                                 [i.spec for i in items])
     skill_items = [r for r in result.items if r.kind == "skill"]
@@ -662,16 +670,15 @@ def prompt_inputs(project_id: str, conversation_id: Optional[str],
     catalog = [r.key.partition(":")[2] for r in skill_items if r.effective == "ondemand"]
     authoritative = any(r.origin != "default" for r in skill_items)
 
-    storage = _skill_storage(project_id)
     blocks: List[str] = []
     always_names: List[str] = []
     overrides: Dict[str, Any] = {}
     tool_ids: List[str] = []
-    for s in storage.list():
+    for s in skills:
         if s.name not in always or s.name in always_names:
             continue
-        # list() leaves discovered bodies unloaded; get() loads them.
-        full = storage.get(s.id) or s
+        # list() leaves discovered bodies unloaded.
+        full = _with_body(storage, s)
         always_names.append(full.name)
         if full.prompt:
             from app.utils.skill_resources import skill_activation_body
@@ -708,11 +715,11 @@ def prompt_inputs(project_id: str, conversation_id: Optional[str],
         parts = [overlay.prompt_block]
         # Skills the agent brings that are not already on hand here.
         wanted = [n for n in overlay.skill_names if n not in always_names]
-        for s in storage.list():
+        for s in skills:
             if s.name not in wanted:
                 continue
             wanted.remove(s.name)
-            full = storage.get(s.id) or s
+            full = _with_body(storage, s)
             if full.prompt:
                 from app.utils.skill_resources import skill_activation_body
                 parts.append(

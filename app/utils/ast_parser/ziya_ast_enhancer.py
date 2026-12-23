@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from .registry import ParserRegistry
 from .unified_ast import UnifiedAST
 from .. import background_pace
+from ..gc_bulk_load import bulk_load
 from .query_engine import ASTQueryEngine
 from .python_parser import PythonASTParser
 from .typescript_parser import TypeScriptASTParser
@@ -171,22 +172,27 @@ class ZiyaASTEnhancer:
         project_ast = UnifiedAST()
         file_meta: Dict[str, Dict[str, Any]] = {}
         n = 0
-        for file_path, entry in items:
-            try:
-                unified_ast = UnifiedAST.from_compact(entry["ast"])
-                meta = {"mtime": entry["mtime"], "size": entry["size"]}
-            except Exception as e:  # noqa: BLE001 — one bad entry must not block the rest
-                logger.debug(f"AST: cache entry for {file_path} unusable: {e}")
-                continue
-            self.ast_cache[file_path] = unified_ast
-            file_meta[file_path] = meta
-            project_ast.merge(unified_ast)
-            n += 1
-        self._file_meta = file_meta
-        if not n:
-            return 0
-        self.project_ast = project_ast
-        self.query_engines['project'] = ASTQueryEngine(project_ast)
+        # Millions of objects that all stay: without bulk_load the collector
+        # walks the whole heap each time it has grown by a quarter, holding
+        # the GIL (generation-2 collections of 3.8, 4.5 and 5.8 s in this
+        # loop, stall reports of 2026-12-21).
+        with bulk_load(freeze=True):
+            for file_path, entry in items:
+                try:
+                    unified_ast = UnifiedAST.from_compact(entry["ast"])
+                    meta = {"mtime": entry["mtime"], "size": entry["size"]}
+                except Exception as e:  # noqa: BLE001 — one bad entry must not block the rest
+                    logger.debug(f"AST: cache entry for {file_path} unusable: {e}")
+                    continue
+                self.ast_cache[file_path] = unified_ast
+                file_meta[file_path] = meta
+                project_ast.merge(unified_ast)
+                n += 1
+            self._file_meta = file_meta
+            if not n:
+                return 0
+            self.project_ast = project_ast
+            self.query_engines['project'] = ASTQueryEngine(project_ast)
         logger.info(f"AST: serving {n} files from the disk cache while re-indexing")
         return n
 
@@ -320,12 +326,18 @@ class ZiyaASTEnhancer:
             except Exception as e:
                 logger.debug(f"AST: skipped {rel_file_path}: {e}")
         
-        # Drop files that no longer exist (or are now ignored).  Only when
-        # the walk saw the whole tree: a capped or deadline-cut walk cannot
-        # tell "gone" from "not reached", so hydrated entries then stay.
-        if not capped and not walk_truncated:
-            seen = set(eligible_files)
-            for stale in [fp for fp in self.ast_cache if fp not in seen]:
+        # Drop files that no longer exist (or are now ignored).  A walk cut
+        # by the deadline cannot tell "gone" from "not reached", so hydrated
+        # entries then stay, up to the cap.  A capped walk's files ARE the
+        # index: hydrated entries beyond them used to stay too, and each
+        # capped walk could add a different 50,000, so one project reached
+        # 99,572 files and 66 M objects (2026-12-22).
+        seen = set(eligible_files)
+        stale_files = [fp for fp in self.ast_cache if fp not in seen]
+        if walk_truncated and not capped:
+            stale_files = stale_files[:max(0, len(self.ast_cache) - _FILE_CAP)]
+        if stale_files:
+            for stale in stale_files:
                 self.ast_cache.pop(stale, None)
                 self.query_engines.pop(stale, None)
                 self._file_meta.pop(stale, None)
@@ -567,6 +579,24 @@ class ZiyaASTEnhancer:
         """Bring the index in memory up to the disk cache the worker wrote:
         load the entries whose file changed, drop files the cache no longer
         lists, rebuild the project AST.  Returns the number of files changed."""
+        # With no cache to hydrate from (a first index), every file is loaded
+        # here: the same bulk load as _hydrate_from_cache.
+        with bulk_load(freeze=True):
+            return self._load_changes(abs_dir)
+
+    def release(self) -> None:
+        """Drop the index.  The enhancer and its engine map refer to each
+        other, so an evicted enhancer is freed only by a full collection,
+        and not at all once frozen (app/utils/gc_bulk_load.py).  Emptied,
+        the cycle holds nothing and the index is freed by reference
+        counting."""
+        self.ast_cache = {}
+        self._file_meta = {}
+        dict.clear(self.query_engines)
+        self.project_ast = UnifiedAST()
+        self._estimates_cache = None
+
+    def _load_changes(self, abs_dir: str) -> int:
         from .disk_cache import iter_cache
         seen: Set[str] = set()
         changed = 0

@@ -211,7 +211,10 @@ def _stalled_report(block):
             wd.stop()
         return reports
 
-    reports = asyncio.run(main())
+    # Stall reports only: a collection that outlasts the threshold also gets
+    # a "GC:" entry of its own when it ends, and how long a full collection
+    # takes depends on the heap of the process running the tests.
+    reports = [r for r in asyncio.run(main()) if "STALL:" in r]
     assert len(reports) == 1, reports
     m = re.search(r"\nprocess CPU: ([\d.]+)s in the ([\d.]+)s before this report; "
                   r"longest garbage collection in that time: (.+)\n", reports[0])

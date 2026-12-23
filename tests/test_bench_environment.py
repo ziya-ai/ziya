@@ -22,7 +22,8 @@ def env(tmp_path, monkeypatch):
     for cat in bt.BUILTIN_TOOL_CATEGORIES:
         monkeypatch.delenv(f"ZIYA_ENABLE_{cat.upper()}", raising=False)
     bt.invalidate_category_cache()
-    monkeypatch.setattr(svc, "_skill_items", lambda pid: [])
+    # collect_items passes the skills it already loaded as a second argument.
+    monkeypatch.setattr(svc, "_skill_items", lambda pid, skills=None: [])
     monkeypatch.setattr(svc, "_mcp_items", lambda: [])
     yield
     bt.invalidate_category_cache()

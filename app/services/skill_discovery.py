@@ -406,6 +406,33 @@ def _skill_from_dir(
     )
 
 
+def load_skill_body(skill: Skill) -> Optional[Skill]:
+    """A skill found with ``load_body=False``, with its body and resource
+    manifest: what ``discover_all_skills(load_body=True)`` holds for it,
+    read from its own SKILL.md (one ``stat`` when the file is unchanged)
+    instead of from a walk of every root.
+
+    None when ``skill`` is not a skill directory (a stored skill, an agent
+    SOP), or its SKILL.md is gone or no longer names it; the caller then
+    looks it up the long way.
+    """
+    if not skill.skillPath:
+        return None
+    child = Path(skill.skillPath)
+    skill_md = child / "SKILL.md"
+    try:
+        md_stat = skill_md.stat()
+    except OSError:
+        return None
+    parsed = _load_skill_md(skill_md, md_stat)
+    if parsed is None or parsed[0].get("name", "") != skill.name:
+        return None
+    return skill.model_copy(update={
+        "prompt": parsed[1],
+        "resourceManifest": skill_resource_manifest(str(child)) or None,
+    })
+
+
 def discover_project_skills(
     workspace_path: str,
     token_service: TokenService,

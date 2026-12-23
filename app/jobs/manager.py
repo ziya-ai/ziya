@@ -239,15 +239,19 @@ def _sha256(path: Path) -> str:
 class Job:
     """In-memory view of one job directory.  All durable state is on disk."""
 
-    def __init__(self, job_dir: Path, meta: Dict[str, Any]):
+    def __init__(self, job_dir: Path, meta: Dict[str, Any],
+                 root_real: Optional[str] = None):
         self.dir = job_dir
         self.meta = meta
         # Resolved once: list() compares it for every job on every sidebar
-        # poll, and realpath is an lstat per path component.
-        self.root_real = os.path.realpath(meta.get("project_root", ""))
+        # poll, and realpath is an lstat per path component.  A scan passes
+        # the root it has resolved already, for the jobs recorded under it.
+        self.root_real = root_real or os.path.realpath(meta.get("project_root", ""))
         # Final state, once known.  An exited job cannot change again, so the
         # sidebar poll must not re-read status.json for it on every tick.
         self._final: Optional[Dict[str, Any]] = None
+        # (stamp, parsed) of status.json as last read by _status().
+        self._status_seen: Optional[tuple] = None
         # Serialises this job's exit record.  Hashing its declared outputs
         # can take minutes; under the manager's lock that held up every job
         # call on the server.
@@ -264,6 +268,32 @@ class Job:
     def status_file(self) -> Optional[Dict[str, Any]]:
         return _read_json(self.dir / "status.json")
 
+    def _status(self) -> Dict[str, Any]:
+        """status.json, parsed again only when the file was replaced.
+
+        The wrapper writes it by rename (at spawn and at exit), so a new
+        status is a new inode.  A running job is asked for its state by
+        every listing and every ``start``; unchanged, that is one ``stat``
+        where it was an open, a read, a close and a parse, each giving up
+        the GIL (stall report of 2026-12-21: 31 workers in these reads).
+        """
+        path = self.dir / "status.json"
+        try:
+            st = os.stat(path)
+        except OSError:
+            self._status_seen = None
+            return {}
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        seen = self._status_seen
+        if seen is not None and seen[0] == stamp:
+            return seen[1]
+        data = _read_json(path)
+        if data is None:
+            self._status_seen = None        # unreadable now; tried again
+            return {}
+        self._status_seen = (stamp, data)
+        return data
+
     def state(self) -> Dict[str, Any]:
         """running / exited / lost, judged from status.json and the wrapper pid,
         with what the exit registered (design/dataset-reuse.md §9)."""
@@ -276,7 +306,7 @@ class Job:
     def _state(self) -> Dict[str, Any]:
         if self._final is not None:
             return dict(self._final)
-        st = self.status_file() or {}
+        st = self._status()
         pid = int(self.meta.get("wrapper_pid") or 0)
         owner = self.meta.get("owner") or {}
         out: Dict[str, Any] = {"job_id": self.id, "label": self.meta.get("label"),
@@ -314,16 +344,33 @@ class JobManager:
         # project root -> mtime of its jobs directory at the last scan that
         # attached everything in it.
         self._scan_stamp: Dict[str, int] = {}
+        # project root -> lock held by the one thread scanning it.
+        self._scan_locks: Dict[str, threading.Lock] = {}
         # Jobs this process reaps: their exit record and dataset registration
         # are written by the reaper thread, so job_wait does not do them.
         self._reaping: set = set()
 
     # -- discovery / re-attach ------------------------------------------------
 
+    def _scan_lock(self, real: str) -> threading.Lock:
+        with self._lock:
+            lock = self._scan_locks.get(real)
+            if lock is None:
+                lock = self._scan_locks[real] = threading.Lock()
+            return lock
+
     def scan(self, project_root: str) -> int:
-        """Re-attach every job directory under a project (startup, or first use)."""
-        root = _jobs_root(project_root)
+        """Re-attach every job directory under a project (startup, or first use).
+
+        One thread scans a root at a time.  A caller that waited for
+        another's scan then finds the directory unchanged and returns.
+        """
         real = os.path.realpath(project_root)
+        with self._scan_lock(real):
+            return self._scan(project_root, real)
+
+    def _scan(self, project_root: str, real: str) -> int:
+        root = _jobs_root(project_root)
         n = 0
         if not root.is_dir():
             self._scanned_roots.add(real)
@@ -342,6 +389,10 @@ class JobManager:
             return 0
         complete = True
         unrecorded: List[Job] = []
+        # The ids held when the scan starts, read once.  Taking the lock per
+        # directory made every scanning thread queue on it once per entry.
+        with self._lock:
+            known = set(self._jobs)
         # Unsorted: each directory is looked up by name, so order does not
         # matter, and this runs per watched conversation per supervisor pass.
         for d in root.iterdir():
@@ -350,9 +401,8 @@ class JobManager:
             # supervisor scans for every conversation it watches on every
             # pass; in a project with 1,099 job directories that was 1,099
             # file reads each time.
-            with self._lock:
-                if d.name in self._jobs:
-                    continue
+            if d.name in known:
+                continue
             if not d.is_dir():
                 continue
             meta = _read_json(d / "job.json")
@@ -388,8 +438,21 @@ class JobManager:
                 logger.warning(f"job {job.id}: exit reconcile failed: {e}")
 
     def _ensure_scanned(self, project_root: str) -> None:
-        if os.path.realpath(project_root) not in self._scanned_roots:
-            self.scan(project_root)
+        """Scan a root the first time it is used.
+
+        Every caller that arrived before the first scan had finished used to
+        start a scan of its own: ``_scanned_roots`` is set when one ends.
+        Stall reports of 2026-12-21: 16 to 30 workers at once in ``scan``
+        for six minutes, queued on the manager's lock once per directory
+        each, and no ``to_thread`` job could start for 3 to 7 s.  Now they
+        wait for the one scan and return.
+        """
+        real = os.path.realpath(project_root)
+        if real in self._scanned_roots:
+            return
+        with self._scan_lock(real):
+            if real not in self._scanned_roots:
+                self._scan(project_root, real)
 
     def get(self, job_id: str, project_root: Optional[str] = None) -> Job:
         if project_root:
@@ -476,11 +539,14 @@ class JobManager:
                            + (f"\n\n⚠️ {decision.clamp_notice}" if decision.clamp_notice else ""))
 
         # 2. Limits.
+        # One pass: both limits are counted from the same states.  With a
+        # pass per limit, the owner's own jobs were asked for theirs twice.
+        running = self._running_jobs(lambda j: True)
         owner_cap = max_jobs_per_owner()
-        if owner and self._running(lambda j: _owner_matches(j.meta.get("owner") or {}, owner)) >= owner_cap:
+        if owner and sum(1 for st in running
+                         if _owner_matches(st.get("owner") or {}, owner)) >= owner_cap:
             raise JobError("limit", f"{owner_cap} jobs already running for this owner. "
                                     "ZIYA_JOBS_MAX_PER_OWNER sets the limit")
-        running = self._running_jobs(lambda j: True)
         cap = max_jobs_per_user()
         if len(running) >= cap:
             raise JobError("limit", f"{cap} jobs already running" + _describe_running(running))

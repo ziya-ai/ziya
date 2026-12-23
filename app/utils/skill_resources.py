@@ -31,6 +31,8 @@ is activated.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 from xml.sax.saxutils import escape
@@ -119,6 +121,33 @@ def skill_activation_body(skill: Any) -> str:
     return f"{prompt.rstrip()}\n\n{manifest}" if manifest else prompt
 
 
+# How long one walk of the user skill roots answers for.  Every read tool
+# builds its allowlist from readable_skill_dirs() on every call, and the walk
+# is a directory listing per root plus three or more stats per skill, each
+# giving up the GIL.  Stall reports of 2026-12-21: up to eleven
+# default-executor workers were in that walk at once, one per file read in
+# flight, while no new to_thread job could start for 3 to 7 s.
+READABLE_DIRS_TTL_S = 5.0
+
+_readable_lock = threading.Lock()
+# (environment the roots were resolved in, time.monotonic() of the walk, dirs)
+_readable_cache: Optional[Tuple[tuple, float, List[str]]] = None
+
+
+def _readable_env() -> tuple:
+    """What the user skill roots are derived from.  A changed home (tests,
+    a relaunch under another ZIYA_HOME) is not answered from the old walk."""
+    env = os.environ
+    return (env.get("HOME"), env.get("USERPROFILE"), env.get("ZIYA_HOME"))
+
+
+def invalidate_readable_skill_dirs() -> None:
+    """Forget the last walk, so the next read tool call walks again (after a
+    skill is installed or removed by this process)."""
+    global _readable_cache
+    _readable_cache = None
+
+
 def readable_skill_dirs() -> List[str]:
     """Absolute prefixes the read tools should accept for user-level skills.
 
@@ -128,7 +157,29 @@ def readable_skill_dirs() -> List[str]:
     (~/.ziya/skills, ~/.agents/skills, ...) do not, and installers commonly
     symlink each skill to a store elsewhere, so the resolved target of every
     symlinked skill is included too (the read tools check resolved paths).
+
+    One walk answers every caller for READABLE_DIRS_TTL_S, and callers that
+    arrive while it runs wait for its result instead of walking themselves.
+    The roots themselves are always in the list, so a skill added under one
+    is readable at once; only the resolved target of a skill symlinked in
+    since the last walk waits, for at most that long.
     """
+    global _readable_cache
+    env = _readable_env()
+    hit = _readable_cache
+    if hit is not None and hit[0] == env and time.monotonic() - hit[1] < READABLE_DIRS_TTL_S:
+        return list(hit[2])
+    with _readable_lock:
+        hit = _readable_cache
+        if hit is not None and hit[0] == env and time.monotonic() - hit[1] < READABLE_DIRS_TTL_S:
+            return list(hit[2])
+        out = _walk_readable_skill_dirs()
+        _readable_cache = (env, time.monotonic(), out)
+        return list(out)
+
+
+def _walk_readable_skill_dirs() -> List[str]:
+    """The walk behind ``readable_skill_dirs``."""
     try:
         from app.services.skill_discovery import user_skill_roots
         roots = [r for r, _ in user_skill_roots()]
