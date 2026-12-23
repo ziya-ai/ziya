@@ -750,6 +750,62 @@ _PROVIDER_DISPLAY_NAMES = {
 # date/title header once display_header_footer is enabled.
 _EMPTY_HEADER_TEMPLATE = "<span></span>"
 
+# The /print page sits under the app's full provider stack, which keeps
+# polling and syncing after the transcript reports `complete`.  An error
+# there trips RootErrorBoundary, which replaces the whole tree with its
+# "Something went wrong" panel; a capture taken then ships that panel as the
+# PDF (reported 2026-12-22).  null = the transcript is still on the page.
+_RENDER_INTACT_JS = r"""
+() => {
+  const root = document.getElementById('print-render-root');
+  const status = root ? root.getAttribute('data-render-status') : null;
+  if (root && status === 'complete') return null;
+  const pre = Array.from(document.querySelectorAll('pre'))
+    .map(p => p.textContent || '').join('\n');
+  return {
+    rootPresent: !!root,
+    status: status,
+    text: ((document.body && document.body.innerText) || '').slice(0, 600),
+    detail: pre.slice(0, 2000),
+  };
+}
+"""
+
+
+async def _assert_render_intact(page: Any, rendered: Any, stage: str) -> None:
+    """Raise when the rendered transcript is no longer on the page.
+
+    ``rendered`` is what ``_open_and_render`` returned (its console and
+    pageerror logs).  A check that cannot run, or answers in a shape it does
+    not understand (a mocked page), has no opinion and lets the capture go on.
+    """
+    try:
+        broken = await page.evaluate(_RENDER_INTACT_JS)
+    except Exception:  # pragma: no cover - defensive
+        logger.warning("render-intact check failed to run; capturing anyway",
+                       exc_info=True)
+        return
+    if not isinstance(broken, dict):
+        return
+    logs = rendered if isinstance(rendered, dict) else {}
+    pageerrors = list(logs.get("pageerror_log") or [])[-10:]
+    console_errors = [
+        line for line in (logs.get("console_log") or [])
+        if isinstance(line, str) and line.startswith("[error]")
+    ][-10:]
+    logger.error(
+        "/print page lost the transcript %s: %s pageerrors=%s console_errors=%s",
+        stage, broken, pageerrors, console_errors,
+    )
+    raise RuntimeError(
+        f"the /print page stopped showing the conversation {stage} "
+        f"(print-render-root present={broken.get('rootPresent')}, "
+        f"status={broken.get('status')!r}); page text: {broken.get('text')!r}; "
+        f"error: {broken.get('detail')!r}; pageerrors={pageerrors!r}; "
+        f"console_errors={console_errors!r}"
+    )
+
+
 # Keep a section heading together with its FIRST following short block, so a
 # section start never sits stranded at the bottom of a page.
 #
@@ -1214,7 +1270,7 @@ class ConversationRenderSession:
                                        "height": int(viewport[1])}
         page = await self._browser.new_page(**page_kwargs)
         try:
-            await self._open_and_render(page, payload, timeout_ms=timeout_ms)
+            rendered = await self._open_and_render(page, payload, timeout_ms=timeout_ms)
             # Screen media keeps the rendered-as-on-screen styling; the /print
             # component itself applies the print-friendly light theme.
             await page.emulate_media(media=media)
@@ -1267,6 +1323,7 @@ class ConversationRenderSession:
                 )
 
             async def _capture() -> bytes:
+                await _assert_render_intact(page, rendered, "before the PDF capture")
                 return await page.pdf(**pdf_kwargs)
 
             # The pypdf steps below parse the whole PDF in Python (seconds on
@@ -1367,7 +1424,8 @@ class ConversationRenderSession:
             await self._ensure_browser()
         page = await self._browser.new_page()
         try:
-            await self._open_and_render(page, payload, timeout_ms=timeout_ms)
+            rendered = await self._open_and_render(page, payload, timeout_ms=timeout_ms)
+            await _assert_render_intact(page, rendered, "before the HTML extraction")
             title = payload.get("title") or "Ziya Conversation Export"
             footer_html = payload.get("footerHtml") or ""
             return await page.evaluate(
