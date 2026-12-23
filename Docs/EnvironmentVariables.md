@@ -141,7 +141,7 @@ Retention can be scoped to a Bedrock *project* instead of the account, but **not
 | `ZIYA_MAX_TOOLS_PER_TURN` | int | `1000` | — | Per-turn circuit breaker: max tool invocations within one streaming response before further calls are refused. Resets each turn, so long conversations are never locked out. `0` disables (ASR F-010) |
 | `ZIYA_GIT_PROVENANCE_TRAILER` | bool | `true` | — | Append a `Co-authored-by: Ziya v<version> (<model>/<endpoint>)` trailer to commits made by the `git` builtin tool. `false` commits the message as written |
 | `ZIYA_ENABLE_GIT` | bool | `false` | — | Enable the consent-gated `git` builtin tool (every mutating op asks for approval) |
-| `ZIYA_MCP_ENV_PASSTHROUGH` | str | — | — | Comma-separated allowlist of extra parent env vars to forward to MCP server subprocesses. By default credential-bearing vars (AWS_*/MIDWAY_*/TOKEN/SECRET/…) are stripped before launch (ASR F-003) |
+| `ZIYA_MCP_ENV_PASSTHROUGH` | str | — | — | Comma-separated allowlist of extra parent env vars to forward to MCP server subprocesses. By default credential-bearing vars (AWS_*/MIDWAY_*/TOKEN/SECRET/…) are stripped before launch (ASR F-003); Ziya's own servers (shell, time) are exempt. A variable set in a server's own `env` in `mcp_config.json` is always passed to that server |
 
 ## Features
 

@@ -939,8 +939,17 @@ class MCPManager:
                     logger.debug(f"MCP server {server_name} is disabled, skipping")
                     return
                 
-                # Set environment variables for the server process
-                server_env = os.environ.copy()
+                # Environment for the server process.  A builtin server is
+                # Ziya's own code and keeps the whole environment (the shell
+                # server runs the user's commands with it).  Any other server
+                # gets only what its config entry names; MCPClient lays that
+                # over a copy of the parent environment with credentials
+                # removed (build_mcp_subprocess_env).  Seeding this from
+                # os.environ made every variable "configured", which put each
+                # removed credential back (ASR F-003).  The "builtin" flag is
+                # set by the config loader, never taken from a config file.
+                _is_builtin = bool(server_config.get("builtin", False))
+                server_env = os.environ.copy() if _is_builtin else {}
                 # A null or non-dict "env" raised TypeError here, and the whole
                 # server loop runs inside one try/except that returns False —
                 # so one malformed entry silently cost the user every other MCP
@@ -954,7 +963,17 @@ class MCPManager:
                         f"Server '{server_name}': 'env' must be an object, got "
                         f"{type(env_overrides).__name__} — ignoring it"
                     )
-                
+                if not _is_builtin and not getattr(self, "_withheld_env_logged", False):
+                    from app.mcp.client import withheld_env_names
+                    _withheld = withheld_env_names()
+                    if _withheld:
+                        self._withheld_env_logged = True
+                        logger.info(
+                            "MCP servers other than Ziya's own are started without "
+                            f"{len(_withheld)} credential variable(s) of this environment "
+                            f"({', '.join(_withheld)}). To give one to a server, set it in "
+                            "that server's \"env\" or name it in ZIYA_MCP_ENV_PASSTHROUGH.")
+
                 # Task-level permission escalations (set by apply_task_permissions
                 # in cmd_task) must win over persisted server config values.
                 # The authoritative key set lives in scope_canonical so the

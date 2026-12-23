@@ -54,6 +54,21 @@ def _is_sensitive_env_key(key: str) -> bool:
     return False
 
 
+def _passthrough_names() -> set:
+    raw = ziya_env("ZIYA_MCP_ENV_PASSTHROUGH")
+    return {p.strip() for p in raw.split(",") if p.strip()} if raw else set()
+
+
+def withheld_env_names(process_env: Optional[Dict[str, str]] = None) -> List[str]:
+    """Names (never values) of the parent variables an MCP server subprocess
+    is not given: the ones build_mcp_subprocess_env strips and the server's
+    own ``env`` does not set."""
+    passthrough = _passthrough_names()
+    return sorted(k for k in os.environ
+                  if _is_sensitive_env_key(k) and k not in passthrough
+                  and k not in (process_env or {}))
+
+
 def build_mcp_subprocess_env(
     process_env: Optional[Dict[str, str]] = None,
     base_env: Optional[Dict[str, str]] = None,
@@ -72,10 +87,7 @@ def build_mcp_subprocess_env(
     ``ZIYA_MCP_ENV_PASSTHROUGH`` allowlist.
     """
     base = os.environ if base_env is None else base_env
-    passthrough: set = set()
-    raw_passthrough = ziya_env("ZIYA_MCP_ENV_PASSTHROUGH")
-    if raw_passthrough:
-        passthrough = {p.strip() for p in raw_passthrough.split(",") if p.strip()}
+    passthrough = _passthrough_names()
 
     filtered: Dict[str, str] = {}
     stripped: List[str] = []
