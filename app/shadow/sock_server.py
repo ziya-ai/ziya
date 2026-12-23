@@ -556,6 +556,35 @@ class ShadowSocketServer:
                     pass
         return {"ok": ok}
 
+    def _op_control_transfer(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        """Name the conversation that continues the holder as the holder.
+
+        Checked as release is: the holder's lease id and its own id.  Which
+        conversation counts as a continuation is the chat side's decision
+        (it holds the records); the host only requires the holder's
+        credentials, which already let it release and re-acquire.  The
+        terminal is told who has control now.
+        """
+        lease_id = str(req.get("lease_id") or "")
+        conv, to = req.get("conversation_id"), req.get("to_conversation_id")
+        if not isinstance(conv, str) or not isinstance(to, str) or not to.strip():
+            return _err("bad_request", "conversation_id and to_conversation_id are required")
+        conv, to = conv.strip()[:64], to.strip()[:64]
+        with self._lease_lock:
+            ok = self._leases.transfer(lease_id, conv, to)
+            ls = self._leases.current(_now()) if ok else None
+        if not ok:
+            return _err("no_lease", "no live lease matches this id/conversation")
+        self.journal.meta("control_transfer", {
+            "lease_ref": _lease_ref(lease_id), "from": conv, "to": to,
+            "provenance": req.get("provenance") or {}})
+        if self.on_control is not None:
+            try:
+                self.on_control(ls)
+            except Exception:  # noqa: BLE001 — a display error must not fail the op
+                pass
+        return {"ok": True, "conversation_id": to}
+
     def _op_control_status(self, req: Dict[str, Any]) -> Dict[str, Any]:
         with self._lease_lock:
             ls = self._leases.current(_now())

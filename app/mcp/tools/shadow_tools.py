@@ -295,7 +295,13 @@ class ShadowDetachTool(BaseMCPTool):
             return {"ok": False, "error": "bad_request", "message": "session is required"}
         try:
             from app.shadow import client
-            resp = client.detach(session, conversation_id=str(conv),
+            entry = client.resolve_one(session)
+            as_conv = str(conv)
+            cur = (entry.attached or {}).get("conversation_id") if entry.attached else None
+            if cur and cur != as_conv and cur in await asyncio.to_thread(
+                    _handoff_predecessor_ids, as_conv):
+                as_conv = cur   # bound by a segment this conversation continues
+            resp = client.detach(session, conversation_id=as_conv,
                                  provenance=_provenance(kwargs))
             return {"ok": True, **resp}
         except Exception as e:  # noqa: BLE001
@@ -310,7 +316,10 @@ class ShadowDetachTool(BaseMCPTool):
 
 import threading as _threading
 
-_LEASES: Dict[str, Any] = {}          # key -> {"lease_id", "keepalive", "session_id"}
+# key -> {"lease_id", "keepalive", "session_id", "holder"}.  ``holder`` is the
+# conversation the host's lease names: the acquirer, which a handoff
+# continuation that adopts the lease is not.  Heartbeat and release must send it.
+_LEASES: Dict[str, Any] = {}
 _LEASES_LOCK = _threading.Lock()
 
 
@@ -323,6 +332,58 @@ def _forget_lease(key: str) -> None:
         rec = _LEASES.pop(key, None)
     if rec and rec.get("keepalive"):
         rec["keepalive"].stop()
+
+
+def _handoff_predecessor_ids(conversation_id: str) -> List[str]:
+    """Ids of the segments ``conversation_id`` continues by handoff, nearest
+    first.  Forks and chat_spawn children are not continuations
+    (auto_handoff._predecessors) and inherit nothing.  Sync; never raises."""
+    from app.utils.handoff_lineage import predecessor_ids
+    return predecessor_ids(conversation_id, use_cache=False)
+
+
+def _relabel(rec: Dict[str, Any], conversation_id: str, session_id: str) -> None:
+    """Have the host name ``conversation_id`` as the holder of an inherited
+    lease, so the journal and the terminal say who has control, and restart
+    the keepalive under that id (the host checks it on every heartbeat).
+    On any failure the lease goes on under the predecessor's name."""
+    try:
+        from app.shadow import client
+        entry = client.resolve_one(session_id)
+        client.control_transfer(entry, rec["lease_id"], rec["holder"], conversation_id,
+                                provenance={"conversation_id": conversation_id[:12],
+                                            "via": "handoff"})
+    except Exception:  # noqa: BLE001
+        return
+    old = rec.get("keepalive")
+    rec["keepalive"] = client.LeaseKeepalive(entry, rec["lease_id"], conversation_id).start()
+    rec["holder"] = conversation_id
+    if old:
+        old.stop()
+
+
+def _held_lease(conversation_id: str, session_id: str):
+    """``(key, record or None)`` for the lease this conversation holds on
+    ``session_id``.  A lease a handoff predecessor holds moves to this
+    conversation on first use and the host is asked to name it as the
+    holder (``_relabel``).  Sync: the lineage lookup reads chat records."""
+    key = _lease_key(conversation_id, session_id)
+    with _LEASES_LOCK:
+        rec = _LEASES.get(key)
+        others = rec is None and any(r.get("session_id") == session_id for r in _LEASES.values())
+    if rec is not None or not others:
+        return key, rec
+    for pid in _handoff_predecessor_ids(conversation_id):
+        with _LEASES_LOCK:
+            prec = _LEASES.pop(_lease_key(pid, session_id), None)
+        if prec is None:
+            continue
+        prec.setdefault("holder", pid)
+        _relabel(prec, conversation_id, session_id)
+        with _LEASES_LOCK:
+            _LEASES[key] = prec
+        return key, prec
+    return key, None
 
 
 class ShadowControlInput(BaseModel):
@@ -370,15 +431,24 @@ class ShadowControlTool(BaseMCPTool):
         try:
             from app.shadow import client
             entry = client.resolve_one(session)
+            key, prior = await asyncio.to_thread(_held_lease, str(conv), entry.session_id)
+            if prior is not None and prior.get("holder", str(conv)) != str(conv):
+                # Inherited from a handoff predecessor: the host refuses a new
+                # acquire while the predecessor's lease lives, so release it.
+                try:
+                    client.control_release(session, prior["lease_id"], prior["holder"],
+                                           provenance=_provenance(kwargs))
+                except Exception:  # noqa: BLE001 -- the acquire reports what remains
+                    pass
+                _forget_lease(key)
             resp = client.control_acquire(
                 session, str(conv), restriction=kwargs.get("restriction", "gated"),
                 policy=kwargs.get("policy", "builtin"), provenance=_provenance(kwargs))
-            key = _lease_key(str(conv), entry.session_id)
             _forget_lease(key)  # replace any prior lease this conv held here
             ka = client.LeaseKeepalive(entry, resp["lease_id"], str(conv)).start()
             with _LEASES_LOCK:
                 _LEASES[key] = {"lease_id": resp["lease_id"], "keepalive": ka,
-                                "session_id": entry.session_id}
+                                "session_id": entry.session_id, "holder": str(conv)}
             return {"ok": True, "session_id": entry.session_id, **resp,
                     "note": "Lease active — use shadow_send to run commands."}
         except Exception as e:  # noqa: BLE001
@@ -450,9 +520,7 @@ class ShadowSendTool(BaseMCPTool):
         try:
             from app.shadow import client
             entry = client.resolve_one(session)
-            key = _lease_key(str(conv), entry.session_id)
-            with _LEASES_LOCK:
-                rec = _LEASES.get(key)
+            _key, rec = await asyncio.to_thread(_held_lease, str(conv), entry.session_id)
             if rec is None:
                 return {"ok": False, "error": "no_lease",
                         "message": "no control lease held here; call shadow_control first"}
@@ -573,9 +641,7 @@ class ShadowSendKeysTool(BaseMCPTool):
             except ValueError as e:
                 return {"ok": False, "error": "bad_request", "message": str(e)}
             entry = client.resolve_one(session)
-            key = _lease_key(str(conv), entry.session_id)
-            with _LEASES_LOCK:
-                rec = _LEASES.get(key)
+            _key, rec = await asyncio.to_thread(_held_lease, str(conv), entry.session_id)
             if rec is None:
                 return {"ok": False, "error": "no_lease",
                         "message": "no control lease held here; call shadow_control first"}
@@ -626,12 +692,10 @@ class ShadowReleaseTool(BaseMCPTool):
         try:
             from app.shadow import client
             entry = client.resolve_one(session)
-            key = _lease_key(str(conv or ""), entry.session_id)
-            with _LEASES_LOCK:
-                rec = _LEASES.get(key)
+            key, rec = await asyncio.to_thread(_held_lease, str(conv or ""), entry.session_id)
             if rec is None:
                 return {"ok": True, "released": False, "note": "no lease was held here"}
-            client.control_release(session, rec["lease_id"], str(conv or ""),
+            client.control_release(session, rec["lease_id"], rec.get("holder") or str(conv or ""),
                                    provenance=_provenance(kwargs))
             _forget_lease(key)
             return {"ok": True, "released": True, "session_id": entry.session_id}
@@ -697,7 +761,8 @@ class ShadowSpawnTool(BaseMCPTool):
             _forget_lease(key)
             ka = client.LeaseKeepalive(entry, resp["lease_id"], str(conv)).start()
             with _LEASES_LOCK:
-                _LEASES[key] = {"lease_id": resp["lease_id"], "keepalive": ka, "session_id": sid}
+                _LEASES[key] = {"lease_id": resp["lease_id"], "keepalive": ka, "session_id": sid,
+                                "holder": str(conv)}
             return {"ok": True, "session_id": sid, "label": entry.label, "restriction": resp["restriction"],
                     "policy": resp["policy"], "granted": resp["granted"],
                     "note": "Headless session running; use shadow_send to drive it and shadow_kill to end it."}
@@ -853,8 +918,16 @@ class ShadowKillTool(BaseMCPTool):
         try:
             from app.shadow import client
             entry = client.resolve_one(session)
-            resp = client.kill_session(session, conversation_id=str(conv) if conv else None)
-            _forget_lease(_lease_key(str(conv or ""), entry.session_id))
+            as_conv = str(conv) if conv else None
+            owner = (entry.spawned_by or {}).get("conversation_id")
+            if as_conv and owner and owner != as_conv and owner in await asyncio.to_thread(
+                    _handoff_predecessor_ids, as_conv):
+                as_conv = owner   # spawned by a segment this conversation continues
+            resp = client.kill_session(session, conversation_id=as_conv)
+            key, _rec = await asyncio.to_thread(_held_lease, str(conv or ""), entry.session_id)
+            _forget_lease(key)
+            if owner:
+                _forget_lease(_lease_key(owner, entry.session_id))
             return {"ok": True, **resp}
         except Exception as e:  # noqa: BLE001
             return _error(e)

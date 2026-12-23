@@ -22,12 +22,41 @@ INFO_TIMEOUT_S = 0.3
 MAX_SESSIONS_IN_TAG = 6
 
 
+def _lineage(conversation_id: str, sessions: List[Any]) -> set:
+    """``conversation_id`` plus the segments it continues by handoff.  The
+    (cached) lookup runs only when some session is bound to another
+    conversation, so the common turn reads no chat record."""
+    ids = {conversation_id}
+    if any(e.attached and (e.attached or {}).get("conversation_id") not in (None, conversation_id)
+           for e in sessions):
+        try:
+            from app.utils.handoff_lineage import predecessor_ids
+            ids.update(predecessor_ids(conversation_id))
+        except Exception:  # noqa: BLE001
+            pass
+    return ids
+
+
+def _adopt(e: Any, conversation_id: str, client: Any) -> None:
+    """Re-bind a session a handoff predecessor attached to this conversation,
+    so the terminal's banner and title name the one watching it now.
+    Best effort: on failure it is still shown here, under the old binding."""
+    try:
+        client.request(e, "attach", conversation_id=conversation_id, mode="observe",
+                       provenance={"conversation_id": conversation_id[:12], "via": "handoff"},
+                       timeout=INFO_TIMEOUT_S)
+        e.attached = dict(e.attached or {}, conversation_id=conversation_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def attached_sessions(conversation_id: Optional[str]) -> List[Dict[str, Any]]:
     """Structured view of the sessions attached to ``conversation_id``.
 
     Shared by the model's context tag and the chat UI's input-box chip so
     both always agree on what is attached.  Registry + one short ``info``
-    round-trip per session; never raises.
+    round-trip per session; never raises.  A session bound by a handoff
+    predecessor counts as attached here.
     """
     if not conversation_id:
         return []
@@ -36,9 +65,10 @@ def attached_sessions(conversation_id: Optional[str]) -> List[Dict[str, Any]]:
         sessions = registry.list_sessions()
     except Exception:  # noqa: BLE001
         return []
+    lineage = _lineage(conversation_id, sessions)
     out: List[Dict[str, Any]] = []
     for e in sessions:
-        if ((e.attached or {}).get("conversation_id") if e.attached else None) != conversation_id:
+        if ((e.attached or {}).get("conversation_id") if e.attached else None) not in lineage:
             continue
         row: Dict[str, Any] = {
             "session_id": e.session_id, "label": e.label, "display": e.display,
@@ -51,7 +81,7 @@ def attached_sessions(conversation_id: Optional[str]) -> List[Dict[str, Any]]:
             row["records"] = info.get("tail_seq")
             row["last_activity"] = client._last_ts(info)
             st = client.request(e, "control_status", timeout=INFO_TIMEOUT_S).get("lease")
-            if st and st.get("conversation_id") == conversation_id:
+            if st and st.get("conversation_id") in lineage:
                 row["control"] = {"restriction": st.get("restriction"),
                                   "policy": st.get("policy"), "granted": st.get("granted")}
         except Exception:  # noqa: BLE001
@@ -66,8 +96,9 @@ def attached_sessions_tag(conversation_id: Optional[str]) -> str:
     """Return the ``<AttachedShadowSessions>`` tag for this turn, or ``""``.
 
     Includes every live session whose ``attached.conversation_id`` matches,
-    plus a count of other live (unattached / attached-elsewhere) sessions so
-    the model knows ``shadow_list`` is worth calling.
+    or names a segment this conversation continues by handoff (re-bound to
+    it here), plus a count of unattached live sessions so the model knows
+    ``shadow_list`` is worth calling.
     """
     if not conversation_id:
         return ""
@@ -79,11 +110,14 @@ def attached_sessions_tag(conversation_id: Optional[str]) -> str:
     if not sessions:
         return ""
 
+    lineage = _lineage(conversation_id, sessions)
     mine: List[Any] = []
     unattached = 0
     for e in sessions:
         conv = (e.attached or {}).get("conversation_id") if e.attached else None
-        if conv == conversation_id:
+        if conv in lineage:
+            if conv != conversation_id:
+                _adopt(e, conversation_id, client)
             mine.append(e)
         elif conv is None:
             unattached += 1

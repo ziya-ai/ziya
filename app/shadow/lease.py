@@ -184,6 +184,24 @@ class LeaseSlot:
         ls.touch(t)
         return True
 
+    def transfer(self, lease_id: str, from_conversation_id: str, to_conversation_id: str,
+                 now: Optional[float] = None) -> bool:
+        """Name another conversation as the holder (a handoff continuation).
+
+        Only the holder, presenting the lease id and its own id, may do it.
+        The lease keeps its grant, restriction, policy and approve-all; its
+        heartbeat is refreshed so the new holder's keepalive has a full
+        window to start.
+        """
+        t = time.monotonic() if now is None else now
+        ls = self.current(t)
+        if (ls is None or ls.lease_id != lease_id or ls.conversation_id != from_conversation_id
+                or not to_conversation_id):
+            return False
+        ls.conversation_id = to_conversation_id
+        ls.touch(t)
+        return True
+
     def release(self, lease_id: str, reason: str = "release",
                 now: Optional[float] = None) -> bool:
         t = time.monotonic() if now is None else now

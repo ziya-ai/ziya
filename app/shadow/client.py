@@ -278,6 +278,15 @@ def control_release(ref: str, lease_id: str, conversation_id: str,
                    conversation_id=conversation_id, provenance=provenance or {})
 
 
+def control_transfer(ref, lease_id: str, conversation_id: str, to_conversation_id: str,
+                     provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Ask the host to name ``to_conversation_id`` as the lease's holder."""
+    entry = ref if hasattr(ref, "socket") else resolve_one(ref)
+    return request(entry, "control_transfer", lease_id=lease_id,
+                   conversation_id=conversation_id, to_conversation_id=to_conversation_id,
+                   provenance=provenance or {}, timeout=2.0)
+
+
 def control_status(ref: str) -> Dict[str, Any]:
     return request(resolve_one(ref), "control_status")
 
