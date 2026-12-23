@@ -11,7 +11,7 @@
 import React, { useMemo, useState } from 'react';
 import {
     RecoveryChoices, RecoveryItem, RecoveryRecord, baseTokens, fmtTokens, initialChoices,
-    option, pctOf, projectChoices,
+    liveRecommendation, option, pctOf, projectChoices, recommendationNote, unreferencedFiles,
 } from '../utils/contextRecovery';
 
 interface Props {
@@ -119,10 +119,20 @@ export const ContextRecoveryCardView: React.FC<Props> = (
     const auto = option(record, 'remove_auto_files');
     const selected = option(record, 'remove_selected_files');
     const mute = option(record, 'mute_turns');
+    // One box for every selected file no turn has used.  It only fills
+    // removeFiles, so the per-file boxes below stay the record of the choice.
+    const unref = useMemo(() => unreferencedFiles(record), [record]);
+    const unrefPaths = useMemo(() => unref.map(i => i.path as string), [unref]);
+    const allUnref = unrefPaths.length > 0 && unrefPaths.every(p => choices.removeFiles.includes(p));
     const sent = record.attempts.length ? record.attempts[record.attempts.length - 1] : undefined;
     const earlier = record.attempts.slice(0, -1);
     const total = SPENDERS.reduce((n, s) => n + (Number(record.breakdown[s.key]) || 0), 0) || 1;
-    const recommended = record.recommendation?.destination ?? null;
+    // Recomputed from the boxes as they stand: the server's pick was priced
+    // on its preselection and can name a destination that no longer fits.
+    const recommended = liveRecommendation(record, p);
+    const serverPick = record.recommendation?.destination ?? null;
+    const liveNote = recommended !== serverPick && record.breakdown.dominant !== 'one_message'
+        ? recommendationNote(record, p, recommended) : '';
 
     const toggle = <T,>(list: T[], v: T): T[] => (list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
     const fileNote = (i: RecoveryItem) =>
@@ -218,6 +228,9 @@ export const ContextRecoveryCardView: React.FC<Props> = (
                     background: 'rgba(217,164,65,.15)', borderLeft: '3px solid #d9a441',
                 }}><b>{cap(lead)}{rest ? '.' : ''}</b>{rest ? ` ${cap(rest)}` : ''}</div>
             )}
+            {liveNote && (
+                <div data-testid="recovery-live-note" style={{ ...MUTED, fontSize: 12, marginTop: 6 }}>{liveNote}</div>
+            )}
           </div>
 
           <div style={{ padding: '2px 16px 16px' }}>
@@ -233,6 +246,20 @@ export const ContextRecoveryCardView: React.FC<Props> = (
                         <span style={MUTED}>(the model can still read them with tools)</span></span>
                     <span style={SAVING}>−{fmtTokens(auto.savedTokens)}</span>
                 </label>
+            )}
+            {unrefPaths.length > 1 && (
+                <button type="button" data-testid="recovery-remove-unreferenced" aria-pressed={allUnref}
+                    style={{ ...row(allUnref), width: '100%', border: BORDER, font: 'inherit', color: 'inherit', textAlign: 'left' }}
+                    onClick={() => setChoices(c => ({
+                        ...c,
+                        removeFiles: unrefPaths.every(p => c.removeFiles.includes(p))
+                            ? c.removeFiles.filter(p => !unrefPaths.includes(p))
+                            : [...c.removeFiles, ...unrefPaths.filter(p => !c.removeFiles.includes(p))],
+                    }))}>
+                    <span style={{ flex: 1 }}>{allUnref ? 'Keep' : 'Remove'} the {unrefPaths.length} unreferenced files{' '}
+                        <span style={MUTED}>(selected, but not used by any turn so far)</span></span>
+                    <span style={SAVING}>−{fmtTokens(unref.reduce((n, i) => n + (i.tokens || 0), 0))}</span>
+                </button>
             )}
             {(selected?.items || []).map(i => (
                 <label key={i.path} style={row(choices.removeFiles.includes(i.path as string))}>
@@ -274,7 +301,7 @@ export const ContextRecoveryCardView: React.FC<Props> = (
                     <Meter tokens={p.resume} limit={record.limit} fits={p.resumeFits} testId="recovery-resume-pct"
                         note={p.resumeFits ? 'The question is sent again.' : 'Still too large: remove more above.'} />
                     <button data-testid="recovery-resume-button" disabled={busy || !p.resumeFits}
-                        style={button(recommended !== 'handoff', busy || !p.resumeFits)}
+                        style={button(recommended === 'resume', busy || !p.resumeFits)}
                         onClick={() => onResume(choices)}>Apply and resume</button>
                 </div>
                 <div data-testid="recovery-dest-handoff" data-recommended={String(recommended === 'handoff')} style={dest('handoff')}>

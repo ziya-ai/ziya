@@ -103,6 +103,8 @@ describe('ContextRecoveryCardView', () => {
 
     it('says why, and names nothing as recommended when the record does not', () => {
         const r = fileHeavy();
+        // The server names nothing only when one message dominates (or nothing fits).
+        r.breakdown.dominant = 'one_message';
         r.recommendation = { destination: null, optionIds: [], because: 'one message is most of the prompt' };
         setup(r);
         expect(screen.getByTestId('recovery-because')).toHaveTextContent('One message is most of the prompt');

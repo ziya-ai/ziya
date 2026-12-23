@@ -147,7 +147,10 @@ Card (person-sent turn, automatic recovery was not enough), top to bottom:
    as links, and one sentence naming the dominant spender and its consequence.
 4. **1 · Choose what to keep**, one shared section:
    - *Files* (tag: "applies either way"): remove auto-added files; remove some
-     selected files (picker, with last-referenced turn). Never pre-checks a
+     selected files (picker, with last-referenced turn); with two or more
+     never-referenced selected files, one button "Remove the N unreferenced
+     files" checks them all and then reads "Keep the N unreferenced files"
+     (client only: it fills `removeFiles`). Never pre-checks a
      person-selected file.
    - *Earlier turns* (tag: "only needed if you resume here"): mute N turns
      (picker sorted by size). Note: "A new conversation doesn't send earlier

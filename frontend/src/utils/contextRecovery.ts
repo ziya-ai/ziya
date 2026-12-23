@@ -87,6 +87,11 @@ export function recoveryMessageContent(): string {
 export const option = (record: RecoveryRecord, id: string): RecoveryOption | undefined =>
     record.options.find(o => o.id === id);
 
+/** Selected files no finished turn has used: never written, read by a tool
+ *  or named in a reply.  The card removes them with one box. */
+export const unreferencedFiles = (record: RecoveryRecord): RecoveryItem[] =>
+    (option(record, 'remove_selected_files')?.items || []).filter(i => !!i.path && i.lastTouch == null);
+
 /** The prompt after the automatic steps, before any choice. */
 export function baseTokens(record: RecoveryRecord): number {
     const sent = record.attempts.length ? record.attempts[record.attempts.length - 1].tokens : 0;
@@ -131,6 +136,32 @@ export function projectChoices(record: RecoveryRecord, c: RecoveryChoices): Proj
         filesCarried: (selected?.items.length || 0) - dropped.length
             + (c.removeAutoFiles ? 0 : (auto?.items.length || 0)),
     };
+}
+
+export type Destination = 'resume' | 'handoff';
+
+/** The destination to recommend for the boxes as they stand now.  The
+ *  server's recommendation was priced on its preselected boxes; once a box
+ *  changes (or a preselected turn cannot be placed here) it can name a
+ *  destination that no longer fits.  Same rules, same order as
+ *  overflow_recovery._card: nothing when one message is most of the
+ *  prompt; resuming whenever it fits; a continuation when it fits and
+ *  files are not the spender (it carries them); otherwise nothing. */
+export function liveRecommendation(record: RecoveryRecord, p: Projection): Destination | null {
+    const dominant = record.breakdown.dominant;
+    if (dominant === 'one_message') return null;
+    if (p.resumeFits) return 'resume';
+    if (p.handoffFits && dominant !== 'files_selected' && dominant !== 'files_auto') return 'handoff';
+    return null;
+}
+
+/** What to say when the live recommendation differs from the server's. */
+export function recommendationNote(record: RecoveryRecord, p: Projection, live: Destination | null): string {
+    const here = `resuming here would be ${pctOf(p.resume, record.limit)}%`;
+    const there = `a new conversation would start at ${pctOf(p.handoff, record.limit)}%`;
+    if (live === 'resume') return `With these choices ${here}.`;
+    if (live === 'handoff') return `With these choices ${here}, which does not fit; ${there}.`;
+    return `With these choices ${here} and ${there}. Neither is recommended; remove more above.`;
 }
 
 export const fmtTokens = (n: number): string => `${Math.round(n / 1000).toLocaleString('en-US')}k`;
