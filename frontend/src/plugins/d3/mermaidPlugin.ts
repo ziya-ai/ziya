@@ -7,6 +7,7 @@ import { getZoomScript, getDownloadSvgScript } from '../../utils/popupScriptUtil
 import { hexToRgb, enhanceSVGVisibility, calculateContrastRatio } from '../../utils/colorUtils';
 import { escapeHtml } from '../../utils/htmlSanitize';
 import { lightChartSurface } from './chartTheme';
+import { createUnzoomedMeasureHost } from '../../utils/uiScale';
 
 /**
  * D-293 / G-787b57 (mermaid-w1-06): the dark-theme post-render recolour pass
@@ -730,6 +731,9 @@ export interface MermaidSpec {
     forceRender?: boolean;
     definition: string;
     theme?: 'default' | 'dark' | 'neutral' | 'forest'; // Optional theme override
+    /** clientWidth of the live container, passed by D3Renderer because the
+     *  container handed to render() is detached until render() resolves. */
+    containerWidth?: number;
 }
 
 // Type guard to check if a spec is for Mermaid
@@ -921,6 +925,55 @@ export async function waitUntilConnected(el: Element, maxFrames = 30): Promise<b
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     }
     return el.isConnected;
+}
+
+/** How long a parked container may stay in its measuring host when nobody
+ *  moves it out (a render that failed after parking). */
+const MEASURE_HOST_RELEASE_MS = 10_000;
+
+/**
+ * Attach a detached render container to a hidden measuring host so the
+ * post-render passes (viewBox trim, effective-font sizing, contrast) see real
+ * layout and computed styles.
+ *
+ * D3Renderer renders every plugin into a detached tempContainer and attaches
+ * it only after render() resolves, so waiting for attachment inside render()
+ * can never succeed: it ran out its frames on every render, and the passes
+ * measured a detached SVG. getComputedStyle then reports no font sizes, the
+ * synchronous effective-font sizing found no text, and only its 500ms timer
+ * sized the diagram -- racing the headless capture, which flips to
+ * 'complete' at the same 500ms.
+ *
+ * The host is given the live container's width so width-dependent sizing
+ * matches where the diagram will be shown. D3Renderer's appendChild moves the
+ * container out; the host then removes itself. If nothing moves it out, the
+ * host is released after MEASURE_HOST_RELEASE_MS.
+ */
+export function parkInMeasureHost(el: HTMLElement, width?: number): HTMLElement {
+    const host = createUnzoomedMeasureHost();
+    // The host is hidden with visibility, which its descendants inherit:
+    // the font pass skips hidden text, so it found none and sized nothing.
+    // Opacity hides it as well, keeps layout, and is not inherited.
+    host.style.visibility = 'visible';
+    host.style.opacity = '0';
+    if (typeof width === 'number' && Number.isFinite(width) && width > 0) {
+        host.style.right = 'auto';
+        host.style.width = `${Math.round(width)}px`;
+    }
+    host.appendChild(el);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => {
+        if (el.parentElement !== host) release();
+    });
+    function release(): void {
+        observer.disconnect();
+        if (timer !== undefined) clearTimeout(timer);
+        if (el.parentElement === host) host.removeChild(el);
+        host.remove();
+    }
+    observer.observe(host, { childList: true });
+    timer = setTimeout(release, MEASURE_HOST_RELEASE_MS);
+    return host;
 }
 
 const SCALE_CONFIG = {
@@ -1487,10 +1540,13 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
             throw new Error('Failed to get SVG element after rendering');
         }
 
-        // Everything below measures the live SVG; see waitUntilConnected.
+        // Everything below measures the SVG. A detached container cannot
+        // become attached while render() is still running (D3Renderer
+        // attaches it afterwards), so measure it in a host; see
+        // parkInMeasureHost.
         if (!svgElement.isConnected) {
-            const attached = await waitUntilConnected(svgElement);
-            console.info(`🔗 MERMAID-ATTACH: container was detached; attached=${attached}`);
+            parkInMeasureHost(container, spec.containerWidth);
+            console.info(`🔗 MERMAID-ATTACH: container was detached; measuring in host (width=${spec.containerWidth ?? 'body'})`);
         }
 
         // Trim the viewBox to the actual content bounding box.

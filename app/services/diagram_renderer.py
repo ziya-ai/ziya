@@ -918,7 +918,15 @@ _CAPTURE_FIT_JS = """
       const pxW = Math.max(1, Math.round(w * ratio));
       const pxH = Math.max(1, Math.round(h * ratio));
       svg.setAttribute('viewBox', minX + ' ' + minY + ' ' + w + ' ' + h);
-      svg.style.maxWidth = 'none'; svg.style.width = pxW + 'px'; svg.style.height = pxH + 'px';
+      // Written !important: index.css forces max-width:100%, width:auto and
+      // height:auto !important on `.mermaid-wrapper svg`, which outrank plain
+      // inline styles. Under the shrink-to-fit container set below, that
+      // left the SVG sized from percentages and it collapsed (1248px -> 232px,
+      // a 264px thumbnail capture). See
+      // tests/test_diagram_capture_fit_important_cap.py.
+      svg.style.setProperty('max-width', 'none', 'important');
+      svg.style.setProperty('width', pxW + 'px', 'important');
+      svg.style.setProperty('height', pxH + 'px', 'important');
     }
   }
   c.style.display = 'inline-block';
