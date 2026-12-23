@@ -2041,7 +2041,10 @@ class StreamingToolExecutor:
         whole request -- "Invalid signature in thinking block ... The system
         prompt differs from the one this block was created with" -- before
         the smaller payload is evaluated (fable-5-2, 2026-11-10, twice).
-        Called only by the ladder, so a normal turn keeps every block.
+        Also called when the tools array changes mid-turn: blocks are bound
+        to it too, and on Opus 5.6 the reasoning cannot be carried as text
+        instead (measured 2026-12-22: stop_reason refusal, empty content).
+        Otherwise a turn keeps every block.
 
         Tool-search passback blocks stay: they are not bound to the system
         prompt and the tool_use after them needs them.  A turn left empty
@@ -3583,10 +3586,15 @@ class StreamingToolExecutor:
         # Reduced requests the ladder actually sent; the refusal record
         # reports it (a rung that found nothing to remove sends none).
         refusal_retries_sent = 0
-        # One retry per turn for a request rejected with "Invalid signature
-        # in thinking block": the echoed thinking is removed and the request
-        # re-sent (app/utils/thinking_signature.py).
-        thinking_signature_retry_used = False
+        # Retries for a request rejected with "Invalid signature in thinking
+        # block": the echoed thinking is removed and the request re-sent
+        # (app/utils/thinking_signature.py).  Each needs blocks to remove, so
+        # a second rejection of the same request ends the turn; the cap only
+        # bounds a turn that keeps producing and invalidating new blocks.
+        thinking_signature_retries = 0
+        # Fingerprint of the tools array the previous request of this turn
+        # was sent with: signed thinking is bound to it too.
+        _thinking_tools_fp = None
         # Non-prefill incomplete-code-block continuation (step 2). The stall
         # counter bounds only *unproductive* rounds: it resets to 0 whenever a
         # round makes progress (new fence transitions vs. the prior round, OR a
@@ -4034,6 +4042,23 @@ class StreamingToolExecutor:
                 # stream (ending generation and its cost); the wrapper then
                 # yields StreamEnd(stop_reason='repetition'), so the normal
                 # message_stop handling below still runs.
+                # Signed thinking is bound to the tools array as well as the
+                # prefix ("The tools list differs from the one this block was
+                # created with"): a load_server_tools rebuild or a retool
+                # between requests invalidates every block echoed so far.
+                from app.utils.thinking_signature import tools_fingerprint
+                _tools_fp = tools_fingerprint(bedrock_tools)
+                if _thinking_tools_fp is not None and _tools_fp != _thinking_tools_fp:
+                    _n_tl = self._strip_thinking_blocks(conversation)
+                    if _n_tl:
+                        logger.info(
+                            "🧠 THINKING_TOOLS_CHANGED: tools array changed since the "
+                            "last request; removed %d echoed thinking block(s) "
+                            "(iteration=%s).", _n_tl, iteration)
+                _thinking_tools_fp = _tools_fp
+                # A continuation re-sends these, so the blocks stay valid.
+                self._turn_request_tools = bedrock_tools
+                self._turn_request_thinking = getattr(provider_config, 'thinking', None)
                 _provider_stream = StoppableStream(self.provider.stream_response(
                     conversation, system_content, bedrock_tools, provider_config
                 ))
@@ -4273,10 +4298,10 @@ class StreamingToolExecutor:
                             # request is valid, so strip it and re-send once
                             # instead of ending the turn.
                             from app.utils.thinking_signature import is_thinking_signature_error
-                            if (not thinking_signature_retry_used
+                            if (thinking_signature_retries < 3
                                     and not assistant_text
                                     and is_thinking_signature_error(stream_event.message)):
-                                thinking_signature_retry_used = True
+                                thinking_signature_retries += 1
                                 _n_sig = self._strip_thinking_blocks(conversation)
                                 if _n_sig:
                                     thinking_signature_retry_pending = True
@@ -7359,11 +7384,26 @@ Please retry the tool call with valid JSON. Ensure:
             # `temperature` with a 400 ValidationException. Only include it when
             # the model supports it.
             unsupported = set((self.model_config or {}).get("unsupported_parameters", []))
+            # Echoed signed thinking is bound to the tools array and thinking
+            # config of the request that produced it.  Sent with neither, a
+            # continuation is rejected on Opus 5.6 ("Invalid signature in
+            # thinking block", measured 2026-12-22).  Re-send the turn's last
+            # tools with tool_choice none: the model keeps its reasoning and
+            # still cannot call a tool.
+            _keep_thinking = bool(
+                self.provider.supports_feature('thinking_passback')
+                and getattr(self, '_turn_request_tools', None)
+                and any(isinstance(b, dict) and b.get('type') in ('thinking', 'redacted_thinking')
+                        for m in continuation_conversation
+                        if isinstance(m, dict) and isinstance(m.get('content'), list)
+                        for b in m['content']))
             continuation_config = ProviderConfig(
                 max_output_tokens=self.model_config.get('max_output_tokens', 2000) if self.model_config else 2000,
-                temperature=None if "temperature" in unsupported else 0.1,
+                temperature=None if ("temperature" in unsupported or _keep_thinking) else 0.1,
                 enable_cache=False,
-                suppress_tools=True,
+                suppress_tools=not _keep_thinking,
+                tool_choice="none" if _keep_thinking else None,
+                thinking=getattr(self, '_turn_request_thinking', None) if _keep_thinking else None,
                 model_config=self.model_config or {},
             )
             
@@ -7382,7 +7422,8 @@ Please retry the tool call with valid JSON. Ensure:
             continuation_buffer = ""  # Buffer for continuation chunks
             
             async for stream_event in self.provider.stream_response(
-                continuation_conversation, system_content, [], continuation_config
+                continuation_conversation, system_content,
+                (self._turn_request_tools if _keep_thinking else []), continuation_config
             ):
                 # Send heartbeat every 10 chunks to keep connection alive
                 chunk_count += 1

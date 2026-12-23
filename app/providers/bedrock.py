@@ -904,7 +904,7 @@ class BedrockProvider(LLMProvider):
         # Tools
         if tools and not config.suppress_tools:
             body["tools"] = tools
-            body["tool_choice"] = {"type": "auto"}
+            body["tool_choice"] = {"type": config.tool_choice or "auto"}
 
         # Diagnostic: dump the session-dependent request components to disk so
         # an offline probe (scripts/bisect_refusal.py) can reproduce the exact

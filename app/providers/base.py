@@ -222,6 +222,11 @@ class ProviderConfig:
     # Tool suppression (orchestrator may suppress tools to break loops)
     suppress_tools: bool = False
 
+    # tool_choice type when tools are sent ("auto" when None).  "none" keeps
+    # the tools array, which signed thinking is bound to, while forbidding a
+    # call (the code-block continuation).
+    tool_choice: Optional[str] = None
+
     # Provider-specific model config passthrough (from ModelManager)
     model_config: Dict[str, Any] = field(default_factory=dict)
 

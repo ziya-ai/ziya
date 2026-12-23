@@ -335,6 +335,8 @@ class AnthropicDirectProvider(LLMProvider):
 
         if tools and not config.suppress_tools:
             kwargs["tools"] = tools
+            if config.tool_choice:
+                kwargs["tool_choice"] = {"type": config.tool_choice}
 
         if config.thinking:
             if config.thinking.mode == "adaptive":
