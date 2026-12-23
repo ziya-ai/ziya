@@ -55,6 +55,7 @@ the ~108 KB records they came from.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -283,6 +284,8 @@ class RunStatusIndexCache:
         self.built_at: float = 0.0
         self.reads_last_scan: int = 0
         self.scans: int = 0
+        # One scan at a time (see ``get``).
+        self._scan_lock = threading.Lock()
 
     def invalidate(self) -> None:
         """Drop everything; the next ``get`` re-reads the directory."""
@@ -292,6 +295,21 @@ class RunStatusIndexCache:
         self.built_at = 0.0
 
     def get(
+        self, read_one: Callable[[str], Optional[Any]],
+    ) -> Dict[str, Dict[str, int]]:
+        """The index, from one scan at a time.
+
+        Every open window polls this, on its own worker thread.  Unlocked,
+        polls that arrived while a run file had changed each re-read and
+        decoded the same records: four to seven threads at once in the
+        stall reports of 2026-12-20, with the event loop waiting for the GIL
+        behind them.  A poll that waited finds the directory unchanged and
+        returns what the scan before it built.
+        """
+        with self._scan_lock:
+            return self._scan(read_one)
+
+    def _scan(
         self, read_one: Callable[[str], Optional[Any]],
     ) -> Dict[str, Dict[str, int]]:
         """Build the index, reading only files that changed.
