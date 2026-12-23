@@ -9,6 +9,7 @@ origin, and no public.png or public.file-url.
 """
 import base64
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -200,6 +201,31 @@ def test_not_supported_off_mac_or_when_disabled(monkeypatch):
     assert h.is_supported() is False
     monkeypatch.setattr(h.sys, "platform", "darwin")
     monkeypatch.setenv("ZIYA_NATIVE_DRAG", "0")
+    assert h.is_supported() is False
+
+
+def test_is_supported_locates_appkit_without_importing_it(monkeypatch, tmp_path):
+    """is_supported runs on the event loop at startup; importing AppKit there
+    stalled the loop past 3 s.  A stand-in AppKit whose __init__ leaves a
+    marker shows whether it was executed."""
+    pkg = tmp_path / "AppKit"
+    pkg.mkdir()
+    marker = tmp_path / "imported"
+    (pkg / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "AppKit", raising=False)
+    monkeypatch.setattr(h.sys, "platform", "darwin")
+    monkeypatch.delenv("ZIYA_NATIVE_DRAG", raising=False)
+    assert h.is_supported() is True
+    assert not marker.exists(), "is_supported executed AppKit's __init__"
+    assert "AppKit" not in sys.modules
+
+
+def test_is_supported_false_without_appkit(monkeypatch):
+    import importlib.util
+    monkeypatch.setattr(h.sys, "platform", "darwin")
+    monkeypatch.delenv("ZIYA_NATIVE_DRAG", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None)
     assert h.is_supported() is False
 
 

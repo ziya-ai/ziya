@@ -281,11 +281,17 @@ def is_supported() -> bool:
         return False
     if os.environ.get("ZIYA_NATIVE_DRAG", "").strip() == "0":
         return False
+    # Locate AppKit; do not import it.  This runs on the event loop during
+    # lifespan startup, and importing AppKit loads pyobjc's extension
+    # modules: in a newly installed venv that took the loop past the 3 s
+    # stall threshold (stalls.log, 2026-12-19, MainThread in
+    # AppKit/_inlines create_module with 0.1 s CPU).  The helper process
+    # imports it for real and is the only one that uses it.
     try:
-        import AppKit  # noqa: F401
-    except ImportError:
+        import importlib.util
+        return importlib.util.find_spec("AppKit") is not None
+    except (ImportError, ValueError):
         return False
-    return True
 
 
 # ── Helper process (runs under pyobjc) ──────────────────────────────────
