@@ -1205,6 +1205,15 @@ async def post_to_chat_endpoint(chat_id: str, body: ChatPostBody):
         raise HTTPException(status_code=e.status, detail=str(e))
 
 
+@router.get("/api/v1/supervisor/paused")
+def paused_conversations_endpoint():
+    """The conversations this server holds paused (Pause children / Pause
+    all), for the sidebar: a row whose children are paused says so, and its
+    menu offers Resume.  In memory; reads no record."""
+    from ..utils import spawn_supervisor
+    return {"paused": spawn_supervisor.paused_ids()}
+
+
 @router.get("/api/v1/chats/{chat_id}/supervisor/wait")
 def child_wait_endpoint(chat_id: str):
     """Read-only composer status; no supervisor actions.  ``tree`` is what

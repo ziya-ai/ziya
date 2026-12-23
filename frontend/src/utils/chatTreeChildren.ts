@@ -35,12 +35,17 @@ export interface ChildSummary {
   running: number;
   unread: number;
   idle: number;
+  /** Descendants the server holds paused.  Absent when none is: counted
+   *  beside running / unread / idle, not in place of one of them. */
+  paused?: number;
 }
 
 export interface ChildFoldContext {
   currentConversationId: string | null | undefined;
   /** Conversations streaming or running a task. */
   activeIds: ReadonlySet<string>;
+  /** Conversations the server holds paused (utils/pausedConversations). */
+  pausedIds?: ReadonlySet<string>;
 }
 
 interface TreeNode {
@@ -126,6 +131,7 @@ function addTo(acc: ChildSummary, n: TreeNode, ctx: ChildFoldContext, depth: num
   if (depth > 30) return;
   if (n.conversation) {
     acc.total++;
+    if (ctx.pausedIds?.has(n.conversation.id)) acc.paused = (acc.paused ?? 0) + 1;
     if (isRunning(n, ctx)) acc.running++;
     else if (isUnread(n, ctx)) acc.unread++;
     else acc.idle++;

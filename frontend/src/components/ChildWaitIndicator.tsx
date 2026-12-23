@@ -38,7 +38,8 @@ export default function ChildWaitIndicator({ conversationId }: Props) {
             if (disposed || busy || document.hidden) return;
             busy = true;
             controller = new AbortController();
-            const timeout = window.setTimeout(() => controller?.abort(), 10000);
+            let timedOut = false;
+            const timeout = window.setTimeout(() => { timedOut = true; controller?.abort(); }, 30000);
             try {
                 const response = await fetch(
                     `/api/v1/chats/${encodeURIComponent(conversationId)}/supervisor/wait`,
@@ -54,8 +55,10 @@ export default function ChildWaitIndicator({ conversationId }: Props) {
                     setStatus({ conversationId, remaining: body.remaining, tree: parseTree(body.tree) });
                 }
             } catch {
-                // Do not present a stale count as current during a disconnect.
-                if (!disposed) setStatus(null);
+                // Do not present a stale count as current during a disconnect.  A
+                // server that is only slow (the request timed out) keeps the line and
+                // its Pause / Stop controls: that is when they are needed.
+                if (!disposed && !timedOut) setStatus(null);
             } finally {
                 window.clearTimeout(timeout);
                 busy = false;

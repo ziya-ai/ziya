@@ -230,7 +230,13 @@ and unfollowed.
 - **The sidebar row menu** (⋮) of a conversation with children has Pause
   children, Resume children and Stop children: the same three operations
   for that conversation, without opening it. The answer, or the reason
-  nothing was done, is shown as a toast.
+  nothing was done, is shown as a toast. The menu has a status line
+  ("Children: 9 running", "⏸ Children paused: 9"), puts the count on Pause
+  and Resume, and disables the one that does not apply; the row shows a
+  "⏸ N paused" chip (2026-12-20). The paused conversations come from `GET
+  /api/v1/supervisor/paused` (`paused_ids`), read on load, every 20 s and
+  after each action. Pause stays enabled when the browser knows of nothing
+  running: the server knows of queued children the browser does not.
 - A model has `chat_supervise` actions `pause_children`, `resume_children`
   and `stop_children` (children of a node only, when the user asks), and
   must be the node or in its tree. No tool deletes.
@@ -247,7 +253,7 @@ and `delete_branch` in `app/utils/spawn_supervisor.py`.
 | Restarts, reminders, wakes | none while paused | none, ever |
 | State | `paused`; its parent keeps waiting for it | `failed`, reason "stopped by …" |
 | Its parent | not resumed | resumed, once nothing else is owed, with a notice |
-| Children nobody waits on (`report=false`) | not paused; listed in `notPaused` | stopped |
+| Children nobody waits on (`report=false`, or resumed outside a tree after a restart) | turn cancelled and held as a tree of one (`_Root.paused`, `lone`); found from the records as Stop finds them (2026-12-20; before, Pause answered "nothing to pause" while they ran) | stopped; one held by a pause is dropped |
 | Undo | Resume, from that row or any level above | `retry` re-arms a stopped child |
 
 - **Resume** clears the hold. A turn the pause cut off is carried on by the

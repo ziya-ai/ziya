@@ -1,5 +1,5 @@
 import { listenMouseDrag } from '../utils/mouseDrag';
-import React, { useState, useCallback, useEffect, useLayoutEffect, memo, useRef, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useLayoutEffect, memo, useRef, useMemo, useSyncExternalStore } from 'react';
 import { anchoredScrollOffset, ChatListAnchor } from '../utils/chatListAnchor';
 import { FixedSizeList, ListProps as ReactWindowListProps } from 'react-window';
 import { message, Modal, Form, Spin, Input, Switch, Dropdown, Menu as AntMenu } from 'antd';
@@ -41,6 +41,10 @@ import {
   splitChildren, summarizeChildren, summarizeNodes, withChildFold,
 } from '../utils/chatTreeChildren';
 import { postTreeAction, stopChildrenQuestion } from '../utils/childTreeActions';
+import { childrenMenuState } from '../utils/childTreeActions';
+import {
+  getPausedConversations, refreshPausedConversations, subscribePausedConversations,
+} from '../utils/pausedConversations';
 import { spawnedDescendantIds } from '../utils/spawnedDescendants';
 import type { ChildFold, ChildFoldContext, ChildFolds, ChildSummary, LatestActivity } from '../utils/chatTreeChildren';
 import {
@@ -765,6 +769,19 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     </button>
                   </Tooltip>
                 )}
+                {/* Children held by Pause children / Pause all. */}
+                {!isFolder && childSummary && (childSummary.paused ?? 0) > 0 && (
+                  <Tooltip title="Child conversations under this one are paused. Resume children in the row menu carries them on.">
+                    <span data-testid="child-paused-chip" style={{
+                      marginLeft: 4, padding: '0 6px', flexShrink: 0, whiteSpace: 'nowrap',
+                      fontSize: 11, lineHeight: '16px', borderRadius: 9,
+                      background: isDarkMode ? '#3d3200' : '#fff8c5',
+                      color: isDarkMode ? '#e3b341' : '#9a6700',
+                    }}>
+                      ⏸ {childSummary.paused} paused
+                    </span>
+                  </Tooltip>
+                )}
                 {/* Collapsed folder: the descendants' status, so a chat that
                     finished, is processing, or has a run in flight is visible
                     without opening the folder.  Same vocabulary as the chat
@@ -1006,12 +1023,24 @@ const AntActionMenu = ({ isFolder, nodeId, onEdit, onDelete, onFork, onHandoff, 
         e.domEvent.stopPropagation();
         if (action === 'stop' && !window.confirm(stopChildrenQuestion(childSummary.total))) return;
         void postTreeAction(nodeId, 'children', action)
-          .then(r => (r.ok ? message.success(r.message) : message.info(r.message)));
+          .then(r => {
+            void refreshPausedConversations();
+            return r.ok ? message.success(r.message) : message.info(r.message);
+          });
       };
+      // What applies now: Resume only with something paused, Pause not when
+      // everything known is already paused (utils/childTreeActions).
+      const menuState = childrenMenuState(childSummary);
       items.push(
         { type: 'divider' as const },
-        { key: 'children-pause', label: 'Pause children', onClick: (e: any) => treeAction(e, 'pause') },
-        { key: 'children-resume', label: 'Resume children', onClick: (e: any) => treeAction(e, 'resume') },
+        ...(menuState.status ? [{
+          key: 'children-status', disabled: true,
+          label: <span data-testid="children-status" style={{
+            fontSize: 11, cursor: 'default', color: menuState.held ? '#9a6700' : undefined,
+          }}>{menuState.status}</span>,
+        }] : []),
+        { key: 'children-pause', label: menuState.pauseLabel, disabled: menuState.pauseDisabled, onClick: (e: any) => treeAction(e, 'pause') },
+        { key: 'children-resume', label: menuState.resumeLabel, disabled: menuState.resumeDisabled, onClick: (e: any) => treeAction(e, 'resume') },
         { key: 'children-stop', label: 'Stop children', danger: true, onClick: (e: any) => treeAction(e, 'stop') },
       );
       items.push({ type: 'divider' as const });
@@ -4103,12 +4132,13 @@ const MUIChatHistory = () => {
 
   // Virtualization: flatten visible tree nodes
   const expandedSet = useMemo(() => new Set(expandedNodes.map(String)), [expandedNodes]);
+  const pausedIds = useSyncExternalStore(subscribePausedConversations, getPausedConversations);
   const childFoldCtx = useMemo<ChildFoldContext>(() => {
     const activeIds = new Set<string>();
     streamingConversations.forEach(id => activeIds.add(id));
     runningTaskConversations.forEach(id => activeIds.add(id));
-    return { currentConversationId, activeIds };
-  }, [currentConversationId, streamingConversations, runningTaskConversations]);
+    return { currentConversationId, activeIds, pausedIds };
+  }, [currentConversationId, streamingConversations, runningTaskConversations, pausedIds]);
   const flatNodes = useMemo(
     () => flattenVisibleNodes(treeDataRef.current, expandedSet, 0, undefined,
       { folds: childFolds, ctx: childFoldCtx, expandedChains }),

@@ -694,9 +694,13 @@ async def _grace_cancel(turn: _Turn, delay: float) -> None:
 
 
 async def cancel_turn(conversation_id: str, reason: str = "stopped") -> bool:
-    """Explicit stop.  True if a running turn was cancelled."""
-    async with _lock:
-        turn = _turns.get(conversation_id)
+    """Explicit stop.  True if a running turn was cancelled.
+
+    Takes no lock and never suspends: it reads one dict entry on the loop's
+    thread.  Behind ``_lock`` each cancel queued after every turn that was
+    publishing a frame, so stopping a hundred children on a busy server
+    took one loop turn apiece (2026-12-21)."""
+    turn = _turns.get(conversation_id)
     if turn is None or turn.done or turn.task is None or turn.task.done():
         return False
     logger.info(f"📡 CHAT_TURN_RELAY: cancel ({reason}) for {conversation_id[:8]}")

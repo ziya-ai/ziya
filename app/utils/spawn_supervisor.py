@@ -171,6 +171,12 @@ class _Root:
     # running when the server was stopped, held here only to be resumed.
     # No completion check, and no closing note unless a restart was needed.
     lone: bool = False
+    # Held by "pause children" (pause_children): not followed until the
+    # pause is lifted.  ``pause_cut``: the pause cancelled its running turn,
+    # which is carried on when the pause is lifted.  Set on a conversation
+    # no tree was waiting on, which the pause holds as a tree of one.
+    paused: bool = False
+    pause_cut: bool = False
     # Children whose parent was resumed with their report in hand while
     # they were still working: id -> the join's _Child.  Followed until the
     # turn ends cleanly; the tree stays open meanwhile.
@@ -294,6 +300,7 @@ def _serialize(root_id: str) -> Dict[str, Any]:
             "outageAt": root.outage_at, "outageKind": root.outage_kind,
             "outageTold": root.outage_told, "authWait": root.auth_wait,
             "halted": root.halted, "lone": root.lone,
+            "paused": root.paused, "pauseCut": root.pause_cut,
             "addenda": root.addenda,
             "aftercare": [{
                 "id": cid, "title": c.title, "pokes": c.pokes, "probes": c.probes,
@@ -354,7 +361,8 @@ def _restore(state: Dict[str, Any]) -> None:
         failed=[f for f in (rs.get("failed") or []) if isinstance(f, dict)],
         outage_at=rs.get("outageAt"), outage_kind=str(rs.get("outageKind") or ""),
         outage_told=bool(rs.get("outageTold")), auth_wait=bool(rs.get("authWait")),
-        halted=str(rs.get("halted") or ""), lone=bool(rs.get("lone")))
+        halted=str(rs.get("halted") or ""), lone=bool(rs.get("lone")),
+        paused=bool(rs.get("paused")), pause_cut=bool(rs.get("pauseCut")))
     _roots[root_id].addenda = {
         str(pid): dict(batch) for pid, batch in (rs.get("addenda") or {}).items()
         if isinstance(batch, dict)}
@@ -1594,6 +1602,11 @@ async def _pass(now: float, active_ids: Callable[[], Any], wake: Any, poke: Any,
                 or root_id in set(active_ids()) or root_id in out["woken"]:
             root.since = None
             continue
+        if root.paused:
+            # Held (pause_children): not followed, restarted or closed
+            # until the pause is lifted.
+            root.since = None
+            continue
         if not root.resumed:
             await _close(root_id, "no child is waited on any more")
             out["closed"].append(root_id)
@@ -2132,6 +2145,24 @@ def _is_paused(conversation_id: str) -> bool:
     return bool(getattr(node, "paused", False))
 
 
+def paused_ids() -> List[str]:
+    """Every conversation this process holds paused: children of a join,
+    children followed after their report, conversations held as a tree of
+    one, and queued children a pause keeps from starting.  For the sidebar,
+    which marks a row whose children are paused.  In memory only; sorted."""
+    from app.utils import chat_spawn
+    from app.utils import spawn_join as sj
+    out: Set[str] = set()
+    for join in sj._joins.values():
+        out.update(cid for cid, c in join.children.items() if c.paused and not c.failed)
+    for root_id, root in _roots.items():
+        if root.paused:
+            out.add(root_id)
+        out.update(cid for cid, c in root.aftercare.items() if getattr(c, "paused", False))
+    out.update(cid for cid in chat_spawn._held if cid in chat_spawn._queue)
+    return sorted(out)
+
+
 def _under(node_id: str) -> List[Tuple[str, Any, Any]]:
     """Every conversation under ``node_id`` that this process knows of, at
     any depth, parents before their children: ``(id, join, node)``.
@@ -2293,6 +2324,22 @@ async def _default_stop_cancel(conversation_id: str) -> bool:
     return await chat_turn_relay.cancel_turn(conversation_id, STOP_REASON)
 
 
+async def _cancel_all(stop: Callable[[str], Awaitable[bool]], ids: List[str]) -> List[bool]:
+    """Cancel the turns of ``ids`` together; whether each had one running.
+    A cancel that raises counts as not cut."""
+    if not ids:
+        return []
+    results = await asyncio.gather(*(stop(nid) for nid in ids), return_exceptions=True)
+    out: List[bool] = []
+    for nid, r in zip(ids, results):
+        if isinstance(r, BaseException):
+            logger.warning(f"🧭 SUPERVISOR: could not cancel the turn of {nid[:8]}: {r!r}")
+            out.append(False)
+        else:
+            out.append(bool(r))
+    return out
+
+
 async def pause_children(conversation_id: str, *, caller: Optional[str] = None,
                          cancel: Optional[Callable[[str], Awaitable[bool]]] = None,
                          include_self: bool = False) -> Dict[str, Any]:
@@ -2315,23 +2362,73 @@ async def pause_children(conversation_id: str, *, caller: Optional[str] = None,
     under = _branch(cid, include_self)
     can = [(nid, node) for nid, _j, node in under
            if node is not None and not node.failed and node.after != "done"]
-    if not can:
-        raise ChildrenError("That conversation has no supervised child conversations still "
-                            "working; there is nothing to pause.")
+    # Children no join waits on (spawned without ``report``, or resumed
+    # outside any tree after a restart), with a turn running or queued.
+    # Stop reached them and pause did not: Pause answered "nothing to
+    # pause" on a parent whose children were all processing (2026-12-20).
+    # Also a child whose node is settled (given up on, stopped, or done
+    # after its report) and that has a turn running all the same: the tree
+    # shows it "running" (spawn_join.child_state reads the turn first), and
+    # it was neither in ``can`` nor counted here, so a parent whose children
+    # were all such answered "nothing to pause" (2026-12-21).
+    live = set(sj._default_active())
+    held_as_node = {nid for nid, _node in can}
+    loose = [nid for nid, _j, _node in under
+             if nid not in held_as_node and (nid in live or nid in chat_spawn._queue)]
     stop = cancel or _default_pause_cancel
     paused: List[str] = []
     cut: List[str] = []
-    for nid, node in can:
-        if node.paused:
-            continue
+    not_paused: List[str] = []
+    # What this process holds is marked and held first, with no await in
+    # between, and its turns are then cancelled together.  On a server busy
+    # with a hundred children every await waits for the loop and the record
+    # scan waits for a worker thread: done one child at a time, behind the
+    # scan, the pause took 19 s to reach the last child (2026-12-21).
+    fresh = [(nid, node) for nid, node in can if not node.paused]
+    for _nid, node in fresh:
         node.paused = True
-        chat_spawn.hold([nid])
+    chat_spawn.hold([nid for nid, _node in fresh])
+    for (nid, node), was_cut in zip(fresh, await _cancel_all(stop, [n for n, _x in fresh])):
         paused.append(nid)
-        if await stop(nid):
+        if was_cut:
             node.pause_cut = True
             cut.append(nid)
-    active = set(sj._default_active())
-    not_paused = [nid for nid, _j, node in under if node is None and nid in active]
+
+    async def cut_loose(ids: List[str]) -> None:
+        queued = {nid for nid in ids if nid in chat_spawn._queue}
+        chat_spawn.hold(ids)
+        for nid, was_cut in zip(ids, await _cancel_all(stop, ids)):
+            if was_cut:
+                # Held as a tree of one, as a turn cut off by a server stop
+                # is (note_shutdown): resume carries it on, nothing counted.
+                held = _roots.get(nid)
+                if held is None:
+                    held = _roots[nid] = _Root(nid, resumed=True, checked=True, lone=True)
+                held.paused, held.pause_cut, held.since = True, True, None
+                save(nid)
+                _log(nid, "paused_unwaited", node=nid, under=cid, caller=caller or "")
+                paused.append(nid)
+                cut.append(nid)
+            elif nid in queued:
+                paused.append(nid)
+            else:
+                chat_spawn.release([nid])
+                if nid in set(sj._default_active()):
+                    not_paused.append(nid)
+
+    await cut_loose(loose)
+    # Last, what only the records know: the scan runs on a worker thread.
+    more = [nid for nid, _j, _n in await _recorded_live(cid, under) if nid not in loose]
+    await cut_loose(more)
+    loose += more
+    if not can and not loose:
+        raise ChildrenError("No conversation under that one has a turn running or queued, "
+                            "and none is waited on; there is nothing to pause.")
+    if not paused and not_paused:
+        raise ChildrenError(f"{len(not_paused)} running conversation(s) under that one could "
+                            "not be paused: their turns did not stop. Stop them instead.")
+    if _auto or loose:
+        ensure_loop()                      # the passes carry them on after Resume
     for root_id in _saved_roots(cid, under):
         _log(root_id, "branch_paused" if include_self else "children_paused", node=cid,
              caller=caller or "", paused=len(paused),
@@ -2341,8 +2438,26 @@ async def pause_children(conversation_id: str, *, caller: Optional[str] = None,
                         "turn(s) were cut off and are carried on when the pause is lifted "
                         "(action 'resume_children'). Background jobs and Task Card runs they "
                         "started are left running."
-                        + (f" {len(not_paused)} running child(ren) nobody is waiting on "
-                           "cannot be paused; stop them instead." if not_paused else ""))}
+                        + (f" {len(not_paused)} running child(ren) could not be paused "
+                           "(their turns did not stop); stop them instead."
+                           if not_paused else ""))}
+
+
+async def _paused_unwaited(node_id: str, under: List[Tuple[str, Any, Any]]) -> List[str]:
+    """Conversations under ``node_id`` that a pause holds as a tree of
+    their own (``_Root.paused``).  Their turns are not running, so they are
+    found from what is in memory and from the records."""
+    ids = [nid for nid, _j, _n in under]
+    try:
+        ids += await asyncio.to_thread(_record_descendants, node_id)
+    except Exception as exc:  # noqa: BLE001 -- what memory holds is still found
+        logger.debug(f"🧭 SUPERVISOR: could not read the children of {node_id[:8]}: {exc!r}")
+    out: List[str] = []
+    for nid in ids:
+        root = _roots.get(nid)
+        if root is not None and root.paused and nid not in out:
+            out.append(nid)
+    return out
 
 
 async def resume_children(conversation_id: str, *, caller: Optional[str] = None,
@@ -2361,9 +2476,18 @@ async def resume_children(conversation_id: str, *, caller: Optional[str] = None,
         if node is not None and node.paused:
             node.paused, node.since = False, None
             resumed.append(nid)
+    for nid in await _paused_unwaited(cid, under):
+        held = _roots[nid]
+        held.paused, held.since = False, None
+        save(nid)
+        _log(nid, "resumed_unwaited", node=nid, under=cid, caller=caller or "")
+        resumed.append(nid)
+    held_queued = [nid for nid, _j, _node in under if nid in chat_spawn._held]
     chat_spawn.release([nid for nid, _j, _n in under])
+    resumed += [nid for nid in held_queued if nid not in resumed]
     if not resumed:
         raise ChildrenError("No child conversation under that one is paused.")
+    ensure_loop()
     for root_id in _saved_roots(cid, under):
         _log(root_id, "branch_resumed" if include_self else "children_resumed", node=cid,
              caller=caller or "", resumed=len(resumed))
@@ -2394,6 +2518,18 @@ async def stop_children(conversation_id: str, *, caller: Optional[str] = None,
     _check_caller(caller, cid)
     under = _branch(cid, include_self)
     under = under + await _recorded_live(cid, under)
+    # Children a pause holds as trees of their own are stopped for good:
+    # the hold is dropped and nothing carries their turn on.
+    known = {nid for nid, _j, _n in under}
+    for nid in await _paused_unwaited(cid, under):
+        held = _roots[nid]
+        held.paused = held.pause_cut = False
+        if held.lone:
+            await _close(nid, "stopped while paused")
+        else:
+            save(nid)
+        if nid not in known:
+            under.append((nid, None, None))
     if not under:
         raise ChildrenError("That conversation has no child conversations running, queued "
                             "or waited on in this server; there is nothing to stop.")

@@ -258,3 +258,26 @@ test('a paused tree says so, offers Resume, and shows a refusal', async () => {
     expect(posted()).toEqual(['/api/v1/chats/parent/supervisor/children/resume']);
     expect(screen.getByRole('alert')).toHaveTextContent('No child conversation under that one is paused.');
 });
+
+test('a status request that times out keeps the line and its controls', async () => {
+    // Asked for 2026-12-21: on an overloaded server the status call is slow,
+    // and that is when Pause all and Stop all are needed.
+    render(<ChildWaitIndicator conversationId="parent" />);
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for 3 children');
+    // The next poll never answers until its own timeout aborts it.
+    (fetch as jest.Mock).mockImplementation((_url: string, opts: any) => new Promise((_res, rej) => {
+        opts.signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')));
+    }));
+    await act(async () => { jest.advanceTimersByTime(4000); });      // the poll starts
+    await act(async () => { jest.advanceTimersByTime(29000); });     // still waiting
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for 3 children');
+    await act(async () => { jest.advanceTimersByTime(1500); });      // it times out
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for 3 children');
+    // Positive control: the timeout ran and polling goes on.
+    (fetch as jest.Mock).mockResolvedValue(reply('parent', 1));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for 1 child');
+});

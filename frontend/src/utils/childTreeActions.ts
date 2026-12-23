@@ -25,6 +25,41 @@ export function stopChildrenQuestion(total: number): string {
     + 'Their turns are cancelled and they are not restarted.';
 }
 
+export interface ChildrenMenuState {
+  /** One line above the items; '' when nothing runs and nothing is paused. */
+  status: string;
+  /** Every known child under the row is paused. */
+  held: boolean;
+  pauseLabel: string;
+  pauseDisabled: boolean;
+  resumeLabel: string;
+  resumeDisabled: boolean;
+}
+
+/**
+ * Labels and disabled state of Pause / Resume children for a row.  The menu
+ * listed both the same way whatever the state (reported 2026-12-20).
+ * Resume does not apply when nothing is paused.  Pause does not apply when
+ * children are paused and none runs; with neither known it is left to the
+ * server, which knows of queued children the browser does not.
+ */
+export function childrenMenuState(
+  summary: { running: number; paused?: number },
+): ChildrenMenuState {
+  const running = summary.running || 0;
+  const paused = summary.paused || 0;
+  const status = running && paused ? `Children: ${running} running, ${paused} paused`
+    : paused ? `⏸ Children paused: ${paused}`
+      : running ? `Children: ${running} running` : '';
+  return {
+    status, held: paused > 0 && running === 0,
+    pauseLabel: running ? `⏸ Pause children (${running})` : '⏸ Pause children',
+    pauseDisabled: paused > 0 && running === 0,
+    resumeLabel: paused ? `▶ Resume children (${paused})` : '▶ Resume children',
+    resumeDisabled: paused === 0,
+  };
+}
+
 /** Never throws: a refusal or a failed request comes back as ok=false. */
 export async function postTreeAction(
   conversationId: string, scope: TreeScope, action: TreeAction,

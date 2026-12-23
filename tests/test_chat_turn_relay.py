@@ -458,3 +458,28 @@ class TestLazyImportsResolve:
             for alias in node.names:
                 assert hasattr(mod, alias.name), (
                     f"line {node.lineno}: {node.module} has no attribute {alias.name!r}")
+
+
+@pytest.mark.asyncio
+async def test_cancel_turn_does_not_wait_for_the_relay_lock():
+    """Stopping many children on a busy server: each cancel used to queue
+    behind every turn publishing a frame (2026-12-21)."""
+    import asyncio as _asyncio
+    relay._reset_for_tests()
+    gate = _asyncio.Event()
+
+    async def src():
+        yield 'data: {"content": "x"}\n\n'
+        await gate.wait()
+
+    await relay.start_turn("lock-free", src())
+    await _asyncio.sleep(0.05)
+    async with relay._lock:
+        assert await _asyncio.wait_for(relay.cancel_turn("lock-free"), 1) is True
+    for _ in range(50):
+        if not relay.active_conversation_ids():
+            break
+        await _asyncio.sleep(0.02)
+    assert relay.active_conversation_ids() == []
+    assert relay.status("lock-free")["end_reason"] == "stopped"
+    relay._reset_for_tests()
