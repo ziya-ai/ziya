@@ -96,7 +96,7 @@ export async function timedFetchJson<T>(
         // Our abort surfaces as a DOMException indistinguishable from a
         // caller-initiated one, so the flag — not the error — decides.
         if (timedOut) {
-            void diagnoseTimeout(label);
+            void diagnoseTimeout(label, undefined, url);
             throw new SyncTimeoutError(label, timeoutMs);
         }
         throw e;
@@ -126,7 +126,7 @@ export async function timedFetchOk(
         return { ok: res.ok, status: res.status };
     } catch (e) {
         if (timedOut) {
-            void diagnoseTimeout(label);
+            void diagnoseTimeout(label, undefined, url);
             throw new SyncTimeoutError(label, timeoutMs);
         }
         throw e;
@@ -172,9 +172,15 @@ async function probe(url: string, probeMs: number): Promise<number | null> {
 /**
  * After a sync timeout: one line saying which resource did not answer.
  * At most once per DIAGNOSIS_INTERVAL_MS; resolves to the line, or null
- * when skipped.  Never throws.
+ * when skipped.  Never throws.  `url` is the request that timed out.
+ *
+ * The probes run after the deadline, so a server that was paused for the
+ * whole wait (a long garbage collection holds the GIL for the process)
+ * and has since recovered answers them at once.  That is not proof of a
+ * slow handler, and when the timed-out request IS a probe URL it is proof
+ * of the opposite (2026-12-22: "Running turns handler itself is slow").
  */
-export async function diagnoseTimeout(label: string, probeMs = 5000): Promise<string | null> {
+export async function diagnoseTimeout(label: string, probeMs = 5000, url?: string): Promise<string | null> {
     const now = Date.now();
     if (now - lastDiagnosisAt < DIAGNOSIS_INTERVAL_MS) return null;
     lastDiagnosisAt = now;
@@ -189,9 +195,17 @@ export async function diagnoseTimeout(label: string, probeMs = 5000): Promise<st
         } else if (poolMs === null) {
             verdict = `the event loop answers (${loopMs}ms) but a plain route does not within `
                 + `${probeMs}ms: the server's sync-route thread pool is full`;
+        } else if (url !== undefined && [LOOP_PROBE_URL, POOL_PROBE_URL].includes(url.split('?')[0])) {
+            const sameMs = url.split('?')[0] === LOOP_PROBE_URL ? loopMs : poolMs;
+            verdict = `the same request now answers in ${sameMs}ms (event loop ${loopMs}ms, plain `
+                + `route ${poolMs}ms): the server was paused while it waited and has recovered, `
+                + `so the ${label} handler is not what was slow. A long garbage collection `
+                + 'pauses the whole process; see ~/.ziya/logs/stalls.log';
         } else {
-            verdict = `the server answers (event loop ${loopMs}ms, plain route ${poolMs}ms): `
-                + `the ${label} handler itself is slow`;
+            verdict = `the server answers now (event loop ${loopMs}ms, plain route ${poolMs}ms): `
+                + `the ${label} handler itself is slow, or the server was paused while the `
+                + 'request waited and has recovered (a long garbage collection; see '
+                + '~/.ziya/logs/stalls.log)';
         }
         const line = `⏱️ SYNC_TIMEOUT_DIAGNOSIS[${label}]: ${verdict}`;
         console.warn(line);

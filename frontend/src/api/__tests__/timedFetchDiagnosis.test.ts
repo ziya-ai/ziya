@@ -68,6 +68,39 @@ describe('the three conditions get three different lines', () => {
   });
 });
 
+describe('a pause the server has recovered from is not blamed on the handler', () => {
+  // 2026-12-22: "Running turns" (GET /api/chat/turns/active) timed out at
+  // 10 s during an 11.5 s garbage collection, and the diagnosis said that
+  // handler was slow, although the same URL, the loop probe, answered in
+  // 174 ms right after.
+  it('the timed-out request is the loop probe: the server was paused', async () => {
+    // Paused for the request itself, recovered by the time the probes run.
+    let first = true;
+    const mock = jest.fn((url: string, init?: RequestInit) => {
+      if (first) { first = false; return hangs(init); }
+      return url === LOOP_PROBE_URL || url === POOL_PROBE_URL ? answers() : hangs(init);
+    });
+    global.fetch = mock as unknown as typeof fetch;
+    await expect(timedFetchJson(LOOP_PROBE_URL, {}, 20, 'Running turns'))
+      .rejects.toBeInstanceOf(SyncTimeoutError);
+    await new Promise(r => setTimeout(r, 20));               // the probes settle
+    expect(mock.mock.calls.map(c => c[0])).toContain(POOL_PROBE_URL);   // control: it probed
+    const line = warn.mock.calls.map(c => String(c[0]))
+      .find(l => l.includes('SYNC_TIMEOUT_DIAGNOSIS[Running turns]'));
+    expect(line).toBeDefined();
+    expect(line).toContain('the same request now answers');
+    expect(line).toContain('server was paused');
+    expect(line).not.toContain('handler itself is slow');
+  });
+
+  it('another request: a slow handler is named, and so is a recovered pause', async () => {
+    serverWhere({ loop: true, pool: true });
+    const line = await diagnoseTimeout('getChat', 30, '/api/v1/projects/p/chats/c');
+    expect(line).toContain('the getChat handler itself is slow');
+    expect(line).toContain('garbage collection');
+  });
+});
+
 describe('rate limit', () => {
   it('one diagnosis per interval', async () => {
     const mock = serverWhere({ loop: true, pool: true });
