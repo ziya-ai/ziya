@@ -170,6 +170,57 @@ export function computeLegendLabelLimitPx(opts: LegendLabelLimitOptions): number
   return Math.max(Math.min(longest, room), floor, 1);
 }
 
+export interface AuthoredLegendFit {
+  /** The author's labelLimit (0 = never truncate), or null when none is set. */
+  labelLimit: number | null;
+  /** Label font size the legend will be drawn in. */
+  fontPx: number;
+  orient: string;
+  /** Columns a label shares the legend's width with. */
+  columns: number;
+}
+
+/**
+ * What the author set for one legend, in Vega-Lite's precedence: the
+ * channel's own `legend`, then `config.legend`.  A fitting pass that reads
+ * only the channel treats a config-level labelLimit as absent and writes its
+ * own over it, and measures labels at the default 10px when the config asks
+ * for 18px (reported 2026-12-19).  `direction: 'vertical'` is one label per
+ * row whatever `columns` says.
+ */
+export function resolveAuthoredLegendFit(channelLegend: unknown, configLegend: unknown): AuthoredLegendFit {
+  const obj = (v: unknown): Record<string, any> =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : {};
+  const ch = obj(channelLegend);
+  const cfg = obj(configLegend);
+  const pick = (k: string) => (ch[k] !== undefined ? ch[k] : cfg[k]);
+  const limit = pick('labelLimit');
+  const font = pick('labelFontSize');
+  const orient = pick('orient');
+  const columns = pick('columns');
+  return {
+    labelLimit: typeof limit === 'number' && limit >= 0 ? limit : null,
+    fontPx: typeof font === 'number' && font > 0 ? font : VEGA_LEGEND_LABEL_FONT_PX,
+    orient: typeof orient === 'string' && orient ? orient : 'right',
+    columns: pick('direction') === 'vertical'
+      ? 1 : (typeof columns === 'number' && columns > 0 ? columns : 1),
+  };
+}
+
+/**
+ * Pane width to fit text to when the live container was not measured.  The
+ * plugin's fallback is a 400px floor, which is not a width: the headless
+ * render page reports no container width and then draws the chart across a
+ * 1280px viewport.  The viewport is the widest the pane can be.
+ */
+export function unmeasuredPaneWidthPx(fallbackPx: number): number {
+  let viewport = 0;
+  try {
+    if (typeof document !== 'undefined') viewport = document.documentElement?.clientWidth || 0;
+  } catch { viewport = 0; }
+  return Math.max(fallbackPx, viewport);
+}
+
 /**
  * Width to wrap a chart title to: the wider of a MEASURED pane (less its
  * gutter) and the chart's own width plus its y-axis.  A composite keeps its

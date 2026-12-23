@@ -17,7 +17,7 @@ import {
   transposeLongLabelBarChart,
 } from './vegaLayerDefaults';
 import { computeTextOverflow, growPadding } from './vegaTextOverflow';
-import { applyDefaultChartFont, computeLegendLabelLimitPx, titleWrapWidthPx, wrapSpecTitles, VEGA_DEFAULT_LEGEND_LABEL_LIMIT } from './vegaTextFit';
+import { applyDefaultChartFont, computeLegendLabelLimitPx, resolveAuthoredLegendFit, titleWrapWidthPx, unmeasuredPaneWidthPx, wrapSpecTitles, VEGA_DEFAULT_LEGEND_LABEL_LIMIT } from './vegaTextFit';
 import { hoistFacetColumns, sinkFacetCellSize, isFacetedSpec } from './vegaFacetLayout';
 import { applyFacetCellWidth, calibrateFacetView } from './vegaFacetFit';
 import { isDiagramDefinitionComplete } from '../../utils/diagramUtils';
@@ -5541,6 +5541,12 @@ export const vegaLitePlugin: D3RenderPlugin = {
       const fitWidthPx = typeof spec.containerWidth === 'number' && spec.containerWidth > 0
         ? spec.containerWidth
         : availableWidth + 40;
+      // Legend labels: with no measured pane, the 400px floor above cut
+      // labels of a chart that was then drawn 1248px wide (headless render
+      // page).  Use the viewport instead; a measured pane is unchanged.
+      const legendFitWidthPx = typeof spec.containerWidth === 'number' && spec.containerWidth > 0
+        ? spec.containerWidth
+        : unmeasuredPaneWidthPx(fitWidthPx);
 
       // Pre-render legend optimization - configure legends to wrap based on estimated size
       const optimizeLegendLayout = (spec: any) => {
@@ -5592,15 +5598,19 @@ export const vegaLitePlugin: D3RenderPlugin = {
           const disambiguationPx = computeLegendLabelLimit(labelStrs);
           const authoredLegend = encoding[channel].legend && typeof encoding[channel].legend === 'object'
             ? encoding[channel].legend : {};
-          const authoredLabelLimit = typeof authoredLegend.labelLimit === 'number';
+          // config.legend applies to every legend that does not override it:
+          // an authored limit there is the author's, and its font size is the
+          // one the labels are measured in.
+          const authoredFit = resolveAuthoredLegendFit(authoredLegend, spec.config?.legend);
+          const authoredLabelLimit = authoredFit.labelLimit !== null;
           const fitLabelLimit = (orient: string, columns: number): number => {
-            if (authoredLabelLimit) return authoredLegend.labelLimit;
+            if (authoredFit.labelLimit !== null) return authoredFit.labelLimit;
             // Generated / transform-derived data: strings unknown, keep the
             // prefix-safe fallback.
             if (labelStrs.length === 0) return disambiguationPx;
             return computeLegendLabelLimitPx({
-              labels: labelStrs, containerWidthPx: fitWidthPx,
-              orient, columns, floorPx: disambiguationPx,
+              labels: labelStrs, containerWidthPx: legendFitWidthPx,
+              orient, columns, floorPx: disambiguationPx, fontPx: authoredFit.fontPx,
             });
           };
 
@@ -5648,13 +5658,10 @@ export const vegaLitePlugin: D3RenderPlugin = {
             // at its fixed 160px default. Lift that to what the labels need,
             // bounded by the pane. Left byte-unchanged when the default already
             // suffices, so short-labelled legends are untouched.
-            const orient = typeof authoredLegend.orient === 'string' ? authoredLegend.orient : 'right';
-            const columns = typeof authoredLegend.columns === 'number' && authoredLegend.columns > 0
-              ? authoredLegend.columns : 1;
-            const limit = fitLabelLimit(orient, columns);
+            const limit = fitLabelLimit(authoredFit.orient, authoredFit.columns);
             if (limit > VEGA_DEFAULT_LEGEND_LABEL_LIMIT) {
               encoding[channel].legend = { ...authoredLegend, labelLimit: limit };
-              console.info(`🔧 LEGEND-FIT: ${channel} "${fieldName}" labelLimit ${VEGA_DEFAULT_LEGEND_LABEL_LIMIT} -> ${limit} (orient=${orient}, pane=${fitWidthPx}px)`);
+              console.info(`🔧 LEGEND-FIT: ${channel} "${fieldName}" labelLimit ${VEGA_DEFAULT_LEGEND_LABEL_LIMIT} -> ${limit} (orient=${authoredFit.orient}, pane=${legendFitWidthPx}px)`);
             }
           }
         };
