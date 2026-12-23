@@ -27,6 +27,7 @@ import {
   OrbitSpec,
   SceneRoute,
 } from './orbitMath';
+import { fitCameraAltitude, ORBIT_MAX_CAM_ALT } from './orbitCamera';
 
 /** Same file plotlyPlugin's PLOTLY_TOPOJSON_URL resolves for scope "world". */
 export const ORBIT_COUNTRIES_URL = '/static/topojson/world_110m.json';
@@ -187,11 +188,13 @@ export const orbitPlugin: D3RenderPlugin = {
     const height = Math.round(Math.min(1200, Math.max(240, finiteOr(spec.height, ORBIT_DEFAULT_HEIGHT))));
     const labelScale = Math.min(3, Math.max(0.5, finiteOr(spec.labelScale, 1)));
     const view = spec.view || {};
-    // Back the camera off to fit the farthest object (GEO at 5.6 radii, the
-    // Moon at ~60).  globe.gl's controls stop at 100 radii from the centre.
-    const fitAltitude = Math.min(99, Math.max(DEFAULT_CAM_ALT, (scene.farthestAlt + 1) * 1.6));
+    const viewLat = finiteOr(view.lat, scene.center.lat);
+    const viewLng = finiteOr(view.lon ?? view.lng, scene.center.lng);
+    const explicitAlt = finiteOr(view.altitude, NaN);
     // Current camera altitude; label and body sizes follow it (onZoom below).
-    let camAlt = Math.min(99, finiteOr(view.altitude, fitAltitude));
+    // An altitude in the spec is used as given (a close-up may leave objects
+    // out on purpose); without one it is fitted once the width is known.
+    let camAlt = Number.isFinite(explicitAlt) ? Math.min(ORBIT_MAX_CAM_ALT, explicitAlt) : DEFAULT_CAM_ALT;
 
     container.innerHTML = '';
     const wrap = styled('div', `width:100%;box-sizing:border-box;background:${theme.background};color:${theme.text};border-radius:6px;overflow:hidden;`);
@@ -214,6 +217,12 @@ export const orbitPlugin: D3RenderPlugin = {
     footer.append(clock, cellInfo);
     wrap.append(host, footer, routeBox, warn);
     container.appendChild(wrap);
+    if (!Number.isFinite(explicitAlt)) {
+      // Back off until every drawn object, whole orbits included, is in frame.
+      const aspect = (host.clientWidth || container.clientWidth || 800) / height;
+      camAlt = fitCameraAltitude(scene, viewLat, viewLng,
+        { aspect, minAltitude: DEFAULT_CAM_ALT, maxAltitude: ORBIT_MAX_CAM_ALT });
+    }
 
     const loadWarnings: string[] = [];
     const [globeModule, countries, THREE] = await Promise.all([
@@ -344,8 +353,8 @@ export const orbitPlugin: D3RenderPlugin = {
       // camera() unavailable in this globe.gl release; the default far plane stands
     }
     globe.pointOfView({
-      lat: finiteOr(view.lat, scene.center.lat),
-      lng: finiteOr(view.lon ?? view.lng, scene.center.lng),
+      lat: viewLat,
+      lng: viewLng,
       altitude: camAlt,
     }, 0);
 

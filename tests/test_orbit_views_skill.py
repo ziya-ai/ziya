@@ -141,6 +141,27 @@ def test_elements_recipe_covers_geo_meo_and_heo():
                for s in spec["satellites"])
 
 
+def test_recipes_that_show_their_whole_scene_leave_the_altitude_to_the_fit():
+    # A given view.altitude is used as is, and globe.gl's 50 deg field of view
+    # needs more distance than "farthest object + margin": measured, altitude 11
+    # left the Molniya apogee (7.3 Earth radii from the centre) out of frame,
+    # and altitudes 7 and 6 put the GEO relays off-screen.  These recipes omit
+    # it so the renderer fits the camera (orbitCamera.test.ts checks the frame).
+    by_title = {r.get("title"): r for r in _recipes()}
+    for title in ("GEO slot, a GPS-shell orbit and a Molniya orbit",
+                  "Downlink, relay crosslink, backhaul",
+                  "Seattle to London: fibre against a GEO relay"):
+        assert title in by_title, title
+        assert "altitude" not in by_title[title].get("view", {}), title
+
+
+def test_plugin_fits_the_camera_to_the_whole_scene():
+    plugin = _read("frontend/src/plugins/d3/orbitPlugin.ts")
+    assert "fitCameraAltitude(scene" in plugin
+    assert "farthestAlt + 1) * 1.6" not in plugin
+    assert "export function fitCameraAltitude(" in _read("frontend/src/plugins/d3/orbitCamera.ts")
+
+
 def test_lagrange_recipe_draws_the_moon_and_links_to_a_point():
     spec = _by("bodies")
     assert spec["bodies"]["moon"] is True
@@ -179,7 +200,8 @@ def test_sources_are_generic_and_wired():
     assert "from './orbitSources'" in math and "export function assignCells(" in math
     plugin = _read("frontend/src/plugins/d3/orbitPlugin.ts")
     assert "const preparedCells = prepareCells(spec);" in plugin
-    assert "objectsData" in plugin and "farthestAlt" in plugin
+    # The camera fit reads the whole scene (orbitCamera), not farthestAlt alone.
+    assert "objectsData" in plugin and "fitCameraAltitude(scene" in plugin
 
 
 def test_skill_documents_label_scale_and_blocked_links():
