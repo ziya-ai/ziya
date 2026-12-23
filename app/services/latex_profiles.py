@@ -940,7 +940,7 @@ PROFILES: dict[str, LatexProfile] = {
         # ``roof`` -- the triangle over an elided constituent -- is the single
         # strongest reason to prefer forest over graphviz for a syntax tree, and
         # it lives in forest-lib-linguistics, which forest does NOT auto-load.
-        # Without this line ``[NP, roof [...]]`` dies in pgfkeys with "I do not
+        # Without this line ``[NP [the dog, roof]]`` dies in pgfkeys with "I do not
         # know the key '/tikz/roof'".  ``edges`` supplies forked/folder edges,
         # the other notation-specific idiom (verified not to alter the default
         # rendering of a plain tree).  Both libraries ship inside the forest

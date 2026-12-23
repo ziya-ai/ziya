@@ -223,6 +223,6 @@ def test_forest_roof_renders():
     if latex_renderer.missing_for_profile(PROFILES["forest"]):
         pytest.skip("forest not installed")
     res = latex_renderer.render(
-        "forest", "[IP [DP [she]] [VP [V [read]] [DP, roof [the long report]]]]",
+        "forest", "[IP [DP [she]] [VP [V [read]] [DP [the long report, roof]]]]",
         fmt="png", use_cache=False)
     assert res.ok, f"{res.error_kind}: {res.error}"

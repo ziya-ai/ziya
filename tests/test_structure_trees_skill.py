@@ -209,6 +209,30 @@ class TestNoDeadGuidance:
             "to use forest for a syntax tree"
         )
 
+    def test_roof_is_not_taught_on_a_phrase_node(self, skill):
+        """``roof`` belongs on the child the triangle covers, not on the phrase.
+
+        ``[NP, roof [the big dog]]`` compiles, so a compile test cannot see the
+        defect: forest draws the triangle on NP's own edge, spanning from VP
+        down to NP, with the words hanging below on a plain edge.  Verified by
+        render 2026-12-14.
+        """
+        prompt = skill["prompt"]
+        m = re.search(r"\[[^\[\]]*,\s*roof\s*\[", prompt)
+        assert not m, (
+            f"skill teaches roof as an option on a node with children "
+            f"({m.group(0)!r}...); that draws the triangle above the phrase "
+            f"label instead of over the words. Write [NP [the big dog, roof]]."
+        )
+
+    def test_roof_example_puts_roof_on_the_terminal_child(self, skill):
+        """Positive counterpart: the example must exist, in the working form."""
+        prompt = skill["prompt"]
+        assert re.search(r"\[[^\[\],]+,\s*roof\s*\]", prompt), (
+            "skill has no roof example of the form [NP [the big dog, roof]] "
+            "(roof on the terminal child)"
+        )
+
     def test_warns_against_a_model_supplied_displayproof(self, skill):
         """The wrap emits \\DisplayProof; a second one aborts.
 

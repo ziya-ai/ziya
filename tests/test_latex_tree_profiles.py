@@ -41,7 +41,7 @@ What is asserted, and why each assertion is load-bearing:
   * FOREST LIBRARIES.  ``roof`` -- the triangle over an elided constituent, and
     the single strongest reason to prefer forest over graphviz for syntax
     trees -- lives in ``forest-lib-linguistics``, which forest does not
-    auto-load.  Without it ``[NP, roof [...]]`` dies in pgfkeys with "I do not
+    auto-load.  Without it ``[NP [the big dog, roof]]`` dies in pgfkeys with "I do not
     know the key '/tikz/roof'".
 
   * XCOLOR ORDERING (D-004).  xcolor is a once-only package: whoever loads it
@@ -220,7 +220,9 @@ def test_bussproofs_abbreviations_and_amsmath_compile():
 @needs_linguistics
 def test_forest_roof_compiles():
     """``roof`` is in forest-lib-linguistics, which forest does not auto-load."""
-    body = "[S [NP, roof [the big dog]] [VP [barks]]]"
+    # roof goes on the terminal child; on NP itself it compiles but draws the
+    # triangle above NP (test_structure_trees_skill guards the skill text).
+    body = "[S [NP [the big dog, roof]] [VP [barks]]]"
     _assert_rendered(_render("forest", body), "forest tree with a roof")
 
 
