@@ -488,6 +488,10 @@ def main(argv=None):
     bt.add_argument("--ledger", required=True, help="ledger holding entry_index")
     bt.add_argument("--triage-dir", required=True)
     bt.add_argument("--size", type=int, default=15)
+    bt.add_argument("--shared-open-entries", action="store_true",
+                    help="put open_entries once at the top level instead of in "
+                         "every batch (the list is identical per batch; 132 "
+                         "entries x 14 batches was 373 KB of a 400 KB payload)")
     args = ap.parse_args(argv)
 
     root = repo_root(args.root)
@@ -519,10 +523,14 @@ def main(argv=None):
                          for e in entries
                          if isinstance(e, dict) and e.get("entry_id") not in done_ids]
                         if isinstance(entries, list) else None)
+        shared = bool(args.shared_open_entries)
         batches = build_batches(unclaimed, triaged, max(1, args.size),
-                                open_entries=open_entries,
+                                open_entries=None if shared else open_entries,
                                 untracked=index.get("untracked"), root=root)
-        json.dump({"batches": batches,
+        out = {"batches": batches}
+        if shared:
+            out["open_entries"] = list(open_entries or [])
+        json.dump({**out,
                    "pending": sum(len(b["paths"]) for b in batches),
                    "triaged": len([p for p in unclaimed if p in triaged]),
                    # Re-batched because their earlier verdict excluded a

@@ -137,6 +137,45 @@ class TestBuildPartValidation:
         assert part is None
         assert "serializable" in err
 
+    def test_data_part_from_file_is_the_file_verbatim(self, project_root):
+        """Run cli-2a99ceb80596: a model retyping a script's JSON invented
+        paths under real batch ids.  The file must arrive unmodified."""
+        payload = {"batches": [{"id": "a1", "paths": ["x.py"], "facts": {"x.py": {}}}]}
+        (project_root / "out.json").write_text(json.dumps(payload, indent=1))
+        part, err = build_part(name="unclaimed", part_type="data", data_file="out.json")
+        assert err is None, err
+        assert part["data"] == payload
+        assert part["data_file"] == str((project_root / "out.json").resolve())
+
+    def test_data_file_refuses_ambiguity_non_objects_and_outside_paths(self, project_root, tmp_path):
+        (project_root / "list.json").write_text("[1, 2]")
+        (project_root / "ok.json").write_text("{}")
+        (tmp_path / "outside.json").write_text("{}")
+        assert "not both" in build_part(name="d", part_type="data", data={"a": 1},
+                                        data_file="ok.json")[1]
+        assert "JSON object" in build_part(name="d", part_type="data", data_file="list.json")[1]
+        assert "outside the project root" in build_part(
+            name="d", part_type="data", data_file=str(tmp_path / "outside.json"))[1]
+        assert "not found" in build_part(name="d", part_type="data", data_file="none.json")[1]
+
+    def test_data_file_still_obeys_the_size_cap(self, project_root):
+        from app.utils.task_artifacts import MAX_DATA_CHARS
+        (project_root / "big.json").write_text(json.dumps({"x": "y" * MAX_DATA_CHARS}))
+        part, err = build_part(name="d", part_type="data", data_file="big.json")
+        assert part is None and "too large" in err
+
+    def test_tool_passes_data_file_to_the_part(self, project_root, collector):
+        """The seam: the tool's new argument must reach build_part."""
+        import asyncio
+        from app.mcp.tools.emit_artifact import EmitArtifactTool
+        (project_root / "out.json").write_text(json.dumps({"batches": [{"id": "a"}]}))
+        res = asyncio.run(EmitArtifactTool().execute(
+            name="unclaimed", part_type="data", data_file="out.json"))
+        assert not res["content"][0]["text"].startswith("Error"), res
+        parts = finish_artifact_collection(collector)
+        assert parts[-1]["name"] == "unclaimed"
+        assert parts[-1]["data"] == {"batches": [{"id": "a"}]}
+
     def test_invalid_part_type(self):
         part, err = build_part(name="x", part_type="image")
         assert part is None

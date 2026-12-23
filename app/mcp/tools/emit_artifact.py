@@ -58,6 +58,15 @@ class EmitArtifactInput(BaseModel):
     data: Optional[Dict[str, Any]] = Field(
         default=None, description="JSON object for part_type='data'.",
     )
+    data_file: Optional[str] = Field(
+        default=None,
+        description=(
+            "For part_type='data': path of a JSON file holding the object, "
+            "read as-is. Use it whenever the object is a tool's or script's "
+            "output: redirect the output to a file and name the file here "
+            "instead of retyping the JSON into 'data'."
+        ),
+    )
     diagram: Optional[Dict[str, Any]] = Field(
         default=None,
         description=(
@@ -177,6 +186,7 @@ class EmitArtifactTool(BaseMCPTool):
             text=kwargs.get("text"),
             file_path=kwargs.get("file_path"),
             data=kwargs.get("data"),
+            data_file=kwargs.get("data_file"),
             group=group, label=label, seq=seq,
             from_run=from_run,
         )

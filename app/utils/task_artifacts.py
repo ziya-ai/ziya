@@ -707,6 +707,7 @@ def build_part(
     text: Optional[str] = None,
     file_path: Optional[str] = None,
     data: Optional[Dict[str, Any]] = None,
+    data_file: Optional[str] = None,
     group: Optional[str] = None,
     label: Optional[str] = None,
     seq: Optional[int] = None,
@@ -750,6 +751,26 @@ def build_part(
         part["text"] = text
 
     elif part_type == "data":
+        if data_file is not None:
+            # A tool's or script's JSON output is read here rather than
+            # retyped by the model.  Retyping a 400 KB batch list over the
+            # 100 KB cap made run cli-2a99ceb80596 emit plausible batches
+            # with real ids and invented paths, and the schema accepted them.
+            if data is not None:
+                return None, "give 'data' or 'data_file', not both"
+            abs_path, _, err = _validate_file_path(data_file)
+            if err:
+                return None, err
+            try:
+                data = json.loads(Path(abs_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                return None, f"'data_file' {data_file!r} is not readable JSON: {e}"
+            if not isinstance(data, dict):
+                return None, (
+                    f"'data_file' {data_file!r} must hold a JSON object, "
+                    f"not {type(data).__name__}"
+                )
+            part["data_file"] = abs_path
         if not isinstance(data, dict):
             return None, "part_type 'data' requires a JSON object 'data' value"
         try:

@@ -43,17 +43,37 @@ def schema(blocks, bid, name):
 
 def batch():
     # Use the real producer, not a separately invented batch representation.
+    # P3a runs it with --shared-open-entries, so a batch carries no copy of
+    # the open entries (run cli-2a99ceb80596: 132 entries x 14 batches made
+    # a 400 KB payload the model retyped and invented paths in).
     from tests.test_release_plan_batches import rp
-    return rp.build_batches(["src/changed.py"], set(), open_entries=[], untracked=[])[0]
+    return rp.build_batches(["src/changed.py"], set(), open_entries=None, untracked=[])[0]
+
+
+OPEN = [{"entry_id": "open-entry", "title": "Open."}]
 
 
 @pytest.mark.parametrize("missing", ["open_entries", "facts"])
 def test_producer_rejects_lost_batch_metadata(blocks, missing):
     compiled = schema(blocks, "b-90ae51f1", "unclaimed")
-    value = {"batches": [batch()]}
+    value = {"batches": [batch()], "open_entries": []}
     assert oc.validate_instance(compiled, value).ok  # [] is legitimate, absent is not
-    del value["batches"][0][missing]
+    if missing == "open_entries":
+        del value["open_entries"]
+    else:
+        del value["batches"][0][missing]
     assert not oc.validate_instance(compiled, value).ok
+
+
+def test_producer_emits_the_script_file_not_retyped_data(blocks):
+    instr = blocks["b-90ae51f1"]["instructions"]
+    assert "--shared-open-entries > .ziya/sweep/unclaimed.json" in instr
+    assert 'data_file=".ziya/sweep/unclaimed.json"' in instr
+    assert (blocks["b-90ae51f1"]["scope"]["shell_timeout_secs"] or 0) >= 120, \
+        "the batching script takes about a minute; the 30 s default killed it"
+    assert '{{sibling("b-90ae51f1").outputs.unclaimed.open_entries}}' in \
+        blocks["b-4d185298"]["instructions"]
+    assert "{{item.open_entries}}" not in blocks["b-4d185298"]["instructions"]
 
 
 def test_worker_output_and_loop_completeness_are_required(blocks):
@@ -90,7 +110,8 @@ def test_worker_rejects_null_assign_and_incomplete_draft(blocks):
 def test_real_batch_emit_fanout_gather_gates_downstream(blocks, tmp_path, silent_worker, legacy_optional):
     root = copy.deepcopy(blocks["b-4673d1f7"])
     root["body"][0]["instructions"] = "produce batches"
-    root["body"][1]["body"][0]["instructions"] = "classify {{item}}"
+    root["body"][1]["body"][0]["instructions"] = (
+        'OE={{sibling("b-90ae51f1").outputs.unclaimed.open_entries}}\nclassify {{item}}')
     root["body"].append({"block_type": "task", "id": "downstream",
                           "name": "downstream", "instructions": "downstream plan"})
     if legacy_optional:
@@ -104,10 +125,13 @@ def test_real_batch_emit_fanout_gather_gates_downstream(blocks, tmp_path, silent
 
     def behave(instr, path, nth):
         if instr == "produce batches":
-            return [{"name": "unclaimed", "part_type": "data", "data": {"batches": [b]}}]
+            return [{"name": "unclaimed", "part_type": "data",
+                     "data": {"batches": [b], "open_entries": OPEN}}]
         if "classify " in instr:
             delivered = json.loads(instr.split("classify ", 1)[1])
             assert delivered == b  # real artifact -> for_each -> worker template
+            # The shared list reaches each worker through sibling(), not the item.
+            assert json.loads(instr.split("OE=", 1)[1].split("\n", 1)[0]) == OPEN
             return [] if silent_worker else [{"name": "triage_verdicts", "part_type": "data",
                                                "data": verdict(delivered)}]
         return []

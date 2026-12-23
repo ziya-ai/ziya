@@ -317,3 +317,25 @@ def test_a_verdict_older_than_an_uncommitted_edit_is_rebatched(tmp_path, capsys)
         for p in ("t/edited.test.ts", "t/new.test.ts")], 3_000)
     out = _run(root, capsys)
     assert out["batches"] == [] and out["triaged"] == 4
+
+
+def test_shared_open_entries_are_listed_once_not_per_batch(tmp_path, capsys):
+    """Run cli-2a99ceb80596: 132 open entries copied into each of 14 batches
+    made a 400 KB payload that no data artifact (100 KB cap) could carry."""
+    paths = [f"d/f{i}.py" for i in range(40)]
+    (tmp_path / "ledger.json").write_text(json.dumps({"entry_index": {
+        "unclaimed": paths, "untracked": [],
+        "entries": [{"entry_id": "open-entry", "title": "Open."}]}}))
+    (tmp_path / "triage").mkdir()
+    assert rp.main(["batches", "--root", str(tmp_path), "--ledger", "ledger.json",
+                    "--triage-dir", "triage", "--shared-open-entries"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["open_entries"] == [{"entry_id": "open-entry", "title": "Open."}]
+    assert len(out["batches"]) == 3
+    assert all("open_entries" not in b for b in out["batches"])
+    assert all(set(b["facts"]) == set(b["paths"]) for b in out["batches"])
+    # Without the flag, the per-batch shape is unchanged.
+    assert rp.main(["batches", "--root", str(tmp_path), "--ledger", "ledger.json",
+                    "--triage-dir", "triage"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "open_entries" not in out and all("open_entries" in b for b in out["batches"])
