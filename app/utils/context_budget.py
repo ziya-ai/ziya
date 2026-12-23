@@ -108,8 +108,11 @@ def named_in(paths: Iterable[str], text: str) -> List[str]:
 def touch_from_turn(chat: Dict[str, Any], pickups: Iterable[Dict[str, Any]],
                     assistant_text: str, turn: int) -> bool:
     """Touches from a finished turn: files a tool read, and files the reply
-    names (which covers the paths of its diffs).  Only files in context."""
-    in_context = _strs(chat.get("additionalFiles"))
+    names (which covers the paths of its diffs).  Only files in context: the
+    record's and the user's selection, which conversation_selection keeps
+    apart from them (a selected file would otherwise never be touched)."""
+    from app.utils.conversation_selection import get_selection
+    in_context = _strs(_strs(chat.get("additionalFiles")) + (get_selection(chat) or []))
     if not in_context:
         return False
     read = {p.get("locator") for p in pickups

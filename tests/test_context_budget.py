@@ -265,6 +265,18 @@ def test_a_finished_turn_touches_files_a_tool_read_or_the_reply_names(env):
     assert _record(env)["_fileTouches"] == {"src/main.py": 4, "README.md": 5}
 
 
+def test_a_finished_turn_touches_the_files_the_user_selected(env):
+    # The selection (_selectedFiles) is kept apart from additionalFiles, so a
+    # file the user checked was never touched and the overflow card offered
+    # it as "never referenced" however often it was read.
+    from app.utils import conversation_references as cr
+    _set(env, additionalFiles=["notes.txt"], _selectedFiles=["src/main.py", "README.md"])
+    cr.record_turn(env["cid"], env["root"],
+                   [{"kind": "file", "locator": "README.md", "tool": "file_read"}],
+                   "The fix is in src/main.py and notes.txt.", 3)
+    assert _record(env)["_fileTouches"] == {"notes.txt": 3, "src/main.py": 3, "README.md": 3}
+
+
 def test_a_write_touches_the_file(env):
     from app.utils.auto_context import record_conversation_write
     path = f"{env['root']}/notes.txt"
