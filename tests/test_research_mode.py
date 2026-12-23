@@ -419,3 +419,89 @@ def test_a_stale_browser_copy_cannot_erase_the_stamp():
     merged, _ = merge_messages(existing, stale)
     assert merged[0]["turnMode"] == stamp
     assert merged[0]["muted"] is True                         # control: metadata still follows the client
+
+
+# ── a change of mode is stated on the turn after it (2026-12-14) ──────────
+# Reported: after a turn (or a few) at Investigate, the model kept refusing
+# to change anything once the posture was back at Act.  At the defaults the
+# prompt said nothing, so the only signal left was the earlier refusals.
+
+_INVESTIGATE = {**rm.DEFAULTS, "posture": "investigate"}
+
+
+def _tail(mode=None, previous=None):
+    msgs = _build(mode, previous_turn_mode=previous)
+    users = [m for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
+    content = _content(users[-1])
+    return content if isinstance(content, str) else " ".join(
+        b.get("text", "") for b in content if isinstance(b, dict))
+
+
+def test_lifting_a_posture_says_it_ended_in_the_assembled_prompt():
+    tail = _tail(None, _INVESTIGATE)                         # back at the defaults
+    assert "[Mode change." in tail
+    assert "Action posture: was INVESTIGATE" in tail and "That has ENDED. Now ACT:" in tail
+    assert "that reason no longer applies" in tail
+    # Only the selector that changed is listed.
+    assert "Rigor:" not in tail and "Evidence:" not in tail
+
+
+def test_no_notice_without_a_change_or_without_a_stamp():
+    assert "[Mode change." not in _tail(None, dict(rm.DEFAULTS))
+    assert "[Mode change." not in _tail(rm.resolve({"posture": "investigate"}), _INVESTIGATE)
+    # No stamp: the prompt is the prompt that existed before.
+    baseline = _build("omit")
+    assert [_content(m) for m in _build(None, previous_turn_mode=None)] == \
+        [_content(m) for m in baseline]
+
+
+def test_tightening_and_several_selectors_are_listed_with_what_applies_now():
+    text = rm.transition_notice({**rm.DEFAULTS, "rigor": "deep", "oneShot": True},
+                                rm.resolve({"posture": "propose"}))
+    assert "(set for that question only)" in text
+    assert "Rigor: was DEEP" in text and "Now STANDARD:" in text
+    assert "Action posture: was ACT" in text and "Now PROPOSE: no direct writes" in text
+
+
+def test_a_child_is_not_told_its_parents_rigor_ended():
+    child = rm.mode_for_record({rm.CHILD_FIELD: {"parentRigor": "deep"}}, None, None)
+    assert rm.transition_notice({**rm.DEFAULTS, "rigor": "deep"}, child) == ""
+    # Control: a posture change still reaches it.
+    assert "Action posture: was INVESTIGATE" in rm.transition_notice(
+        {**_INVESTIGATE, "rigor": "deep"}, child)
+
+
+def test_previous_stamp_is_the_last_unmuted_stamped_answer():
+    msgs = [
+        {"role": "assistant", "content": "a", "turnMode": _INVESTIGATE},
+        {"role": "human", "content": "q"},
+        {"role": "assistant", "content": "unstamped"},
+        {"role": "assistant", "content": "muted", "muted": True,
+         "turnMode": {**rm.DEFAULTS, "rigor": "deep"}},
+    ]
+    assert rm.previous_stamp(msgs) == _INVESTIGATE
+    assert rm.previous_stamp([]) is None and rm.previous_stamp(None) is None
+
+
+def test_a_server_started_turn_carries_the_previous_stamp():
+    from app.utils import server_turn as st
+    raw = {"id": "c1", "messages": [
+        {"role": "assistant", "content": "earlier", "timestamp": 1, "turnMode": _INVESTIGATE},
+        {"role": "human", "content": "now fix it", "timestamp": 2}]}
+    assert st.body_from_record(raw, "/p")["config"]["previousTurnMode"] == _INVESTIGATE
+    bare = {"id": "c1", "messages": [{"role": "human", "content": "why", "timestamp": 1}]}
+    assert st.body_from_record(bare, "/p")["config"]["previousTurnMode"] is None
+
+
+def test_stream_chunks_hands_the_previous_stamp_to_the_prompt_builder():
+    """The seam in app/server.py: request config -> stream_chunks ->
+    build_messages_for_streaming -> precision_system.build_messages."""
+    import inspect
+    import app.server as server
+    chat = inspect.getsource(server)
+    assert "'previousTurnMode': body.get('previousTurnMode')" in chat
+    streaming = inspect.getsource(server.stream_chunks)
+    assert 'get("previousTurnMode")' in streaming
+    assert "previous_turn_mode=previous_turn_mode" in streaming
+    builder = inspect.getsource(server.build_messages_for_streaming)
+    assert "previous_turn_mode=previous_turn_mode" in builder

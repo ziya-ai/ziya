@@ -171,6 +171,17 @@ asking, never from an answer. Mocks: conversation of 2026-12-04.
   dropped and each non-default selector is taken off the conversation, its
   folder and the project, wherever it is set. Send names a non-default depth
   ("Send deep").
+- **A change of mode is stated to the model** (built 2026-12-14). The turn
+  after the mode changes gets a notice at the end of the user message
+  (`transition_notice`): each changed selector with its old value's rule,
+  "That has ENDED", and the new value's rule, followed by a line saying that
+  earlier answers' refusals or deferrals under the old settings are not the
+  rule now. It is shown only on the transition turn and compares against the
+  last answer's `turnMode` stamp (browser `previousTurnMode`; record for a
+  server-started turn). A child of an investigation gets no rigor line,
+  because its own block governs rigor. Reason: at the defaults the prompt is
+  silent, so a lifted Investigate posture left only the refusals in the
+  history, and the model went on obeying them.
 - **Action is a request about the project, not a write lock.** Look only
   leaves the project and the outside world as they were (no project edits,
   diffs, commits, posts or tickets) and allows working material: scratch

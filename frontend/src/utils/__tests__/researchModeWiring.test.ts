@@ -22,6 +22,14 @@ describe('a selected mode reaches the request', () => {
     expect(payload).toContain('...(researchMode ? { researchMode } : {})');
   });
 
+  it('the request body carries the last answer\'s stamp, except on a background turn', () => {
+    const at = api.indexOf('const payload = {');
+    const payload = api.slice(at, api.indexOf("return fetch('/api/chat'", at));
+    expect(payload).toContain('...(previousTurnMode ? { previousTurnMode } : {})');
+    expect(api).toContain('const previousTurnMode = background ? null : lastTurnStamp(messages, messages.length);');
+    expect(api).toContain("import { lastTurnStamp } from '../utils/researchMode';");
+  });
+
   it('sendPayload passes it to the first request and to the 503 retry', () => {
     expect(api.match(/resolvedModelPin, false, researchMode\)/g)?.length).toBe(2);
   });

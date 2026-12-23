@@ -362,7 +362,7 @@ def _inject_task_results(processed_chat_history: List, conversation_id: str) -> 
             processed_chat_history.insert(idx, synth)
 
 
-def build_messages_for_streaming(question: str, chat_history: List, files: List, conversation_id: str, use_langchain_format: bool = False, system_prompt_addition: str = "", model_override: Optional[str] = None, skill_catalog_names: "set | None" = None, research_mode: Any = None, background: bool = False) -> List:
+def build_messages_for_streaming(question: str, chat_history: List, files: List, conversation_id: str, use_langchain_format: bool = False, system_prompt_addition: str = "", model_override: Optional[str] = None, skill_catalog_names: "set | None" = None, research_mode: Any = None, background: bool = False, previous_turn_mode: Any = None) -> List:
     """
     Build messages for streaming using the extended prompt template.
     This centralizes message construction to avoid duplication.
@@ -675,6 +675,7 @@ def build_messages_for_streaming(question: str, chat_history: List, files: List,
         conversation_id=conversation_id,
         skill_catalog_names=skill_catalog_names,
         research_mode=research_mode,
+        previous_turn_mode=previous_turn_mode,
     )
 
     logger.debug(f"🎯 PRECISION_SYSTEM: Built {len(messages)} messages with {len(files)} files preserved")
@@ -1771,6 +1772,9 @@ async def chat_endpoint(request: Request):
                     # Rigor / evidence / posture / output, resolved by the
                     # client per selector (design/research-modes.md).
                     'researchMode': body.get('researchMode') or {},
+                    # The mode the last answer ran at (its turnMode stamp), so
+                    # the prompt can say what a change of mode ended.
+                    'previousTurnMode': body.get('previousTurnMode'),
                     # What the sending window's file tree has checked for
                     # this conversation (app/utils/conversation_selection.py).
                     'selection': body.get('selection'),
@@ -2324,6 +2328,10 @@ async def stream_chunks(body):
     research_mode = (
         None if _background
         else research_mode_from_request(body.get("config", {}).get("researchMode")))
+    # The stamp of the answer before this turn: a change of mode is stated
+    # on the turn after it (research_mode.transition_notice).
+    previous_turn_mode = (
+        None if _background else body.get("config", {}).get("previousTurnMode"))
     # Kept for a parent resumed by its children's join (app/utils/spawn_join.py):
     # that turn is server-started and would otherwise read only the saved mode.
     if not _background:
@@ -2468,6 +2476,7 @@ async def stream_chunks(body):
                     skill_catalog_names=_bench_catalog_names,
                     research_mode=research_mode,
                     background=_background,
+                    previous_turn_mode=previous_turn_mode,
                 )
                 logger.debug(f"🔍 DIRECT_STREAMING_PATH: Built {len(messages)} messages with full context")
                 

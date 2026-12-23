@@ -39,6 +39,7 @@ import { appendGroupEnd, groupStartDisplay, memberHeader, opensGroup } from '../
 import { elideInlineImages } from '../utils/elideInlineImages';
 import { requestSelection } from '../utils/conversationSelection';
 import { isSendableMessage, contentWithDocuments, humansAfterEach } from '../utils/messageBody';
+import { lastTurnStamp } from '../utils/researchMode';
 import {
     applyThinkingEvent,
     thinkingMarker,
@@ -3894,6 +3895,10 @@ async function getApiResponse(messages: any[], question: string, checkedItems: s
     // tree is not showing this conversation: the server then uses the
     // conversation's own stored selection.
     const selection = background ? null : requestSelection(conversationId, checkedItems);
+    // The mode the last answer ran at.  Sent even at the defaults, so the
+    // server can say which restriction a change of mode ended
+    // (app/utils/research_mode.py transition_notice).
+    const previousTurnMode = background ? null : lastTurnStamp(messages, messages.length);
     const payload = {
         question,
         messages: messageTuples,
@@ -3908,6 +3913,7 @@ async function getApiResponse(messages: any[], question: string, checkedItems: s
         // Rigor / evidence / posture / output (design/research-modes.md).
         // Absent at the defaults.
         ...(researchMode ? { researchMode } : {}),
+        ...(previousTurnMode ? { previousTurnMode } : {}),
         // A turn beside the conversation's own: the server does not replace
         // the running turn with it (app/utils/background_turn.py).
         ...(background ? { background: true } : {})

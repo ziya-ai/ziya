@@ -559,4 +559,92 @@ def turn_reminder(mode: Optional[ResearchMode]) -> str:
     return _REMINDERS.get(mode.rigor, "")
 
 
+# ── a change of mode between answers ──────────────────────────────────────
+# At the defaults the prompt says nothing about the selectors, so when a
+# restriction ends its text simply disappears, while the answers it shaped
+# ("I won't edit files in this mode") stay in the history.  A model reads
+# those answers as the standing rule and keeps obeying it.  So the turn
+# after a change says what changed and that the old settings have ended.
+# The previous answer's mode is its TURN_MODE_FIELD stamp: the browser sends
+# it as PREVIOUS_FIELD; a server-started turn reads it from the record.
+PREVIOUS_FIELD = "previousTurnMode"
+
+_LABEL = {"rigor": "Rigor", "evidence": "Evidence", "posture": "Action posture",
+          "output": "Output form"}
+_RULE = {
+    "rigor": {
+        "quick": "a fast judgement from what is in context and a few lookups",
+        "standard": "the depth the rest of this prompt describes",
+        "deep": "close every open item you can before answering; the harness checks the draft",
+        "exhaustive": ("everything deep requires, plus every remaining avenue pursued "
+                       "and the alternatives excluded with evidence"),
+    },
+    "evidence": {
+        "off": "no per-claim citation requirement",
+        "cited": "every claim the answer depends on names its source",
+        "strict": ("every claim names its source and every number is recorded "
+                   "with ledger_record before it is reported"),
+    },
+    "posture": {
+        "educational": ("no project edits, diffs, commits, posts or tickets; explain, "
+                        "and show each step as a worked example for the user to carry out"),
+        "investigate": ("no edits to project files, no diffs, no commits, pushes, posts "
+                        "or tickets; a needed change is described in a sentence"),
+        "propose": "no direct writes; every change is a git diff for the user to apply",
+        "act": ("make the changes the request calls for: direct writes where the write "
+                "policy allows, git diffs elsewhere, as the rest of this prompt describes"),
+    },
+    "output": {
+        "brief": "the answer first, in a few sentences",
+        "conversational": "the reply form the rest of this prompt describes",
+        "report": "the result delivered as a document, with a short chat summary",
+    },
+}
+
+
+def previous_stamp(messages: Any) -> Optional[Dict[str, Any]]:
+    """The TURN_MODE_FIELD stamp of the last unmuted assistant message that
+    carries one (the frontend's lastTurnStamp), or None."""
+    for m in reversed(messages if isinstance(messages, list) else []):
+        if not isinstance(m, dict) or m.get("muted") or m.get("role") not in ("assistant", "ai"):
+            continue
+        stamp = m.get(TURN_MODE_FIELD)
+        if isinstance(stamp, dict) and any(k in coerce(stamp) for k in SELECTORS):
+            return dict(stamp)
+    return None
+
+
+def transition_notice(previous: Any, mode: Optional[ResearchMode]) -> str:
+    """Appended to the current user message on the turn after the mode
+    changed: each selector that changed, what its old value required, that
+    it has ended, and what applies now.  "" when ``previous`` is no stamp or
+    nothing changed.
+
+    On a child of an investigation the rigor line is left out: its own
+    block (_DEEP_CHILD / exhaustive) says what rigor it runs at, and the
+    copied transcript carries the parent's stamps.
+    """
+    if not isinstance(previous, dict):
+        return ""
+    before = coerce(previous)
+    if not any(k in before for k in SELECTORS):
+        return ""
+    was = {k: before.get(k, DEFAULTS[k]) for k in SELECTORS}
+    now = (mode or DEFAULT_MODE).selectors()
+    keys = [k for k in SELECTORS if was[k] != now[k]]
+    if mode is not None and mode.child_of:
+        keys = [k for k in keys if k != "rigor"]
+    if not keys:
+        return ""
+    lines = [f"- {_LABEL[k]}: was {was[k].upper()} ({_RULE[k][was[k]]}). That has ENDED. "
+             f"Now {now[k].upper()}: {_RULE[k][now[k]]}." for k in keys]
+    once = " (set for that question only)" if previous.get("oneShot") is True else ""
+    return ("\n\n[Mode change. The previous answer ran under other settings" + once
+            + ". What changed, and what applies to this turn:\n" + "\n".join(lines)
+            + "\nEarlier answers in this conversation followed the old settings. Do not "
+              "take them as the rule for this turn: where one declined, deferred or only "
+              "described something because of those settings, that reason no longer "
+              "applies. Follow the settings listed here.]")
+
+
 QUICK_DISCLAIMER = "\n\n---\n*Quick answer · not deep-vetted.*"

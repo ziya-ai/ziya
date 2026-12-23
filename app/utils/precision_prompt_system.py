@@ -27,7 +27,8 @@ class PrecisionPromptSystem:
                       conv_start_ts: float = None,
                       conversation_id: str = None,
                       skill_catalog_names: "set[str] | None" = None,
-                      research_mode: Any = None) -> List:
+                      research_mode: Any = None,
+                      previous_turn_mode: Any = None) -> List:
         """
         Drop-in replacement for the original build_messages function.
         
@@ -435,6 +436,16 @@ class PrecisionPromptSystem:
             # prompt that existed before them.  The prefix goes on last so
             # it is the first text of the system message, ahead of the
             # endpoint-specific text prepended above.
+            # The turn after a change of mode says what the change ended
+            # (research_mode.transition_notice).  ``previous_turn_mode`` is
+            # the last answer's turnMode stamp; checked even when this turn
+            # is at the defaults, which is when a lifted restriction would
+            # otherwise just vanish from the prompt.
+            if previous_turn_mode is not None:
+                from app.utils.research_mode import transition_notice
+                _notice = transition_notice(previous_turn_mode, research_mode)
+                if _notice:
+                    volatile_tail.append(_notice)
             if research_mode is not None:
                 from app.utils.research_mode import system_prefix, turn_reminder
                 _prefix = system_prefix(research_mode)

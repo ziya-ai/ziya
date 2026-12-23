@@ -416,10 +416,18 @@ def body_from_record(raw: Dict[str, Any], project_root: Optional[str],
             # Resolved from the records, as the model pin is: no browser
             # is sending this turn (design/research-modes.md).
             "researchMode": research_mode or {},
+            # The last answer's turnMode stamp, as a browser sends it, so a
+            # change of mode is stated (research_mode.transition_notice).
+            "previousTurnMode": _previous_stamp(raw.get("messages")),
             "hold_for_diff_apply": viewer_gated_hold(),
             "server_started": True,
         },
     }
+
+
+def _previous_stamp(messages: Any) -> Optional[Dict[str, Any]]:
+    from app.utils.research_mode import previous_stamp
+    return previous_stamp(messages)
 
 
 def viewer_gated_hold() -> bool:
