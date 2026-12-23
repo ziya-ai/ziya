@@ -21,12 +21,16 @@ from app.utils import ziya_approve
 
 
 def test_provision_refuses_non_root(monkeypatch, capsys):
-    """As a normal user (the agent's UID), --provision must refuse and write
-    nothing. This is the security property: the agent cannot provision."""
+    """As a normal user (the agent's UID), provisioning must refuse and write
+    nothing. This is the security property: the agent cannot provision.
+    ``main`` hands a non-root --provision to sudo before reaching this
+    (tests/test_ziya_approve_self_elevation.py); the refusal stays as the
+    backstop."""
     monkeypatch.setattr(os, "geteuid", lambda: 1000)  # pretend non-root
-    rc = ziya_approve.main(["--provision"])
+    rc = ziya_approve._provision(False)
     assert rc == 2
-    assert "must run as root" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "must run as root: ziya-approve --provision" in err
 
 
 def test_provision_requires_sudo_user(monkeypatch, capsys):
@@ -40,7 +44,11 @@ def test_provision_requires_sudo_user(monkeypatch, capsys):
 
 
 def test_force_flag_parses(monkeypatch):
-    """--force parses alongside --provision (regeneration path); non-root still
-    refuses, but with rc 2 from the root check, not an argparse error."""
+    """--force parses alongside --provision (regeneration path) and reaches
+    the root copy; non-root is handed to sudo, not an argparse error."""
+    calls = []
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
-    assert ziya_approve.main(["--provision", "--force"]) == 2
+    monkeypatch.setattr(ziya_approve, "_posix_relaunch_elevated",
+                        lambda argv: calls.append(list(argv)) or 7)
+    assert ziya_approve.main(["--provision", "--force"]) == 7
+    assert calls == [["--provision", "--force"]]

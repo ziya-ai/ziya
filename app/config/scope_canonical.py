@@ -72,15 +72,16 @@ def private_key_path() -> str:
 
 
 def approve_command(*args: Any) -> str:
-    """The approval command as a human types it on this OS.
+    """The approval command as a human types it: ``ziya-approve ...``.
 
-    POSIX: ``sudo ziya-approve ...``.  Windows has no sudo to prefix:
-    ``ziya-approve`` asks for elevation itself (a User Account Control prompt)
-    and runs the approval in the elevated window.  Every message that tells a
-    user what to run is built here, so the two spellings cannot drift.
+    The same on every OS, with no ``sudo`` prefix: ``ziya-approve`` asks for
+    the privilege itself, through sudo on POSIX and a User Account Control
+    prompt on Windows.  A hand-typed ``sudo ziya-approve`` fails wherever the
+    command is on the user's PATH only (sudo resets PATH to ``secure_path``),
+    which is every launcher-based install.  Every message that tells a user
+    what to run is built here.
     """
-    head = "ziya-approve" if _is_windows() else "sudo ziya-approve"
-    return " ".join([head, *[str(a) for a in args if a]])
+    return " ".join(["ziya-approve", *[str(a) for a in args if a]])
 
 
 _KEY_FILE = "approve_ed25519"

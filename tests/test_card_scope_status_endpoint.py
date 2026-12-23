@@ -148,7 +148,7 @@ def test_unapproved_card_flags_any_unapproved(keyed_store):
 def test_sign_command_matches_ziya_approve_contract(keyed_store):
     st = _status(_escalating_card(), project_id="projX")
     assert st["blocks"][0]["signCommand"] == (
-        "sudo ziya-approve --task card1 --block b-esc --project projX")
+        "ziya-approve --task card1 --block b-esc --project projX")
 
 
 def test_approved_block_clears_flag(keyed_store):

@@ -73,10 +73,10 @@ def machine(monkeypatch, tmp_path):
 
 # ── the command string ───────────────────────────────────────────────────────
 
-def test_the_approval_command_has_no_sudo_on_windows(monkeypatch):
+def test_the_approval_command_has_no_sudo_on_any_os(monkeypatch):
     monkeypatch.setattr(sc, "_is_windows", lambda: False)
-    assert sc.approve_command() == "sudo ziya-approve"
-    assert sc.approve_command("--session") == "sudo ziya-approve --session"
+    assert sc.approve_command() == "ziya-approve"
+    assert sc.approve_command("--session") == "ziya-approve --session"
     monkeypatch.setattr(sc, "_is_windows", lambda: True)
     assert sc.approve_command() == "ziya-approve"
     assert sc.approve_command("--task", "c1", "--project", "p1", "--all") == \

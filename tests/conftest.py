@@ -266,6 +266,19 @@ def _disable_launch_preflight(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_exec_sudo(monkeypatch):
+    """``ziya-approve`` re-runs itself under sudo when it cannot read the
+    signing key.  On a provisioned developer machine, with pytest started
+    from a terminal, a test calling ``ziya_approve.main`` without naming a
+    key would replace the pytest process with a sudo prompt.  A test that
+    exercises the hand-off replaces ``_exec_sudo`` itself."""
+    from app.utils import ziya_approve
+    monkeypatch.setattr(
+        ziya_approve, "_exec_sudo",
+        lambda cmd: pytest.fail(f"a test tried to exec sudo: {cmd}"))
+
+
+@pytest.fixture(autouse=True)
 def _ensure_open_event_loop():
     """Guarantee every test starts with an OPEN event loop installed.
 

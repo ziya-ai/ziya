@@ -6,10 +6,11 @@ This is the *minting* half of the escalation-config integrity control. The
 verifier (``app/mcp_servers/shell_server.py``) refuses any escalation beyond the
 default floor unless it carries a valid Ed25519 signature over the exact
 escalation delta, made by the root-owned private key. This CLI is the only thing
-that produces such a signature, and it is gated by ``sudo``:
+that produces such a signature, and it is gated by ``sudo``, which it invokes
+itself when a normal user runs it from a terminal:
 
-    sudo ziya-approve            # show the pending escalation delta + sign it
-    sudo ziya-approve --show     # print the delta only, do not sign (dry run)
+    ziya-approve            # show the pending escalation delta + sign it
+    ziya-approve --show     # print the delta only, do not sign (dry run)
 
 Why this is the human gate the agent cannot satisfy:
   - The private key is ``root:root 0600`` (``/etc/ziya/approve_ed25519``). The
@@ -80,14 +81,16 @@ def _provision(force: bool) -> int:
         sys.stderr.write("--provision is only available on POSIX systems\n")
         return 2
     if os.geteuid() != 0:
-        sys.stderr.write("--provision must run as root: sudo ziya-approve --provision\n")
+        sys.stderr.write(
+            f"--provision must run as root: {sc.approve_command('--provision')}\n"
+        )
         return 2
 
     real_user = os.environ.get("SUDO_USER")
     if not real_user:
         sys.stderr.write(
             "Could not determine the invoking user (SUDO_USER unset). "
-            "Re-run with: sudo ziya-approve --provision\n"
+            f"Re-run as your own user: {sc.approve_command('--provision')}\n"
         )
         return 2
 
@@ -139,12 +142,9 @@ def _provision(force: bool) -> int:
     # sudoers entry: gate ziya-approve, force re-auth every invocation
     # (timestamp_timeout=0 → no cached credential an agent-timed call could
     # ride). No NOPASSWD: the password / Touch-ID prompt IS the human gate.
-    approve_bin = shutil.which("ziya-approve")
-    if approve_bin:
-        cmnd = approve_bin
-    else:
-        pybin = shutil.which("python3") or sys.executable
-        cmnd = f"{pybin} -m app.utils.ziya_approve"
+    # The command named is the one _posix_relaunch_elevated hands to sudo;
+    # PATH is secure_path here, so a which() lookup would miss it.
+    cmnd = " ".join(_self_command())
     sudoers_body = (
         "# Ziya escalation approval — re-auth every invocation (no cached "
         "timestamp).\n"
@@ -174,7 +174,7 @@ def _provision(force: bool) -> int:
         os.unlink(tmp.name)
     sys.stdout.write(f"  sudoers: {sudoers_path} (validated, timestamp_timeout=0)\n")
     sys.stdout.write(
-        "\nProvisioning complete. Approve escalations with:  sudo ziya-approve\n"
+        f"\nProvisioning complete. Approve escalations with:  {sc.approve_command()}\n"
         "The Ziya agent (normal user) cannot read the private key and cannot "
         "run sudo to effect.\n"
     )
@@ -622,13 +622,13 @@ def _approve_session(config_path: Path, provider: str, assume_yes: bool) -> int:
     except PermissionError:
         sys.stderr.write(
             f"PermissionError reading the private key ({sc.private_key_path()}). "
-            f"Run via 'sudo ziya-approve --session' — only root may sign.\n"
+            f"Run '{sc.approve_command('--session')}' from a terminal — only root may sign.\n"
         )
         return 2
     except FileNotFoundError:
         sys.stderr.write(
             f"Private key not found at {sc.private_key_path()}. "
-            f"Run 'sudo ziya-approve --provision' first.\n"
+            f"Run '{sc.approve_command('--provision')}' first.\n"
         )
         return 2
     except Exception as e:  # noqa: BLE001 — surface any key/sign failure clearly
@@ -910,13 +910,13 @@ def _approve_task(project_id: str, card_id: str, block_id: str,
     except PermissionError:
         sys.stderr.write(
             f"PermissionError reading the private key ({sc.private_key_path()}). "
-            f"Run via 'sudo ziya-approve' — only root may sign.\n"
+            f"Run '{sc.approve_command()}' from a terminal — only root may sign.\n"
         )
         return 2
     except FileNotFoundError:
         sys.stderr.write(
             f"Private key not found at {sc.private_key_path()}. "
-            f"Run 'sudo ziya-approve --provision' first.\n"
+            f"Run '{sc.approve_command('--provision')}' first.\n"
         )
         return 2
     except Exception as e:  # noqa: BLE001 — surface any key/sign failure clearly
@@ -1023,14 +1023,14 @@ def _approve_all_task(project_id: str, card_id: str,
         except PermissionError:
             sys.stderr.write(
                 f"PermissionError reading the private key "
-                f"({sc.private_key_path()}). Run via 'sudo ziya-approve' — "
-                f"only root may sign.\n"
+                f"({sc.private_key_path()}). Run '{sc.approve_command()}' "
+                f"from a terminal — only root may sign.\n"
             )
             return 2
         except FileNotFoundError:
             sys.stderr.write(
                 f"Private key not found at {sc.private_key_path()}. "
-                f"Run 'sudo ziya-approve --provision' first.\n"
+                f"Run '{sc.approve_command('--provision')}' first.\n"
             )
             return 2
         except Exception as e:  # noqa: BLE001 — surface any key/sign failure clearly
@@ -1130,13 +1130,13 @@ def _approve_cli_task(task_name: str, root: Optional[str],
     except PermissionError:
         sys.stderr.write(
             f"PermissionError reading the private key ({sc.private_key_path()}). "
-            f"Run via 'sudo ziya-approve' — only root may sign.\n"
+            f"Run '{sc.approve_command()}' from a terminal — only root may sign.\n"
         )
         return 2
     except FileNotFoundError:
         sys.stderr.write(
             f"Private key not found at {sc.private_key_path()}. "
-            f"Run 'sudo ziya-approve --provision' first.\n"
+            f"Run '{sc.approve_command('--provision')}' first.\n"
         )
         return 2
     except Exception as e:  # noqa: BLE001
@@ -1444,6 +1444,98 @@ def _windows_preflight(args, argv: list) -> Optional[int]:
     return _windows_relaunch_elevated(argv)
 
 
+def _self_command() -> list:
+    """This signer as a command sudo can run: absolute, no PATH lookup.
+
+    sudo resets PATH to its ``secure_path``, so a ``ziya-approve`` that is on
+    the user's PATH only is "command not found" under it.  A launcher's shim
+    may not run as root even by full path: a Builder Toolbox shim looks the
+    tool up under ``$HOME``, which sudo changes.  The console script beside
+    this interpreter depends on neither.
+    """
+    script = Path(sys.prefix) / "bin" / "ziya-approve"
+    if script.is_file() and os.access(script, os.X_OK):
+        return [str(script)]
+    found = shutil.which("ziya-approve")
+    if found:
+        return [os.path.abspath(found)]
+    return [sys.executable, "-m", "app.utils.ziya_approve"]
+
+
+def _has_terminal() -> bool:
+    """Whether a human can be at this invocation (same test as _confirm)."""
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+        return True
+    except OSError:
+        return False
+
+
+def _exec_sudo(cmd: list) -> int:
+    """Replace this process with ``cmd``.  Its own function so tests stand in."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(cmd[0], cmd)
+    return 2  # not reached
+
+
+def _posix_relaunch_elevated(argv: list) -> int:
+    """Run this same invocation as root through sudo.
+
+    The POSIX counterpart of ``_windows_relaunch_elevated``: the user types
+    ``ziya-approve`` and sudo asks for whatever this machine's sudoers
+    requires.  Refused without a terminal, so an invocation with piped stdin
+    and no controlling TTY (the agent's shell tool) does not become a sudo
+    call.  ZIYA_HOME does not survive sudo's environment reset, so it is
+    passed as an argument.
+    """
+    if not _has_terminal():
+        sys.stderr.write(
+            "ziya-approve needs root and asks for it through sudo, which "
+            "takes a terminal. Run it from a terminal window.\n"
+        )
+        return 2
+    forwarded = list(argv)
+    if os.environ.get("ZIYA_HOME") and "--ziya-home" not in forwarded:
+        forwarded += ["--ziya-home", os.environ["ZIYA_HOME"]]
+    command = [*_self_command(), *forwarded]
+    sudo = shutil.which("sudo")
+    if not sudo:
+        sys.stderr.write(
+            "sudo was not found. Run this as root:\n  " + " ".join(command) + "\n"
+        )
+        return 2
+    return _exec_sudo([sudo, *command])
+
+
+def _posix_preflight(args, argv: list) -> Optional[int]:
+    """The POSIX front half of main(): carry on here (None), or hand the
+    invocation to a root copy of this command.
+
+    Handed over only when this process cannot do the work: provisioning as
+    non-root, or a signing key that exists and cannot be read.  A key this
+    process can read (one the operator named with ZIYA_APPROVE_PRIVKEY) is
+    used in place, and a missing key falls through to the "run --provision"
+    message without asking for root first.
+    """
+    if args.ziya_home:
+        os.environ["ZIYA_HOME"] = args.ziya_home
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return None
+    if args.list_audit or args.show:
+        return None
+    if not args.provision:
+        key = sc.private_key_path()
+        if os.access(key, os.R_OK) or not os.path.exists(key):
+            return None
+    return _posix_relaunch_elevated(argv)
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ziya-approve",
@@ -1453,7 +1545,7 @@ def main(argv: Optional[list] = None) -> int:
         "--provision", action="store_true",
         help="One-time machine setup: generate the approval keypair. POSIX: "
              "/etc/ziya plus the locked-down sudoers entry, run as "
-             "'sudo ziya-approve --provision'. Windows: <Program Files>\\Ziya, "
+             "'ziya-approve --provision' (asks for sudo). Windows: <Program Files>\\Ziya, "
              "asks for elevation.",
     )
     parser.add_argument(
@@ -1540,11 +1632,11 @@ def main(argv: Optional[list] = None) -> int:
                         help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
-    if sc._is_windows():
-        _rc = _windows_preflight(
-            args, list(argv) if argv is not None else sys.argv[1:])
-        if _rc is not None:
-            return _rc
+    _argv = list(argv) if argv is not None else sys.argv[1:]
+    _preflight = _windows_preflight if sc._is_windows() else _posix_preflight
+    _rc = _preflight(args, _argv)
+    if _rc is not None:
+        return _rc
 
     # Root provisioning — no key/config needed; must run before signing paths.
     if args.provision:
@@ -1614,13 +1706,13 @@ def main(argv: Optional[list] = None) -> int:
     except PermissionError:
         sys.stderr.write(
             f"PermissionError reading the private key ({sc.private_key_path()}). "
-            f"Run via 'sudo ziya-approve' — only root may sign.\n"
+            f"Run '{sc.approve_command()}' from a terminal — only root may sign.\n"
         )
         return 2
     except FileNotFoundError:
         sys.stderr.write(
             f"Private key not found at {sc.private_key_path()}. "
-            f"Run 'sudo ziya-approve --provision' first.\n"
+            f"Run '{sc.approve_command('--provision')}' first.\n"
         )
         return 2
     except Exception as e:  # noqa: BLE001 — surface any key/sign failure clearly

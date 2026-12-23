@@ -31,7 +31,7 @@ def test_notice_prints_the_task_mode_command_with_real_ids(unauthorized, capsys)
     from app import cli_card_runner as r
     r._warn_unauthorized_scopes(_root(), card_id="card-123", project_id="proj-456")
     out = capsys.readouterr().out
-    assert "sudo ziya-approve --task card-123 --project proj-456 --all" in out
+    assert "    ziya-approve --task card-123 --project proj-456 --all" in out
     assert "(block b-aaa)" in out and "(block b-bbb)" in out
     assert "signs the shell-config escalation, not this card" in out
     # The old generic hint, which sent the operator to the wrong signer.

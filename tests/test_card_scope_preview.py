@@ -249,7 +249,7 @@ def test_preview_and_saved_status_agree_on_escalation(keyed_store, tmp_path, mon
     # Unsigned in both cases, but only the saved one can offer a command.
     assert preview["anyNeedsSignature"] == saved["anyNeedsSignature"] is True
     assert preview["blocks"][0]["signCommand"] == ""
-    assert saved["blocks"][0]["signCommand"].startswith("sudo ziya-approve")
+    assert saved["blocks"][0]["signCommand"].startswith("ziya-approve --task")
 
 
 def test_saved_status_marks_signed_block_as_not_needing_signature(keyed_store, tmp_path, monkeypatch):

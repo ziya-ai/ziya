@@ -364,8 +364,8 @@ the verifier and the fail-closed floor are the same on every OS.
 |---|---|---|
 | Signing key | `/etc/ziya/approve_ed25519`, `root:root 0600` | `<Program Files>\Ziya\approve_ed25519`, SYSTEM and Administrators only |
 | Public key | `/etc/ziya/approve_ed25519.pub` | `<Program Files>\Ziya\approve_ed25519.pub`, read-only to Users |
-| One-time setup | `sudo ziya-approve --provision` | `ziya-approve --provision` |
-| Approve | `sudo ziya-approve …` | `ziya-approve …` |
+| One-time setup | `ziya-approve --provision` (asks for sudo) | `ziya-approve --provision` |
+| Approve | `ziya-approve …` (asks for sudo) | `ziya-approve …` |
 | `--yes` | honored (still behind `sudo`) | not honored |
 
 Run unelevated, `ziya-approve` asks Windows for elevation (a User Account

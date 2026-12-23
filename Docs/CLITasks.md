@@ -116,7 +116,7 @@ demotion in the run's decisions, matching what the CLI prints. Approve it
 the same way either way:
 
 ```bash
-sudo ziya-approve --cli-task <name> --root .
+ziya-approve --cli-task <name> --root .
 ```
 
 A card's own permissions are never lent to a called file task, and the file

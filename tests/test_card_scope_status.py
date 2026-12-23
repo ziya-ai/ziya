@@ -85,7 +85,7 @@ async def test_escalating_block_unsigned_reported_unauthorized(keyed, monkeypatc
     assert b["authorized"] is False
     assert b["escalation"]["shell_commands"] == ["dd"]
     assert b["escalation"]["writable_paths"] == ["out/"]
-    assert "sudo ziya-approve --task c1 --block b-esc --project p1" == b["signCommand"]
+    assert "ziya-approve --task c1 --block b-esc --project p1" == b["signCommand"]
 
 
 @pytest.mark.asyncio

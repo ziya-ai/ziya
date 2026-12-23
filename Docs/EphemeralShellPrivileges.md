@@ -13,7 +13,7 @@ right lifetime for the situation.
 | | **Durable** | **This session only** |
 |---|---|---|
 | Button | **Save** | **Apply (this session)** |
-| Sign with | `sudo ziya-approve` | `sudo ziya-approve --session` |
+| Sign with | `ziya-approve` | `ziya-approve --session` |
 | Then | Restart shell server | **Apply now** |
 | Lives | until you change the config | until the next server restart |
 | Written to config file | yes | **no** |
@@ -26,7 +26,7 @@ difference is *how long it lasts* and *whether it's written to disk*.
 1. In the shell-config panel, add what you need (e.g. add `perl` to interpreters)
    and click **Apply (this session)**. This stages your request — nothing is
    written to your durable config.
-2. A banner appears asking you to run `sudo ziya-approve --session` in a terminal.
+2. A banner appears asking you to run `ziya-approve --session` in a terminal. It asks for root through sudo.
    This signs the request for the *current* server session only.
 3. Click **Apply now**. The shell restarts with your grant active.
 4. The grant disappears automatically the next time you restart Ziya. There is
