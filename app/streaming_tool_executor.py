@@ -2339,7 +2339,15 @@ class StreamingToolExecutor:
         
         # Calculate token reduction
         current_max = provider_config.max_output_tokens
-        if is_read_timeout:
+        # The conversation that has priority (app/utils/priority_hold.py)
+        # does not end on a rate limit.  Everything else is waiting, so the
+        # quota window refills for it alone: it retries soon, for a period,
+        # at its full output limit.
+        from app.utils import priority_hold as _priority
+        priority_retry = is_throttling and _priority.has_priority()
+        if priority_retry:
+            time_delay = min(time_delay, _priority.THROTTLE_RETRY_DELAY)
+        if is_read_timeout or priority_retry:
             reduction = 1.0
         elif throttle_state['cache_working'] == False:
             reduction = 0.5
@@ -2357,10 +2365,13 @@ class StreamingToolExecutor:
         if is_connection_drop:
             _episode_age = time.monotonic() - throttle_state.get('episode_started', time.monotonic())
             within_budget = _episode_age < CONNECTION_RETRY_SECONDS
+        elif priority_retry:
+            _episode_age = time.monotonic() - throttle_state.get('episode_started', time.monotonic())
+            within_budget = _episode_age < _priority.THROTTLE_RETRY_SECONDS
         else:
             within_budget = throttle_state['retry_count'] <= throttle_state['max_retries']
         should_retry_internally = (
-            (is_read_timeout or is_transient) and
+            (is_read_timeout or is_transient or priority_retry) and
             within_budget and
             (not is_model_output_glitch or
              throttle_state['model_output_retries']
@@ -3670,6 +3681,17 @@ class StreamingToolExecutor:
             # Catches ^C that arrived during tool execution in the prior iteration.
             if cancel_event is not None and cancel_event.is_set():
                 logger.debug("stream_with_tools: cancel_event set, stopping before LLM call")
+                return
+            # Priority gate (app/utils/priority_hold.py): while another
+            # conversation has priority this turn makes no model call.  What
+            # is already in flight was not cut off; the turn waits here and
+            # carries on from this point on release.
+            from app.utils import priority_hold as _priority_hold
+            async for _held_chunk in _priority_hold.wait(
+                    conversation_id, key=_fb_key,
+                    cancelled=lambda: cancel_event is not None and cancel_event.is_set()):
+                yield _held_chunk
+            if cancel_event is not None and cancel_event.is_set():
                 return
             hallucination_this_iteration = False
             parrot_match_this_iteration: Optional[Dict[str, Any]] = None
@@ -6764,7 +6786,10 @@ Please retry the tool call with valid JSON. Ensure:
                     logger.error(f"{error_info['type']} error in stream_with_tools iteration "
                                  f"{iteration}, not retried: {error_str}")
                 
-                if error_info['type'] in ('read_timeout', 'transient') and error_info['should_retry']:
+                # 'throttling' is retried only for the conversation that has
+                # priority (see _classify_and_handle_error).
+                if (error_info['type'] in ('read_timeout', 'transient', 'throttling')
+                        and error_info['should_retry']):
                     logger.warning(f"🔄 {error_info['type'].upper()}_RETRY: "
                                   f"Attempt {throttle_state['retry_count']}/{throttle_state['max_retries']}, "
                                   f"waiting {error_info['delay']}s before retry")
@@ -6778,7 +6803,9 @@ Please retry the tool call with valid JSON. Ensure:
                     # can run to dozens, and each line stays in the answer.
                     if (assistant_text.strip()
                             and throttle_state['retry_count'] <= throttle_state['max_retries']):
-                        label = 'Service temporarily unavailable' if error_info['type'] == 'transient' else 'Connection timed out'
+                        label = {'transient': 'Service temporarily unavailable',
+                                 'throttling': 'Rate limited'}.get(
+                                     error_info['type'], 'Connection timed out')
                         yield {
                             'type': 'text',
                             'content': f'\n\n⏳ *{label}, retrying...*\n\n',

@@ -1259,14 +1259,34 @@ async def execute_task_block(
         the wait was unbounded and the deadline was only as hard as the
         stream chose to let it be (run 5f83000a: 8,200 s on a 1,500 s budget).
         """
+        # Time the stream spends waiting at the priority gate (another
+        # conversation has priority: app/utils/priority_hold.py) is not
+        # charged to the budget: the deadline moves out by it.
+        from ..utils import priority_hold
+        from ..utils.task_steer import steer_key
+        gate_key = steer_key(run_id, delta_block_id or "", delta_index) if run_id else None
+        gate_base = priority_hold.waited_seconds(gate_key)
+
+        def _left() -> float:
+            return (deadline + priority_hold.waited_seconds(gate_key) - gate_base
+                    - time.time())
+
+        nxt = None
         while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                hit[0] = True
-                return
-            nxt = asyncio.ensure_future(agen.__anext__())
-            done, _ = await asyncio.wait({nxt}, timeout=remaining)
+            remaining = _left()
+            if nxt is None:
+                if remaining <= 0:
+                    hit[0] = True
+                    return
+                nxt = asyncio.ensure_future(agen.__anext__())
+            # While it waits at the gate the deadline recedes as fast as
+            # the clock: look again every half second instead of spinning.
+            timeout = (max(remaining, 0.5) if priority_hold.is_waiting(gate_key)
+                       else max(remaining, 0.0))
+            done, _ = await asyncio.wait({nxt}, timeout=timeout)
             if not done:
+                if _left() > 0:
+                    continue               # it was waiting at the gate
                 hit[0] = True
                 nxt.cancel()
                 await asyncio.wait({nxt}, timeout=TIME_BUDGET_ABANDON_SECS)
@@ -1294,6 +1314,7 @@ async def execute_task_block(
             if exc is not None:
                 raise exc
             chunk = nxt.result()
+            nxt = None
             yield chunk
 
     async def _stream_within_budget():

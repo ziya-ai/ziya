@@ -1269,6 +1269,32 @@ async def children_action_endpoint(chat_id: str, action: str):
         raise HTTPException(status_code=409, detail=str(e))
 
 
+@router.get("/api/v1/priority")
+def priority_status_endpoint(conversation: Optional[str] = None):
+    """The priority hold as the composer shows it (app/utils/priority_hold.py):
+    who has it, and for ``conversation`` whether it has it, waits, and how
+    much other work a hold would stop."""
+    from ..utils import priority_hold
+    return priority_hold.status(conversation)
+
+
+@router.post("/api/v1/chats/{chat_id}/priority/{action}")
+async def priority_action_endpoint(chat_id: str, action: str):
+    """Hold other work / Release under the composer.  ``claim`` gives
+    ``chat_id`` priority: every other turn waits before its next model
+    call.  ``release`` ends the hold, whichever conversation has it."""
+    import asyncio
+    from ..utils import priority_hold
+    if action == "claim":
+        label = await asyncio.to_thread(priority_hold.title_of, chat_id)
+        priority_hold.claim(chat_id, label)
+    elif action == "release":
+        priority_hold.release()
+    else:
+        raise HTTPException(status_code=404, detail="action must be claim or release")
+    return priority_hold.status(chat_id)
+
+
 @router.post("/api/v1/chats/{chat_id}/supervisor/branch/{action}")
 async def branch_action_endpoint(chat_id: str, action: str):
     """Pause / Resume / Stop / Delete on a row of the wait line's tree:

@@ -266,6 +266,17 @@ and `delete_branch` in `app/utils/spawn_supervisor.py`.
   addendum batch waits.
 - The pause is saved with the tree (`paused`, `pauseCut`) and survives a
   restart.
+- Pause is not the priority hold (*Hold other work*,
+  `app/utils/priority_hold.py`, decided 2026-12-11). Pause acts on one tree
+  and cancels its running turns. The priority hold acts on the whole server
+  and cancels nothing: every turn outside the conversation that has
+  priority, and outside the work that conversation started, waits before
+  its next model call (the gate is at the top of the iteration loop in
+  `stream_with_tools`). A turn waiting there holds its relay turn with
+  reason `priority`, which `idle_info` reports as held; queued children of
+  other conversations are not started while it lasts
+  (`chat_spawn.drain_queue`). It is in memory and lapses when its
+  conversation has been idle for 15 minutes.
 - **Stop** drops each stopped conversation's own join, after-report
   following and addendum batch. The parent's notice lists the stopped
   children apart from failed ones and says not to restart, retry or replace

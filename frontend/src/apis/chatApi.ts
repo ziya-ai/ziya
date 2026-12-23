@@ -194,7 +194,7 @@ const feedbackWebSocket = new FeedbackWebSocket();
 // Make WebSocket available globally for components
 (window as any).feedbackWebSocket = feedbackWebSocket;
 
-type ProcessingState = 'idle' | 'sending' | 'awaiting_model_response' | 'processing_tools' | 'awaiting_tool_response' | 'tool_throttling' | 'tool_limit_reached' | 'model_thinking' | 'error';
+type ProcessingState = 'idle' | 'sending' | 'awaiting_model_response' | 'held_for_priority' | 'processing_tools' | 'awaiting_tool_response' | 'tool_throttling' | 'tool_limit_reached' | 'model_thinking' | 'error';
 interface ErrorResponse {
     error: string;
     detail: string;

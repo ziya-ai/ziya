@@ -279,12 +279,18 @@ async def drain_queue(active_ids: Optional[Callable[[], List[str]]] = None) -> L
         live = active_ids() if active_ids else None
         counts: Dict[str, int] = {}
         batch = []
+        from app.utils import priority_hold
         with _admit_lock:
             # Highest priority first; sorted is stable, so oldest first
             # within a priority.
             for cid, entry in sorted(_queue.items(),
                                      key=lambda kv: kv[1].get("rank", _PRIORITY_RANK["normal"])):
                 if cid in _held:               # paused: keeps its place
+                    continue
+                # Another conversation has priority (priority_hold): it
+                # keeps its place too.  Its lineage decides, never the
+                # context of whoever drains.
+                if priority_hold.should_wait(cid, launcher=None):
                     continue
                 root = entry["root"]
                 if root not in counts:

@@ -55,7 +55,7 @@ export interface LoadingIndicatorProps {
 
 const ACTIVE_STATES = [
     'processing_tools', 'awaiting_tool_response', 'tool_throttling', 'tool_limit_reached',
-    'model_thinking', 'awaiting_model_response',
+    'model_thinking', 'awaiting_model_response', 'held_for_priority',
 ];
 
 const stateColor = (processingState: ProcessingState): string =>
@@ -75,6 +75,7 @@ const stateLabel = (processingState: ProcessingState): string =>
                     processingState === 'tool_throttling' ? 'Waiting to prevent rate limiting…' :
                         processingState === 'tool_limit_reached' ? 'Tool execution limit reached' :
                             processingState === 'sending' ? 'Sending request…' :
+                                processingState === 'held_for_priority' ? '⏸ Held: another conversation has priority' :
                                 'Processing request…';
 
 export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({

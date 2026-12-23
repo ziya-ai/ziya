@@ -25,6 +25,7 @@ import WriteGrantsChip from './WriteGrantsChip';
 import { useTheme } from '../context/ThemeContext';
 import StopStreamButton from './StopStreamButton';
 import ChildWaitIndicator from './ChildWaitIndicator';
+import PriorityHoldControl from './PriorityHoldControl';
 import BeadTree from './BeadTree';
 import { AddReferenceModal } from './AddReferenceModal';
 import { addReference } from '../hooks/useConversationReferences';
@@ -1798,6 +1799,7 @@ export const SendChatContainer: React.FC<SendChatContainerProps> = ({ fixed }) =
         />
 
         <ChildWaitIndicator conversationId={currentConversationId} />
+        <PriorityHoldControl conversationId={currentConversationId} />
 
         {/* Hidden file input */}
         <input

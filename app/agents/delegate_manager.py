@@ -1198,6 +1198,14 @@ class DelegateManager:
             get_manager=lambda: self,
         )
 
+        # Priority hold (app/utils/priority_hold.py): a delegate is the work
+        # of the conversation that launched its plan, and is not held while
+        # that conversation has priority.
+        _plan = self._plans.get(plan_id)
+        if _plan is not None and conv_id:
+            from app.utils import priority_hold
+            priority_hold.note_parent(conv_id, getattr(_plan, "source_conversation_id", None))
+
         async for chunk in executor.stream_with_tools(
             lc_messages, conversation_id=conv_id, project_root=project_root,
             is_delegate=True, extra_tools=swarm_tools,
