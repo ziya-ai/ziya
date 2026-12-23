@@ -29,6 +29,7 @@ Semantics the two stores must agree on, because the executor relies on them:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -243,8 +244,17 @@ class TaskRunConsentStore:
         # that landed — a later caller must not rewrite the settled answer.
         entry = (run.ask_answers or {}).get(block_id)
         if entry is not None and not already_settled and "scope" not in entry:
-            entry["scope"] = answer.get("scope", "once")
-            self._storage._write_json(self._storage._run_file(run_id), run.model_dump())
+            # Under the run's lock, from a fresh read: writing ``run`` back
+            # would undo any write made since record_ask_answer returned.
+            # The store is duck-typed, so a store without a lock goes on.
+            lock = getattr(self._storage, "run_lock", None)
+            with (lock(run_id) if lock else contextlib.nullcontext()):
+                fresh = self._storage.get(run_id) or run
+                entry = (fresh.ask_answers or {}).get(block_id)
+                if entry is not None and "scope" not in entry:
+                    entry["scope"] = answer.get("scope", "once")
+                    self._storage._write_json(
+                        self._storage._run_file(run_id), fresh.model_dump())
         return self.get(request_id)
 
     def close(self, request_id: str) -> Optional[ConsentRecord]:

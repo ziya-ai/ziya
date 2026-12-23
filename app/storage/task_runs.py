@@ -6,8 +6,10 @@ but persist enough for the frontend to poll status and read final
 artifacts across reloads.
 """
 
+import functools
 import json
 import os
+import threading
 import time
 import uuid
 import logging
@@ -38,6 +40,40 @@ logger = logging.getLogger(__name__)
 CHAT_TOUCH_INTERVAL_S = 30.0
 _chat_touch_times: Dict[str, float] = {}
 
+# One re-entrant lock per run file, shared by every TaskRunStorage instance
+# in the process.  Every mutator reads the whole record, changes a field and
+# rewrites the file, so two of them at once lose one change: the executor
+# writes from the event loop while the pause / resume / step / ask endpoints
+# (plain ``def`` handlers) write from worker threads, and a pause landing
+# inside a ~50 ms rewrite of a 7 MB record was silently undone.  Shared at
+# module level because the API builds a new instance per request.
+# Re-entrant because mutators call each other (mark_aborted -> mark_held).
+# In-process only: a sibling server sharing ~/.ziya is not serialised here.
+_run_locks: Dict[str, threading.RLock] = {}
+_run_locks_guard = threading.Lock()
+
+
+def _lock_for(path: str) -> threading.RLock:
+    with _run_locks_guard:
+        lock = _run_locks.get(path)
+        if lock is None:
+            lock = _run_locks[path] = threading.RLock()
+        return lock
+
+
+def _mutates_run(method):
+    """Hold the run's lock for the whole read-modify-write of ``method``.
+
+    For methods whose first argument is ``run_id``.  Every method that
+    rewrites an existing run file carries this; the test
+    ``test_every_run_mutator_holds_the_run_lock`` keeps that true.
+    """
+    @functools.wraps(method)
+    def wrapper(self, run_id, *args, **kwargs):
+        with self.run_lock(run_id):
+            return method(self, run_id, *args, **kwargs)
+    return wrapper
+
 
 class TaskRunStorage(BaseStorage[TaskRun]):
     """CRUD for TaskRuns scoped to a project."""
@@ -65,6 +101,15 @@ class TaskRunStorage(BaseStorage[TaskRun]):
 
     def _run_file(self, run_id: str) -> Path:
         return contained_path(self.runs_dir, f"{run_id}.json")
+
+    def run_lock(self, run_id: str) -> threading.RLock:
+        """The in-process lock serialising writes to one run's record.
+
+        Hold it around any read-modify-write of the run file done outside
+        this class (the cancel endpoint's force path, the consent ledger's
+        scope stamp), so it cannot interleave with the mutators below.
+        """
+        return _lock_for(str(self._run_file(run_id)))
 
     def _iteration_dir(self, run_id: str) -> Path:
         return contained_path(self.runs_dir, run_id) / "iterations"
@@ -406,6 +451,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return None
         return f'"{st.st_mtime_ns:x}-{st.st_size:x}-{st.st_ino:x}"'
 
+    @_mutates_run
     def update_status(
         self, run_id: str, status: str,
         error: Optional[str] = None,
@@ -442,6 +488,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
+    @_mutates_run
     def record_activity(
         self, run_id: str, note: Optional[str] = None,
         min_interval_s: float = 5.0,
@@ -504,6 +551,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
+    @_mutates_run
     def set_artifact(
         self, run_id: str, artifact: Artifact,
     ) -> Optional[TaskRun]:
@@ -515,6 +563,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def set_block_state(
         self, run_id: str, state: TaskRunBlockState,
     ) -> Optional[TaskRun]:
@@ -526,6 +575,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def update_block_status(
         self, run_id: str, block_id: str, status: str,
         error: Optional[str] = None,
@@ -566,6 +616,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         run.updated_at = int(time.time() * 1000)
         self._write_json(self._run_file(run_id), run.model_dump())
 
+    @_mutates_run
     def set_block_planned_iterations(
         self, run_id: str, block_id: str, planned: int,
     ) -> None:
@@ -590,6 +641,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         run.updated_at = now_ms()
         self._write_json(self._run_file(run_id), run.model_dump())
 
+    @_mutates_run
     def set_permissions_snapshot(
         self, run_id: str, snapshot: dict,
     ) -> Optional[TaskRun]:
@@ -607,6 +659,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def set_card_snapshot(
         self, run_id: str, snapshot: dict,
     ) -> Optional[TaskRun]:
@@ -622,6 +675,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def record_call(
         self, run_id: str, block_id: str,
         call_snapshot: dict,
@@ -679,6 +733,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             "set_artifact, or set_block_state"
         )
 
+    @_mutates_run
     def request_cancel(self, run_id: str) -> Optional[TaskRun]:
         """Set the soft-cancel flag on a running run."""
         run = self.get(run_id)
@@ -689,6 +744,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def mark_held(
         self, run_id: str, reason: str = "",
         block_id: str = "", error: Optional[str] = None,
@@ -738,6 +794,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
+    @_mutates_run
     def mark_aborted(
         self, run_id: str, error: Optional[str] = None,
     ) -> Optional[TaskRun]:
@@ -777,6 +834,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             ),
         )
 
+    @_mutates_run
     def request_pause(self, run_id: str) -> Optional[TaskRun]:
         """Set the soft-pause flag on a run.  Status is NOT flipped to
         "paused" here — the executor does that when it actually reaches
@@ -790,6 +848,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def request_resume(self, run_id: str) -> Optional[TaskRun]:
         """Clear the soft-pause flag.  The executor's wait-loop observes
         this at its next poll and restores status to "running"."""
@@ -805,6 +864,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def request_step(self, run_id: str, count: int = 1) -> Optional[TaskRun]:
         """Grant ``count`` boundary crossings to a paused run.
 
@@ -829,6 +889,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._write_json(self._run_file(run_id), run.model_dump())
         return run
 
+    @_mutates_run
     def consume_step(self, run_id: str) -> bool:
         """Spend one step credit if any remain.  Returns True if spent.
 
@@ -866,6 +927,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         except Exception:  # noqa: BLE001
             pass
 
+    @_mutates_run
     def open_ask(
         self, run_id: str, block_id: str, question: str = "",
         choices: Optional[List[str]] = None,
@@ -887,6 +949,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
+    @_mutates_run
     def close_ask(self, run_id: str) -> Optional[TaskRun]:
         """Clear the open question and return the run to running.
 
@@ -907,6 +970,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return run
 
+    @_mutates_run
     def record_ask_answer(
         self, run_id: str, block_id: str, decision: str = "approve",
         answer: str = "", answered_by: str = "",
@@ -942,6 +1006,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
     # The record side of app/utils/task_steer.  Delivery goes over the
     # feedback channel; these three methods only track each note's fate.
 
+    @_mutates_run
     def enqueue_steer(
         self, run_id: str, block_id: str, index: Optional[int], text: str,
         hold: bool = False,
@@ -961,6 +1026,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._touch_source_conversation(run)
         return note
 
+    @_mutates_run
     def mark_steer_delivered(
         self, run_id: str, block_id: str, index: Optional[int],
     ) -> Optional[Dict[str, Any]]:
@@ -986,6 +1052,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self._invalidate_status_index()
         return target
 
+    @_mutates_run
     def expire_steers(
         self, run_id: str, block_id: str, index: Optional[int],
     ) -> List[Dict[str, Any]]:
@@ -1252,6 +1319,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return block_id
         return find_resume_target(root, outer) or outer
 
+    @_mutates_run
     def append_iteration_summary(
         self, run_id: str, block_id: str, summary: IterationSummary,
     ) -> None:
@@ -1268,6 +1336,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         run.updated_at = now_ms()
         self._write_json(self._run_file(run_id), run.model_dump())
 
+    @_mutates_run
     def seed_replayed_iterations(
         self, run_id: str, block_id: str, summaries: List[IterationSummary],
         block_type: str = "repeat",

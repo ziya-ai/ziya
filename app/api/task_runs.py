@@ -314,12 +314,18 @@ async def cancel_task_run(
     # No live executor: force the terminal state directly so the UI
     # cancel button is not silently a no-op.
     from ..utils.run_time import now_ms
-    run.status = "cancelled"  # type: ignore[assignment]
-    run.cancel_requested = True
-    if run.completed_at is None:
-        run.completed_at = now_ms()
-    run.updated_at = now_ms()
-    storage._write_json(storage._run_file(run_id), run.model_dump())
+    # Re-read under the run's lock: ``run`` was read before the awaits
+    # above, and writing it back would undo anything written since.
+    with storage.run_lock(run_id):
+        run = storage.get(run_id) or run
+        if run.status in TERMINAL_RUN_STATUSES:
+            return run
+        run.status = "cancelled"  # type: ignore[assignment]
+        run.cancel_requested = True
+        if run.completed_at is None:
+            run.completed_at = now_ms()
+        run.updated_at = now_ms()
+        storage._write_json(storage._run_file(run_id), run.model_dump())
     return run
 
 
