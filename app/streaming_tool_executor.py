@@ -2458,9 +2458,8 @@ class StreamingToolExecutor:
         Never raises.
         """
         try:
-            from app.utils.credential_preflight import credential_failure
-            help_text = await asyncio.to_thread(
-                credential_failure, getattr(self, 'endpoint', None))
+            from app.utils.credential_preflight import credential_failure_async
+            help_text = await credential_failure_async(getattr(self, 'endpoint', None))
         except Exception as probe_err:  # noqa: BLE001 -- a failed probe keeps the timeout verdict
             logger.debug(f"credential probe after read timeout failed: {probe_err}")
             return None
@@ -2516,8 +2515,8 @@ class StreamingToolExecutor:
 
         async def _still_bad() -> Optional[str]:
             try:
-                from app.utils.credential_preflight import credential_failure
-                return await asyncio.to_thread(credential_failure, endpoint)
+                from app.utils.credential_preflight import credential_failure_async
+                return await credential_failure_async(endpoint)
             except Exception as e:  # noqa: BLE001 -- "cannot verify" is not "invalid"
                 logger.debug(f"auth wait: credential check failed: {e}")
                 return None

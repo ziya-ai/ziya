@@ -32,16 +32,24 @@ authentication fault so the next lane re-checks instead of trusting a
 minute-old OK.  ``ZIYA_SKIP_LAUNCH_PREFLIGHT=1`` disables every check (a
 stubbed executor under test, a card doing only shell and file work, an
 offline environment).  A failure of the check ITSELF never blocks.
+
+One check of an endpoint is out at a time.  Callers on an event loop
+(``check_endpoint_async``, ``credential_failure_async``) await the check in
+flight instead of each starting one, and the check runs on a two-thread pool
+of its own (``ziya-cred-check``), not on the loop's default executor.
 """
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from app.utils.logging_utils import logger
 
@@ -52,6 +60,18 @@ NO_CREDENTIAL_ENDPOINTS = frozenset({"local"})
 
 _lock = threading.Lock()
 _cache: Dict[str, Tuple[bool, str, float]] = {}
+# endpoint -> the lock a check of it runs under (check_endpoint and
+# credential_failure share it, so one endpoint has one check out at a time).
+_flights: Dict[str, threading.Lock] = {}
+# endpoint -> (number of credential_failure probes finished, the last answer).
+_probed: Dict[str, Tuple[int, Optional[str]]] = {}
+# Checks asked for from an event loop run here, never on the loop's default
+# executor.  A check builds a client, may run a credential process and makes
+# a network call; on a dead network it does not return for a long time, and
+# the default executor is what every asyncio.to_thread in the server shares.
+_CHECK_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ziya-cred-check")
+# key -> the check of that key in flight on an event loop (_shared).
+_inflight: Dict[tuple, "asyncio.Future"] = {}
 
 # The check's own request timing out, as botocore and urllib3 word it.  Such
 # a check did not reach the service that judges the credential.
@@ -143,10 +163,33 @@ def credential_failure(endpoint: Optional[str]) -> Optional[str]:
     valid, when the check itself hit the network (that outage is what the
     timeout already reports; it is not an expired credential), when the
     endpoint needs no credential or has no check, when ``SKIP_ENV`` is set,
-    or when the check cannot run.  Blocking for bedrock; call it off the
-    event loop.  Never raises."""
+    or when the check cannot run.  Blocking for bedrock; a caller on an
+    event loop uses :func:`credential_failure_async`.  Never raises.
+
+    The answer is never taken from the TTL cache, but one probe of an
+    endpoint is out at a time: a caller that waited for a probe takes that
+    probe's answer, whatever it was.  The streams of a fan-out time out
+    together, and each built its own client, ran its own credential process
+    and made its own STS call (stall reports of 2026-12-20: all 22
+    default-executor workers in here, twelve times in ten hours)."""
     if skipped() or not endpoint:
         return None
+    with _lock:
+        flight = _flights.setdefault(endpoint, threading.Lock())
+        seen = _probed.get(endpoint, (0, None))[0]
+    with flight:
+        with _lock:
+            count, answer = _probed.get(endpoint, (0, None))
+        if count != seen:
+            return answer                  # a probe finished while this caller waited
+        answer = _probe_failure(endpoint)
+        with _lock:
+            _probed[endpoint] = (count + 1, answer)
+        return answer
+
+
+def _probe_failure(endpoint: str) -> Optional[str]:
+    """One uncached probe for :func:`credential_failure`.  Never raises."""
     try:
         if endpoint == "bedrock":
             ok, raw, help_text = _bedrock_check()
@@ -231,8 +274,50 @@ async def check_endpoint_async(endpoint: Optional[str] = None, *,
             hit = _cache.get(ep)
         if hit is not None and time.monotonic() - hit[2] < ttl_s:
             return hit[0], hit[1]
-    return await asyncio.to_thread(check_endpoint, ep, ttl_s=ttl_s, force=force)
+    return await _shared(("check", ep, bool(force), ttl_s),
+                         lambda: check_endpoint(ep, ttl_s=ttl_s, force=force))
+
+
+async def credential_failure_async(endpoint: Optional[str]) -> Optional[str]:
+    """:func:`credential_failure` for a caller on an event loop.
+
+    Every caller that asks about ``endpoint`` while a probe of it is out
+    awaits that one probe: N streams timing out together cost one thread and
+    one check, and none of them holds a default-executor worker while it
+    waits.  A call made after the probe has answered starts a new one.
+
+    Whether there is anything to check (``SKIP_ENV``, no endpoint) is
+    ``credential_failure``'s decision, as it was when callers reached it
+    through ``asyncio.to_thread``."""
+    return await _shared(("failure", endpoint), lambda: credential_failure(endpoint))
+
+
+async def _shared(key: tuple, fn: Callable[[], Any]) -> Any:
+    """Run blocking ``fn`` on the check pool, once for every caller on this
+    loop that asks for ``key`` while it runs.  A cancelled caller leaves the
+    check running for the others."""
+    loop = asyncio.get_running_loop()
+    with _lock:
+        fut = _inflight.get(key)
+        if fut is None or fut.done() or fut.get_loop() is not loop:
+            # The caller's context, as asyncio.to_thread would carry it.
+            fut = loop.run_in_executor(_CHECK_POOL, contextvars.copy_context().run, fn)
+            _inflight[key] = fut
+            fut.add_done_callback(functools.partial(_flight_done, key))
+    return await asyncio.shield(fut)
+
+
+def _flight_done(key: tuple, fut: "asyncio.Future") -> None:
+    # Retrieved here, so a check whose callers were all cancelled is not
+    # logged as an exception nobody collected.
+    fut.cancelled() or fut.exception()
+    with _lock:
+        if _inflight.get(key) is fut:
+            del _inflight[key]
 
 
 def reset_for_tests() -> None:
     invalidate()
+    with _lock:
+        _probed.clear()
+        _inflight.clear()
