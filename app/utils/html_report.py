@@ -238,6 +238,23 @@ def _figure_spec(inner: str) -> Optional[str]:
     return None
 
 
+def known_render_types() -> Optional[frozenset]:
+    """Types a ``<figure data-render="...">`` can name: the browser plugins
+    and the server-side LaTeX profiles.  ``None`` when the lists cannot be
+    imported, in which case no type is refused here.
+
+    A type with no plugin is not an error in the render page: it waits for a
+    handler until the 30 s render timeout.  Observed 2026-12-19 with
+    ``data-render="katex"``, ``"math"`` and ``"latex"``, 30 s each.
+    """
+    try:
+        from app.mcp.tools.diagram_render import SUPPORTED_DIAGRAM_TYPES
+        from app.services.latex_profiles import LATEX_DIAGRAM_TYPES
+    except Exception:  # noqa: BLE001 -- the check is a shortcut, not a gate
+        return None
+    return frozenset(str(t).lower() for t in (*SUPPORTED_DIAGRAM_TYPES, *LATEX_DIAGRAM_TYPES))
+
+
 def _header(meta: Dict[str, Any]) -> str:
     title = (meta.get("title") or "").strip()
     if not title:
@@ -292,6 +309,7 @@ async def build_report(
     # script strip below removes anything else.
     out: List[str] = []
     pos = 0
+    known = known_render_types()
     for m in _FIGURE_RE.finditer(body):
         out.append(body[pos:m.start()])
         pos = m.end()
@@ -303,6 +321,9 @@ async def build_report(
         img = ""
         if spec is None or not spec.strip():
             err = "no diagram source (expected <script type=\"text/x-diagram\">)"
+        elif known is not None and kind not in known:
+            err = (f"unknown render type {kind!r}; data-render takes the same types as a "
+                   "code fence (mermaid, graphviz, vega-lite, plotly, tikz, ...)")
         elif render is None:
             err = "no renderer available"
         else:

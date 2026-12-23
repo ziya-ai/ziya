@@ -227,3 +227,25 @@ def test_load_report_source_reads_front_matter_from_inline_text():
     assert body.strip() == "<p>x</p>"
     with pytest.raises(ValueError):
         hr.load_report_source()
+
+
+def test_unknown_render_type_fails_at_once_without_calling_the_renderer():
+    # Reported 2026-12-19: data-render="katex" / "math" / "latex" have no
+    # plugin, so each waited out the 30 s render timeout before failing.
+    body = ('<figure data-render="katex"><script type="text/x-diagram">x^2</script></figure>'
+            '<figure data-render="Mermaid"><script type="text/x-diagram">flowchart LR\nA-->B</script></figure>'
+            '<figure data-render="tikz"><script type="text/x-diagram">\\draw (0,0)--(1,1);</script></figure>')
+    page, info, calls = _build(body)
+    # The known types (case-insensitive, LaTeX family included) were rendered.
+    assert [k for k, _ in calls] == ["mermaid", "tikz"]
+    assert info["figures"] == 2
+    assert [f["type"] for f in info["failed"]] == ["katex"]
+    assert "unknown render type 'katex'" in info["failed"][0]["error"]
+    assert page.count('class="figure-error"') == 1 and "unknown render type" in page
+
+
+def test_known_render_types_cover_the_fence_types_and_the_latex_profiles():
+    known = hr.known_render_types()
+    assert known is not None
+    assert {"mermaid", "graphviz", "vega-lite", "plotly", "drawio", "tikz"} <= known
+    assert not ({"katex", "math", "latex"} & known)
