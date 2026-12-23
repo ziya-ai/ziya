@@ -253,7 +253,7 @@ class AnthropicDirectProvider(LLMProvider):
             ),
             "extended_context": False,  # Anthropic direct has 200k natively
             "cache_control": True,
-            "assistant_prefill": True,
+            "assistant_prefill": self.model_config.get("supports_assistant_prefill", True),
             # Anthropic tool_result blocks may carry image content blocks;
             # deliverable only if the model itself has vision.
             "image_tool_results": self.model_config.get("supports_vision", False),
@@ -353,6 +353,35 @@ class AnthropicDirectProvider(LLMProvider):
                 kwargs["thinking"] = {
                     "type": "adaptive", "display": anthropic_display(config.thinking.display),
                 }
+                # Effort travels in output_config, as on the Bedrock invoke
+                # path (BedrockProvider._apply_thinking).  Before this the
+                # effort chosen in the model-config modal was dropped here
+                # and every request ran at the API default.  Only models
+                # that declare supported_efforts get it; an effort the model
+                # does not take falls back to its default, as on Bedrock.
+                # BedrockMantleProvider inherits this method and gets the same
+                # field.  Probed 2026-12-23: mantle passes unknown fields
+                # through, but rejects effort 5 ("expected value") and
+                # "bogus" ("unknown variant ... expected one of low, medium,
+                # ...") with a 400, and passes "low" through validation with
+                # no beta header, so effort is a parsed, typed field there.
+                # Live on mantle/fable5 the same day: one prompt answered in
+                # 17 output tokens at low and 569 at max; without this field
+                # it was ~95 at every setting.
+                # SDK 0.75 has no typed output_config on client.messages,
+                # hence extra_body.
+                supported = self.model_config.get("supported_efforts")
+                if supported:
+                    effort = config.thinking.effort
+                    if effort not in supported:
+                        fallback = self.model_config.get("thinking_effort_default", "medium")
+                        logger.warning(
+                            "Effort '%s' not supported by %s, falling back to '%s'",
+                            effort, self.model_id, fallback,
+                        )
+                        effort = fallback
+                    if effort in supported:
+                        kwargs["extra_body"] = {"output_config": {"effort": effort}}
             elif config.thinking.mode == "enabled":
                 # Standard extended thinking requires budget_tokens
                 kwargs["thinking"] = {"type": "enabled", "budget_tokens": config.thinking.budget_tokens}
@@ -399,6 +428,7 @@ class AnthropicDirectProvider(LLMProvider):
                         "model_id": self.model_id,
                         "max_tokens": kwargs.get("max_tokens"),
                         "thinking": kwargs.get("thinking"),
+                        "output_config": (kwargs.get("extra_body") or {}).get("output_config"),
                         "temperature": kwargs.get("temperature"),
                         "message_count": len(kwargs.get("messages") or []),
                     }, _f, indent=2)

@@ -15,7 +15,7 @@ DEFAULT_MODELS = {
     "bedrock": "opus5.5",
     "google": "gemini-3.1-pro",
     "openai": "gpt-6.1-sol",
-    "anthropic": "claude-sonnet-5-5",
+    "anthropic": "claude-sonnet-5-6",
     "zai": "glm-5.3",
     "meta": "muse-spark-1.3",
     # Phase 0 of design/local-models.md: the one model named by
@@ -93,7 +93,7 @@ MODEL_ALIASES: dict[str, dict[str, str]] = {
     },
     "anthropic": {
         "sonnet": "claude-sonnet-4-6",
-        "opus": "claude-opus-5-5",
+        "opus": "claude-opus-5-6",
         # Retired by Anthropic — claude-sonnet-4-20250514 and
         # claude-opus-4-20250514 on 2026-06-15, claude-opus-4-1-20250805 on
         # 2026-08-05.  Entries removed; keep the old names resolving so saved
@@ -2356,6 +2356,9 @@ MODEL_CONFIGS = {
     "anthropic": {
         "claude-sonnet-4-6": {
             "model_id": "claude-sonnet-4-6",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "max"],
             "family": "claude",
             "token_limit": 200000,
             "max_output_tokens": 64000,
@@ -2367,6 +2370,9 @@ MODEL_CONFIGS = {
         },
         "claude-sonnet-5": {
             "model_id": "claude-sonnet-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             # Was 200K / 64K; /v1/models reports 1M in / 128K out.
             "token_limit": 1000000,
@@ -2379,10 +2385,36 @@ MODEL_CONFIGS = {
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "claude-sonnet-5-5": {
-            # Endpoint default and `medium` rung.  /v1/models (2026-10-09):
-            # 1M in / 128K out, adaptive thinking only; temperature 400s.
-            "tier": "medium",
+            # Was the endpoint default and `medium` rung until claude-sonnet-5-6.
+            # /v1/models (2026-10-09): 1M in / 128K out, adaptive thinking only;
+            # temperature 400s.
             "model_id": "claude-sonnet-5-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+            "family": "claude",
+            "token_limit": 1000000,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 16384,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "native_function_calling": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "claude-sonnet-5-6": {
+            # Released 2026-12-21 (anthropic.com/claude-opus-5-6-and-sonnet-5-6);
+            # owns the anthropic `medium` rung and the endpoint default, moved
+            # off claude-sonnet-5-5.  Not yet called live on api.anthropic.com;
+            # the envelope copies the Bedrock sonnet5.6 entry, live-verified
+            # 2026-12-21 on the same weights: 1M in / 128K out, adaptive
+            # thinking only, effort low..max, and sampling parameters,
+            # assistant prefill and a forced tool_choice refused.
+            "tier": "medium",
+            "model_id": "claude-sonnet-5-6",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2397,6 +2429,9 @@ MODEL_CONFIGS = {
             # Released 2026-10-07; same envelope as Sonnet 5.5, but thinking
             # can be disabled.  Untiered for now (see bedrock haiku-5.5).
             "model_id": "claude-haiku-5-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "low",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2409,6 +2444,9 @@ MODEL_CONFIGS = {
         },
         "claude-opus-4-6": {
             "model_id": "claude-opus-4-6",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "high",
+            "supported_efforts": ["low", "medium", "high", "max"],
             "family": "claude",
             "token_limit": 200000,
             "max_output_tokens": 128000,
@@ -2420,6 +2458,9 @@ MODEL_CONFIGS = {
         },
         "claude-opus-4-7": {
             "model_id": "claude-opus-4-7",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 200000,
             "max_output_tokens": 128000,
@@ -2432,6 +2473,9 @@ MODEL_CONFIGS = {
         },
         "claude-opus-4-8": {
             "model_id": "claude-opus-4-8",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 200000,
             "max_output_tokens": 128000,
@@ -2444,6 +2488,9 @@ MODEL_CONFIGS = {
         },
         "claude-opus-5": {
             "model_id": "claude-opus-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2455,13 +2502,35 @@ MODEL_CONFIGS = {
             "unsupported_parameters": ["temperature", "top_k", "top_p"],
         },
         "claude-opus-5-5": {
-            # Owns the anthropic `large` rung (moved off claude-opus-4-8 and
-            # claude-opus-5 so tier resolution tracks the newest Opus).
+            # Owned the anthropic `large` rung until claude-opus-5-6 (tier
+            # resolution tracks the newest Opus).
             # Bedrock foundation-model id stem is claude-opus-5-5 (verified
             # live 2026-09-23); the anthropic-direct id matches that stem, as
             # it does for every other Claude entry. Thinking is always on.
-            "tier": "large",
             "model_id": "claude-opus-5-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+            "family": "claude",
+            "token_limit": 1000000,
+            "max_output_tokens": 128000,
+            "default_max_output_tokens": 16384,
+            "supports_vision": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "native_function_calling": True,
+            "unsupported_parameters": ["temperature", "top_k", "top_p"],
+        },
+        "claude-opus-5-6": {
+            # Released 2026-12-21; owns the anthropic `large` rung and the
+            # `opus` alias (moved off claude-opus-5-5).  Not yet called live on
+            # api.anthropic.com; the envelope copies the Bedrock opus5.6 entry
+            # (live-verified 2026-12-21, same probes and results as sonnet5.6).
+            "tier": "large",
+            "model_id": "claude-opus-5-6",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2474,6 +2543,7 @@ MODEL_CONFIGS = {
         },
         "claude-opus-4-5": {
             "model_id": "claude-opus-4-5-20251101",
+            "supports_assistant_prefill": False,
             "family": "claude",
             "token_limit": 200000,
             "max_output_tokens": 128000,
@@ -2497,6 +2567,9 @@ MODEL_CONFIGS = {
             # Tier tag moved to claude-fable-5-1 (2026-09-02); entry retained
             # untiered so explicit --model claude-fable-5 keeps working.
             "model_id": "claude-fable-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2518,6 +2591,9 @@ MODEL_CONFIGS = {
             # for the tripwire to flip when Mantle publishes it.
             # Capability envelope mirrors claude-fable-5 (1M in / 128k out).
             "model_id": "claude-fable-5-1",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2537,6 +2613,9 @@ MODEL_CONFIGS = {
             # "deprecated for this model".  Capability envelope mirrors 5.1
             # (1M in / 128k out).
             "model_id": "claude-fable-5-2",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "medium",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2549,6 +2628,9 @@ MODEL_CONFIGS = {
         },
         "claude-mythos-5": {
             "model_id": "claude-mythos-5",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "high",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2564,6 +2646,9 @@ MODEL_CONFIGS = {
             # Restricted access: absent from /v1/models for accounts without
             # it, like claude-mythos-5.  Listed on the pricing page.
             "model_id": "claude-mythos-5-1",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "high",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,
@@ -2579,6 +2664,9 @@ MODEL_CONFIGS = {
             # Restricted access: absent from /v1/models for accounts without
             # it.  Listed on the pricing page 2026-11-10.
             "model_id": "claude-mythos-5-2",
+            "supports_assistant_prefill": False,
+            "thinking_effort_default": "high",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
             "family": "claude",
             "token_limit": 1000000,
             "max_output_tokens": 128000,

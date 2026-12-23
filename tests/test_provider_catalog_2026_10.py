@@ -93,6 +93,11 @@ LIVE_IDS = {
 # account; registered on the strength of the provider's model page.
 RESTRICTED = {"anthropic": {"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"}}
 
+# Registered from the provider's release announcement before anyone here
+# could list /models (2026-12-23: no usable Anthropic key).  Move each id
+# into LIVE_IDS once it has been observed on /models.
+ANNOUNCED = {"anthropic": {"claude-opus-5-6", "claude-sonnet-5-6"}}
+
 # Ids with a provider-announced shutdown (or already past it).
 DEPRECATED = {
     "openai": {"o3", "o3-mini", "o4-mini", "gpt-4o", "gpt-5.4-nano",
@@ -120,7 +125,8 @@ def test_every_shipped_model_is_served_by_the_provider(endpoint):
     missing = []
     for key, ids in _ids(endpoint).items():
         for mid in ids:
-            if mid not in LIVE_IDS[endpoint] and mid not in RESTRICTED.get(endpoint, set()):
+            if (mid not in LIVE_IDS[endpoint] and mid not in RESTRICTED.get(endpoint, set())
+                    and mid not in ANNOUNCED.get(endpoint, set())):
                 missing.append((key, mid))
     assert not missing, f"{endpoint}: configured but not on /models: {missing}"
 
@@ -211,7 +217,8 @@ def test_contributor_tiers_are_never_routable_implicitly():
 # ── defaults, rungs, service models ─────────────────────────────────────────
 
 @pytest.mark.parametrize("endpoint, expected", [
-    ("openai", "gpt-6.1-sol"), ("anthropic", "claude-sonnet-5-5"),
+    # anthropic: moved to claude-sonnet-5-6 on 2026-12-23.
+    ("openai", "gpt-6.1-sol"), ("anthropic", "claude-sonnet-5-6"),
     # bedrock: Opus 5.5 became the default again in 58f8c13f (2026-10-31).
     ("zai", "glm-5.3"), ("meta", "muse-spark-1.3"), ("bedrock", "opus5.5"),
 ])
