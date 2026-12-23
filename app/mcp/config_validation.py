@@ -39,6 +39,11 @@ _KNOWN_SERVER_KEYS = frozenset({
     # Kiro / Q Developer spelling of "transport"; the loader aliases it, so it
     # is honoured and must not be reported.
     "transportType",
+    # Claude Code / VS Code transport selector ("http", "sse"); aliased to
+    # "transport" by the loader.
+    "type",
+    # OAuth sign-in block (Claude Code / Kiro shape), read by app.utils.mcp_oauth.
+    "oauth",
 })
 
 # Keys other MCP clients (Kiro, Q Developer, Claude Desktop) write into the
@@ -72,13 +77,6 @@ _KEY_ALIASES = {
     "envvars": "env",
     "endpoint": "url",
 }
-
-# Built-in servers Ziya launches from its own install location.  The loader
-# (MCPManager._load_server_configs) always replaces a user entry's ``command``
-# with sys.executable and its ``args`` with the packaged script path, so those
-# keys in user config are inert -- only env/enabled/description take effect.
-# Mirrors the names in MCPManager._get_builtin_server_definitions.
-_BUILTIN_SERVER_NAMES = frozenset({"shell", "time"})
 
 # Built-in servers Ziya launches from its own install location.  The loader
 # (MCPManager._load_server_configs) always replaces a user entry's ``command``
@@ -336,6 +334,19 @@ def validate_server_entry(
                     severity="warning",
                     line=_find_key_line(raw_text, server_name, "args"),
                 ))
+
+    # An oauth block that cannot work (non-loopback redirect, unset secret
+    # env var) is otherwise only discovered at connect time.
+    try:
+        from app.utils.mcp_oauth import OAuthConfigError, oauth_settings
+        oauth_settings(entry, server_name)
+    except OAuthConfigError as e:
+        findings.append(_finding(
+            server_name, "oauth_config_invalid", "OAuth settings cannot work", str(e),
+            line=_find_key_line(raw_text, server_name, "oauth" if "oauth" in entry else "auth"),
+        ))
+    except Exception:  # noqa: BLE001 — validation is advisory and never raises
+        pass
 
     if "enabled" in entry and "disabled" in entry:
         findings.append(_finding(

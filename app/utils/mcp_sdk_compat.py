@@ -76,9 +76,19 @@ def make_timeout(connect: float, *, read: float):
     return http_module().Timeout(connect, read=read)
 
 
-def make_http_client(*, headers: Optional[Dict[str, str]] = None, timeout: Any = None):
-    """A plain AsyncClient of the type the installed SDK's transports accept."""
-    return http_module().AsyncClient(headers=headers or {}, timeout=timeout)
+def make_http_client(*, headers: Optional[Dict[str, str]] = None, timeout: Any = None,
+                     auth: Any = None, event_hooks: Optional[Dict[str, list]] = None):
+    """An AsyncClient of the type the installed SDK's transports accept.
+
+    ``auth`` is an Auth of the same library, e.g. the SDK's
+    OAuthClientProvider; ``event_hooks`` as httpx takes them.
+    """
+    kw: Dict[str, Any] = {"headers": headers or {}, "timeout": timeout}
+    if auth is not None:
+        kw["auth"] = auth
+    if event_hooks:
+        kw["event_hooks"] = event_hooks
+    return http_module().AsyncClient(**kw)
 
 
 def is_compatible_client(client: Any) -> bool:

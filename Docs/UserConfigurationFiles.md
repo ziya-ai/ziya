@@ -40,8 +40,49 @@ a `command` is treated as a real server and Ziya would try to launch it.
 - Use `url` instead of `command` for a remote server.
 - Prefer `token_env` (names an environment variable) over an inline `token`,
   which sits in plaintext and is not covered by at-rest encryption.
+- `type` (`"http"` or `"sse"`, as Claude Code and VS Code write it) is read as
+  `transport`.
 - JSON has no comments. A `//` or `/* */` anywhere makes the file unparseable
   and Ziya reports a config syntax error in the MCP status panel.
+
+### OAuth sign-in for remote servers
+
+A server that uses MCP's OAuth authorization (browser sign-in) takes an
+`oauth` block. An empty block is enough for a server that supports discovery
+and dynamic client registration:
+
+```json
+"my-oauth-server": {
+  "url": "https://mcp.example.com/mcp",
+  "oauth": {}
+}
+```
+
+Ziya never opens a browser on its own. Until you sign in, the server shows
+**Sign in to my-oauth-server** in the MCP servers panel (from the Bench, the
+server card's *logs, permissions, reauthorize* link). Expanding the server
+opens its Logs tab; click **Sign in** and approve access in the tab that
+opens. No `name` key is needed in the entry. The browser returns to
+Ziya (`http://localhost:<ZIYA_PORT>/api/mcp/oauth/callback`) and the server
+connects. Tokens are stored per server under `~/.ziya/mcp_oauth/` (encrypted
+when at-rest encryption is on), are refreshed automatically, and are bound
+to the server URL: changing `url` requires a new sign-in.
+`POST /api/mcp/oauth/sign-out` with `{"server_name": ...}` forgets them.
+
+| Key | Meaning |
+|---|---|
+| `clientId` / `client_id` | A client registered in advance with the authorization server. Without one, Ziya registers itself. |
+| `clientSecretEnv` / `client_secret_env` | Environment variable holding that client's secret. An inline `clientSecret` works but sits in plaintext. |
+| `scopes` (array) / `scope` (string) | Scopes to request. Without one, Ziya requests what the server advertises. |
+| `callbackPort` / `redirectUri` | For a client pre-registered with a fixed loopback redirect (`http://localhost:<port>/<path>`; `callbackPort` means `/callback`). Ziya listens on that port for the duration of the sign-in. |
+| `clientMetadataUrl` / `client_metadata_url` | An HTTPS client-ID metadata document, used when the authorization server supports them. |
+
+The same settings are accepted as `"auth": {"type": "oauth", ...}`. Stanzas
+copied from Claude Code or Kiro work as they are, apart from a Kiro
+`clientSecret` kept in `~/.kiro/secrets.json`, which Ziya cannot read: put it
+in an environment variable and name that variable in `clientSecretEnv`.
+Ziya on a remote host signs in only if the browser can reach the callback,
+for example through the same port forward you use to reach Ziya.
 
 ### When a server doesn't appear
 

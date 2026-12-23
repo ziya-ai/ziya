@@ -815,6 +815,13 @@ class MCPManager:
                     # unused for stdio). Same compatibility shim as "disabled".
                     if "transport" not in user_cfg and isinstance(user_cfg.get("transportType"), str):
                         user_cfg["transport"] = user_cfg["transportType"]
+                    # Claude Code / VS Code select it with "type" ("http",
+                    # "sse"; "stdio" needs nothing).  Unread before, so a
+                    # copied "type": "sse" server was spoken to as
+                    # streamable-http.
+                    _type_transport = {"http": "streamable-http", "streamable-http": "streamable-http", "sse": "sse"}
+                    if "transport" not in user_cfg and user_cfg.get("type") in _type_transport:
+                        user_cfg["transport"] = _type_transport[user_cfg["type"]]
 
                     # A stanza overriding a built-in server needs no launch key:
                     # the built-in definition supplies command/args (and the
@@ -1107,7 +1114,8 @@ class MCPManager:
                     enhanced_config["enable_response_cleaning"] = True
                     logger.debug(f"Configured {server_name} as external server with enhanced settings")
                 
-                # OAuth / bearer token support for remote MCP servers.
+                # Static bearer token for remote MCP servers (OAuth sign-in is
+                # separate: app.utils.mcp_oauth, wired in MCPClient._connect_remote).
                 # Config:  "auth": {"type": "bearer", "token": "..."}
                 # Or env:  "auth": {"type": "bearer", "token_env": "MY_TOKEN_VAR"}
                 auth_config = server_config.get("auth")
@@ -1115,7 +1123,7 @@ class MCPManager:
                     token = _resolve_bearer_token(server_name, auth_config)
                     if token:
                         enhanced_config["auth_token"] = token
-                        logger.debug(f"Configured OAuth bearer token for {server_name}")
+                        logger.debug(f"Configured bearer token for {server_name}")
 
                 client = MCPClient(enhanced_config)
                 self.clients[server_name] = client
@@ -1484,8 +1492,19 @@ class MCPManager:
                         # Add the builtin config to server_configs
                         self.server_configs[server_name] = server_config.copy()
             
-            # Create and connect new client
-            client = MCPClient(server_config)
+            # Create and connect new client.  The client gets what the
+            # initial load gives it: its name (a config entry has none; the
+            # key is the name, and an OAuth client keys its stored tokens on
+            # it) and a resolved bearer token.  The stored config stays as
+            # the file has it.
+            client_config = {**server_config, "name": server_name}
+            auth_config = client_config.get("auth")
+            if (not client_config.get("auth_token") and isinstance(auth_config, dict)
+                    and auth_config.get("type") == "bearer"):
+                token = _resolve_bearer_token(server_name, auth_config)
+                if token:
+                    client_config["auth_token"] = token
+            client = MCPClient(client_config)
             self.clients[server_name] = client
 
             # Clear any failed/failure state so the server gets a fresh start

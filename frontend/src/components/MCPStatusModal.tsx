@@ -185,6 +185,7 @@ interface ServerDetails {
     logs?: string[];
     startup_stage?: string | null;
     preflight_failure?: PreflightFailure | null;
+    startup_failure?: { code: string; summary: string; detail: string; hint?: string | null } | null;
 }
 
 type PermissionLevel = 'enabled' | 'disabled' | 'ask';
@@ -210,6 +211,7 @@ const MCPStatusModal: React.FC<MCPStatusModalProps> = ({ visible, onClose, onOpe
     const [showRegistry, setShowRegistry] = useState(false);
     const [toggling, setToggling] = useState<Record<string, boolean>>({});
     const [reauthorizing, setReauthorizing] = useState<Record<string, boolean>>({});
+    const [signingIn, setSigningIn] = useState<Record<string, boolean>>({});
     const [permissions, setPermissions] = useState<MCPPermissions | null>(null);
     const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
     const [serverDetails, setServerDetails] = useState<Record<string, ServerDetails>>({});
@@ -303,6 +305,60 @@ const MCPStatusModal: React.FC<MCPStatusModalProps> = ({ visible, onClose, onOpe
             console.error('Failed to reinitialize MCP:', error);
         } finally {
             setLoading(false);
+        }
+    };
+
+    // OAuth sign-in for a remote server.  The tab is opened before the
+    // request so the browser treats it as user-initiated, then pointed at
+    // the authorization URL; Ziya's /api/mcp/oauth/callback receives the
+    // return and reconnects the server, which this polls for.
+    const signInServer = async (serverName: string) => {
+        setSigningIn(prev => ({ ...prev, [serverName]: true }));
+        const tab = window.open('', '_blank');
+        if (tab) tab.opener = null;
+        const refresh = async () => {
+            setServerDetails({});
+            await fetchMCPStatus();
+            window.dispatchEvent(new Event('mcpStatusChanged'));
+        };
+        try {
+            const response = await fetch('/api/mcp/oauth/sign-in', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ server_name: serverName }),
+            });
+            const data = await response.json();
+            if (data.status === 'redirect' && data.authorization_url) {
+                if (tab) tab.location.href = data.authorization_url;
+                else window.open(data.authorization_url, '_blank', 'noopener');
+                message.info(`Approve access for ${serverName} in the new tab.`);
+                const deadline = Date.now() + 5 * 60 * 1000;
+                while (Date.now() < deadline) {
+                    await new Promise(r => setTimeout(r, 2000));
+                    const d = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}/details`);
+                    if (!d.ok) continue;
+                    const det = await d.json();
+                    if (det.startup_stage === 'ready') {
+                        message.success(`Signed in to ${serverName}`);
+                        break;
+                    }
+                    if (det.startup_failure && det.startup_failure.code !== 'oauth_sign_in_required') break;
+                }
+                await refresh();
+            } else if (data.status === 'connected') {
+                tab?.close();
+                message.success(`${serverName} is signed in`);
+                await refresh();
+            } else {
+                tab?.close();
+                message.error(data.message || data.detail || 'Sign-in failed');
+            }
+        } catch (error) {
+            tab?.close();
+            console.error('OAuth sign-in failed:', error);
+            message.error('Sign-in failed');
+        } finally {
+            setSigningIn(prev => ({ ...prev, [serverName]: false }));
         }
     };
 
@@ -1362,7 +1418,10 @@ const MCPStatusModal: React.FC<MCPStatusModalProps> = ({ visible, onClose, onOpe
                                             )}
                                         </Descriptions>
                                         {detailsLoading[name] ? <Spin /> : serverDetails[name] ? (
-                                            <Tabs defaultActiveKey="tools">
+                                            // A server that failed to start opens on its Logs tab, where
+                                            // the failure and any Sign in button are; under Tools it
+                                            // showed only an empty list.
+                                            <Tabs defaultActiveKey={serverDetails[name].startup_failure || serverDetails[name].preflight_failure ? 'logs' : 'tools'}>
                                                 <TabPane tab={`Tools (${serverDetails[name].tools.length})`} key="tools">
                                                     <List
                                                         dataSource={serverDetails[name].tools}
@@ -1516,6 +1575,30 @@ const MCPStatusModal: React.FC<MCPStatusModalProps> = ({ visible, onClose, onOpe
                                                             created, so the absence of logs is the expected
                                                             outcome rather than a fault. Explain that first,
                                                             above any log tail. */}
+                                                        {serverDetails[name]?.startup_failure && !serverDetails[name]?.preflight_failure && (
+                                                            <Alert
+                                                                type={serverDetails[name]?.startup_failure?.code === 'oauth_sign_in_required' ? 'warning' : 'error'}
+                                                                showIcon
+                                                                style={{ marginBottom: 12 }}
+                                                                message={serverDetails[name]?.startup_failure?.summary}
+                                                                description={
+                                                                    <div style={{ fontSize: 12.5 }}>
+                                                                        <div>{serverDetails[name]?.startup_failure?.detail}</div>
+                                                                        {serverDetails[name]?.startup_failure?.hint && (
+                                                                            <div style={{ marginTop: 6 }}>{serverDetails[name]?.startup_failure?.hint}</div>
+                                                                        )}
+                                                                        {serverDetails[name]?.startup_failure?.code === 'oauth_sign_in_required' && (
+                                                                            <Button size="small" type="primary" style={{ marginTop: 8 }}
+                                                                                loading={!!signingIn[name]}
+                                                                                data-testid="mcp-oauth-sign-in"
+                                                                                onClick={() => signInServer(name)}>
+                                                                                Sign in
+                                                                            </Button>
+                                                                        )}
+                                                                    </div>
+                                                                }
+                                                            />
+                                                        )}
                                                         {serverDetails[name]?.preflight_failure && (
                                                             <div style={{
                                                                 border: `1px solid ${isDarkMode ? '#7a2626' : '#ffccc7'}`,

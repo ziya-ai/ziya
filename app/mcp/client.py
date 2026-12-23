@@ -962,6 +962,31 @@ class MCPClient:
         auth_config = self.server_config.get("auth")
         auth_type = (auth_config.get("type") if isinstance(auth_config, dict)
                      else auth_config if isinstance(auth_config, str) else None)
+        # "oauth" (or a Claude Code / Kiro "oauth" block) is engine-native
+        # too: the SDK's OAuthClientProvider, wrapped by app.utils.mcp_oauth,
+        # becomes the HTTP client's Auth.  A connect never waits on a browser:
+        # with no usable token it stops here, before anything is sent.
+        from app.utils import mcp_oauth
+        oauth_auth = None
+        try:
+            oauth_cfg = mcp_oauth.oauth_settings(self.server_config, server_name)
+            if oauth_cfg is not None:
+                auth_type = None
+                oauth_auth = mcp_oauth.build_auth(server_name, url, oauth_cfg, interactive=False)
+        except (mcp_oauth.OAuthConfigError, mcp_oauth.SignInRequired) as e:
+            if isinstance(e, mcp_oauth.SignInRequired):
+                self.startup_failure = mcp_oauth.sign_in_failure(server_name, str(e))
+            else:
+                self.startup_failure = {
+                    "code": "oauth_config_invalid",
+                    "summary": f"Invalid OAuth settings for {server_name}",
+                    "detail": str(e),
+                    "hint": "Fix the 'oauth' (or 'auth') block of this server in mcp_config.json.",
+                }
+            logger.warning(f"{self.startup_failure['summary']} — {self.startup_failure['detail']}")
+            self.logs.append(f"ERROR: {self.startup_failure['summary']}")
+            self.is_connected = False
+            return False
         auth_handler = None
         if auth_type and auth_type != "bearer":
             from app.plugins import get_remote_auth_provider
@@ -1037,7 +1062,12 @@ class MCPClient:
                         hint="Build the client with app.utils.mcp_sdk_compat.http_module().",
                     )
             else:
-                http_client = sdk_compat.make_http_client(headers=headers, timeout=timeout)
+                http_client = sdk_compat.make_http_client(
+                    headers=headers, timeout=timeout, auth=oauth_auth,
+                    # Metadata, registration and token URLs come from the
+                    # remote server: same SSRF policy as the server URL.
+                    event_hooks=({"request": [mcp_oauth.guard_hook(f"mcp-oauth:{server_name}")]}
+                                 if oauth_auth is not None else None))
             # The SDK does not close a caller-supplied client; own its lifetime
             # here so disconnect() releases the connection pool.
             stack.push_async_callback(http_client.aclose)

@@ -9,7 +9,8 @@ provider stay ``async``.  Guarded by
 tests/test_mcp_routes_not_event_loop_blocking.py.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 import os
 import json
@@ -1305,6 +1306,66 @@ def reauthorize_server(request: ServerReauthorizeRequest):
     except Exception as e:
         logger.error(f"Error reauthorizing server {request.server_name}: {e}")
         raise HTTPException(status_code=500, detail=f"Error reauthorizing server: {str(e)}")
+
+class OAuthServerRequest(BaseModel):
+    server_name: str
+
+
+def _oauth_server_config(server_name: str) -> Dict[str, Any]:
+    cfg = (get_mcp_manager().server_configs or {}).get(server_name)
+    if not cfg or not cfg.get("url"):
+        raise HTTPException(status_code=404, detail=f"No remote MCP server named '{server_name}'")
+    return cfg
+
+
+@router.post("/oauth/sign-in")
+async def oauth_sign_in(request: OAuthServerRequest):
+    """Start an OAuth sign-in for a remote MCP server.
+
+    Returns ``{"status": "redirect", "authorization_url"}`` for the GUI to
+    open, ``"connected"`` when a stored or refreshed token was enough, or
+    ``"error"`` with a message.  The browser's return lands on
+    /oauth/callback; the server is then reconnected.
+    """
+    from app.utils import mcp_oauth
+    cfg = _oauth_server_config(request.server_name)
+    try:
+        if mcp_oauth.oauth_settings(cfg, request.server_name) is None:
+            return {"status": "error",
+                    "message": f"'{request.server_name}' is not configured for OAuth "
+                               f"(add \"oauth\": {{}} to its entry in mcp_config.json)"}
+    except mcp_oauth.OAuthConfigError as e:
+        return {"status": "error", "message": str(e)}
+    mcp_manager = get_mcp_manager()
+
+    async def reconnect():
+        await mcp_manager.restart_server(request.server_name)
+
+    return await mcp_oauth.start_sign_in(request.server_name, cfg, on_success=reconnect)
+
+
+@router.get("/oauth/callback")
+def oauth_callback(request: Request):
+    """The authorization server's redirect back to Ziya.
+
+    Only a ``state`` issued by a sign-in this process started is accepted;
+    any other request gets an error page and changes nothing.
+    """
+    from app.utils import mcp_oauth
+    ok, html = mcp_oauth.handle_callback(dict(request.query_params))
+    return HTMLResponse(html, status_code=200 if ok else 400)
+
+
+@router.post("/oauth/sign-out")
+async def oauth_sign_out(request: OAuthServerRequest):
+    """Forget a server's OAuth tokens and registration, then reconnect it
+    (which reports that a sign-in is required)."""
+    from app.utils import mcp_oauth
+    cfg = _oauth_server_config(request.server_name)
+    cleared = mcp_oauth.clear_tokens(request.server_name, cfg["url"])
+    await get_mcp_manager().restart_server(request.server_name)
+    return {"success": True, "cleared": cleared}
+
 
 @router.post("/toggle-server")
 async def toggle_server(request: ServerToggleRequest):
