@@ -243,6 +243,13 @@ class MCPPrompt:
     description: str
     arguments: List[Dict[str, Any]] = field(default_factory=list)
 
+def _leaf_exception(e: BaseException) -> BaseException:
+    """The first leaf of an (anyio) exception group, else ``e`` itself."""
+    while getattr(e, "exceptions", None):
+        e = e.exceptions[0]
+    return e
+
+
 class MCPClient:
     """
     MCP client for communicating with MCP servers.
@@ -1088,6 +1095,9 @@ class MCPClient:
 
             init_result = await session.initialize()
             logger.info(f"Remote MCP server initialized: {server_name} (protocol={sdk_compat.protocol_version(init_result)})")
+            # Same stages as the stdio path: a remote server that stalls in
+            # tools/list reports 'handshake', and a connected one 'ready'.
+            self.startup_stage = "handshake"
 
             self._sdk_session = session
             self._sdk_exit_stack = stack
@@ -1110,6 +1120,7 @@ class MCPClient:
 
             # Load tools, resources, prompts via the SDK session
             await self._load_remote_capabilities()
+            self.startup_stage = "ready"
             logger.info(f"Remote MCP: {server_name} — {len(self.tools)} tools, {len(self.resources)} resources")
             return True
 
@@ -1128,29 +1139,73 @@ class MCPClient:
             self.is_connected = False
             await self._close_stack(stack)
             return False
+        except asyncio.CancelledError:
+            # A failure in the transport's background task (an HTTP error, a
+            # refused OAuth refresh) reaches this task as a cancellation from
+            # the transport's task group.  Closing the stack exits that group,
+            # which raises the task's real error; a cancellation that came
+            # from the caller is raised again instead and must propagate.
+            cause = await self._transport_failure_cause(stack)
+            if cause is None:
+                raise
+            return await self._remote_connect_failed(cause, stack, server_name, oauth_auth)
         except Exception as e:  # noqa: BLE001 — SDK surface: httpx errors, anyio groups, McpError
-            sdk_problem = sdk_compat.unsupported_sdk_message()
-            if sdk_problem:
-                # Ziya supports mcp 1.x and 2.x; anything else means the
-                # environment was altered after install (often by a bare
-                # 'pip install' of another package).
-                self.startup_failure = {
-                    "code": "mcp_sdk_incompatible",
-                    "summary": f"Incompatible mcp package {sdk_compat.sdk_version()} in Ziya's environment",
-                    "detail": f"{sdk_problem} Connecting to {server_name} failed with: {e}",
-                    "hint": "Run: pip install 'mcp>=1.23,<3'  (or reinstall Ziya with pipx), then restart Ziya.",
-                }
-                logger.error(f"{self.startup_failure['summary']} — {e}")
-                self.logs.append(f"ERROR: {self.startup_failure['summary']}. {self.startup_failure['hint']}")
-                self.is_connected = False
-                await self._close_stack(stack)
-                return False
-            logger.error(f"Failed to connect to remote MCP server {server_name}: {e}", exc_info=True)
-            self.logs.append(f"ERROR: Remote connection failed — {e}")
+            return await self._remote_connect_failed(e, stack, server_name, oauth_auth)
+
+    async def _remote_connect_failed(self, e: BaseException, stack, server_name: str, oauth_auth) -> bool:
+        """Record a failed remote connect, release its stack, return False."""
+        from app.utils import mcp_oauth
+        if oauth_auth is not None and mcp_oauth.is_sign_in_required(e):
+            # The stored token expired and the refresh was refused: only a
+            # new browser sign-in helps, so no retry.
+            self.startup_failure = mcp_oauth.sign_in_failure(
+                server_name, "The stored OAuth token was refused and could not be refreshed")
+            logger.warning(f"{self.startup_failure['summary']} — {self.startup_failure['detail']}")
+            self.logs.append(f"ERROR: {self.startup_failure['summary']}")
             self.is_connected = False
-            self._remote_retryable = True
             await self._close_stack(stack)
             return False
+        sdk_problem = sdk_compat.unsupported_sdk_message()
+        if sdk_problem:
+            # Ziya supports mcp 1.x and 2.x; anything else means the
+            # environment was altered after install (often by a bare
+            # 'pip install' of another package).
+            self.startup_failure = {
+                "code": "mcp_sdk_incompatible",
+                "summary": f"Incompatible mcp package {sdk_compat.sdk_version()} in Ziya's environment",
+                "detail": f"{sdk_problem} Connecting to {server_name} failed with: {e}",
+                "hint": "Run: pip install 'mcp>=1.23,<3'  (or reinstall Ziya with pipx), then restart Ziya.",
+            }
+            logger.error(f"{self.startup_failure['summary']} — {e}")
+            self.logs.append(f"ERROR: {self.startup_failure['summary']}. {self.startup_failure['hint']}")
+            self.is_connected = False
+            await self._close_stack(stack)
+            return False
+        cause = _leaf_exception(e)
+        logger.error(f"Failed to connect to remote MCP server {server_name}: {cause}", exc_info=e)
+        self.logs.append(f"ERROR: Remote connection failed — {type(cause).__name__}: {cause}")
+        self.is_connected = False
+        self._remote_retryable = True
+        await self._close_stack(stack)
+        return False
+
+    @staticmethod
+    async def _transport_failure_cause(stack) -> Optional[BaseException]:
+        """The error behind a transport-raised CancelledError, or None when
+        the cancellation is the caller's (re-raise it)."""
+        task = asyncio.current_task()
+        cause: Optional[BaseException] = None
+        try:
+            if stack is not None:
+                await stack.aclose()
+        except asyncio.CancelledError:
+            return None
+        except Exception as inner:  # noqa: BLE001 — the task group's report of what failed
+            cause = inner
+        cancelling = getattr(task, "cancelling", None)
+        if task is not None and cancelling is not None and cancelling():
+            return None
+        return cause or RuntimeError("the MCP transport cancelled the connection without reporting a cause")
 
     @staticmethod
     async def _close_stack(stack) -> None:
@@ -1159,8 +1214,8 @@ class MCPClient:
             return
         try:
             await stack.aclose()
-        except (OSError, RuntimeError):
-            pass  # nothing further to recover; the connection already failed
+        except Exception as e:  # noqa: BLE001 — the connection already failed; nothing to recover
+            logger.debug(f"Closing a failed remote MCP transport: {type(e).__name__}: {e}")
 
     async def _load_remote_capabilities(self):
         """Load tools/resources/prompts from a remote MCP session."""
