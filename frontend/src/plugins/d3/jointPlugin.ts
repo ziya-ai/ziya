@@ -498,7 +498,7 @@ const isJointSpec = (spec: any): spec is JointSpec => {
 };
 
 // Enhanced shape registry with electrical and network components
-const createShapeRegistry = () => {
+export const createShapeRegistry = () => {
     return {
         // Default fallback
         'default': (spec: JointElement, theme: 'light' | 'dark') => createEnhancedRectElement(spec, theme),
@@ -2144,9 +2144,14 @@ export const fitJointLabel = (text: any, nodeWidth: number, fontSize: number, no
     const padding = 12;                       // ~6px inset each side
     const avgChar = fs * 0.6;                 // mean glyph advance for the bold sans stack
     const cap = Math.max(3, Math.floor((w - padding) / avgChar));
-    if (s.length <= cap) return s;
-    if (cap <= 1) return JOINT_LABEL_ELLIPSIS;
-    return s.slice(0, cap - 1).replace(/\s+$/, '') + JOINT_LABEL_ELLIPSIS;
+    // A wrapped label (lines joined with '\n', see autoSizeJointElement) is
+    // fitted line by line: JointJS draws each line as its own tspan.
+    const fitLine = (line: string): string => {
+        if (line.length <= cap) return line;
+        if (cap <= 1) return JOINT_LABEL_ELLIPSIS;
+        return line.slice(0, cap - 1).replace(/\s+$/, '') + JOINT_LABEL_ELLIPSIS;
+    };
+    return s.includes('\n') ? s.split('\n').map(fitLine).join('\n') : fitLine(s);
 };
 
 // D-130 (regression): the earlier vertical-fit reconciliation DROPPED a label
@@ -2184,6 +2189,114 @@ export const fitJointLabelForNode = (
 ): string => {
     const f = jointLabelFontSize(baseFontSize, nodeHeight);
     return f > 0 ? fitJointLabel(text, nodeWidth, f) : '';
+};
+
+// Auto-sizing for elements whose spec gives no size.  The element loop used to
+// force every such element to 120x80 before its creator ran, overriding the
+// creator's own default (process is 140x60) and leaving fitJointLabel to
+// ellipsis-truncate any label wider than about 12 bold characters ("Applies
+// cleanl…", "Fuzzy hunk…", "Report fail…").  The truncation was arithmetic:
+// fitJointLabel estimates glyph advance and never reads the DOM.  Elements of
+// the basic shape families are now sized to their label, word-wrapped at a
+// per-family maximum text width; a token wider than that is broken across
+// lines, never truncated.  A spec that gives an explicit size is unchanged and
+// keeps the D-146 truncation.
+export const JOINT_GLYPH_ADVANCE_EM = 0.6;     // same estimate as fitJointLabel
+export const JOINT_LABEL_LINE_HEIGHT_EM = 1.2;
+const JOINT_LABEL_INSET = 12;                  // fitJointLabel's horizontal padding
+
+type JointAutoFamily = 'rect' | 'circle' | 'ellipse' | 'diamond' | 'hexagon';
+export interface JointAutoShape {
+    family: JointAutoFamily;
+    base: { width: number; height: number };   // the creator's own default size
+    fontSize: number;                          // the creator's label font size
+    maxTextWidth: number;                      // wrap width for the label text
+}
+const jointAuto = (family: JointAutoFamily, width: number, height: number,
+    fontSize: number, maxTextWidth: number): JointAutoShape =>
+    ({ family, base: { width, height }, fontSize, maxTextWidth });
+
+/** Registry keys whose creators fit their label with fitJointLabelForNode. */
+export const JOINT_AUTO_SIZE_SHAPES: Record<string, JointAutoShape> = {
+    rect: jointAuto('rect', 120, 80, 14, 200),
+    default: jointAuto('rect', 120, 80, 14, 200),
+    box: jointAuto('rect', 120, 80, 14, 200),
+    rectangle: jointAuto('rect', 120, 80, 14, 200),
+    storage: jointAuto('rect', 120, 80, 14, 200),
+    process: jointAuto('rect', 140, 60, 14, 200),
+    circle: jointAuto('circle', 80, 80, 13, 120),
+    node: jointAuto('circle', 80, 80, 13, 120),
+    start: jointAuto('circle', 80, 80, 13, 120),
+    end: jointAuto('circle', 80, 80, 13, 120),
+    ellipse: jointAuto('ellipse', 140, 70, 13, 200),
+    oval: jointAuto('ellipse', 140, 70, 13, 200),
+    diamond: jointAuto('diamond', 120, 80, 12, 96),
+    decision: jointAuto('diamond', 120, 80, 12, 96),
+    rhombus: jointAuto('diamond', 120, 80, 12, 96),
+    hexagon: jointAuto('hexagon', 100, 86, 12, 200),
+};
+
+/** Word-wrap a label to lines no wider than maxTextWidth at this font size.
+ *  Explicit '\n' breaks are kept; a word longer than a line is split. */
+export const wrapJointLabel = (text: any, fontSize: number, maxTextWidth: number): string[] => {
+    const s = (text === undefined || text === null) ? '' : String(text);
+    if (!s) return [];
+    const cap = Math.max(1, Math.floor(maxTextWidth / (fontSize * JOINT_GLYPH_ADVANCE_EM)));
+    const lines: string[] = [];
+    for (const para of s.split('\n')) {
+        let cur = '';
+        for (let word of para.split(/\s+/).filter(Boolean)) {
+            while (word.length > cap) {
+                if (cur) { lines.push(cur); cur = ''; }
+                lines.push(word.slice(0, cap));
+                word = word.slice(cap);
+            }
+            if (!word) continue;
+            if (!cur) cur = word;
+            else if (cur.length + 1 + word.length <= cap) cur += ' ' + word;
+            else { lines.push(cur); cur = word; }
+        }
+        if (cur) lines.push(cur);
+    }
+    return lines;
+};
+
+/** The size an element of this shape needs for its label, and the wrapped
+ *  label.  null for shapes that are not auto-sized. */
+export const autoSizeJointElement = (
+    shapeType: string, text: any,
+): { size: { width: number; height: number }; text: string } | null => {
+    const shape = JOINT_AUTO_SIZE_SHAPES[shapeType];
+    if (!shape) return null;
+    const fs = shape.fontSize;
+    const lines = wrapJointLabel(text, fs, shape.maxTextWidth);
+    const longest = lines.reduce((m, l) => Math.max(m, l.length), 0);
+    const tw = longest * fs * JOINT_GLYPH_ADVANCE_EM + JOINT_LABEL_INSET;
+    const th = lines.length * fs * JOINT_LABEL_LINE_HEIGHT_EM;
+    let w: number;
+    let h: number;
+    switch (shape.family) {
+        case 'circle': w = h = Math.sqrt(tw * tw + th * th) + 8; break;     // circumscribed circle
+        case 'ellipse': w = tw * Math.SQRT2 + 8; h = th * Math.SQRT2 + 12; break;
+        case 'diamond': w = 2 * tw; h = 2 * th + 16; break;                // text box inscribed in the rhombus
+        case 'hexagon': w = tw * 1.5; h = th + 20; break;
+        default: w = tw + 8; h = th + 16;
+    }
+    w = Math.max(shape.base.width, Math.ceil(w));
+    h = Math.max(shape.base.height, Math.ceil(h));
+    if (shape.family === 'circle') w = h = Math.max(w, h);
+    return { size: { width: w, height: h }, text: lines.join('\n') };
+};
+
+/** The spec handed to a shape creator.  An explicit size passes through; a
+ *  missing size is fitted to the label (auto-sized shapes) or set to the
+ *  historical 120x80 (every other shape, unchanged). */
+export const prepareJointElementForCreation = (elementSpec: JointElement, shapeType: string): JointElement => {
+    if (elementSpec.size) return elementSpec;
+    const label = elementSpec.text || elementSpec.label || elementSpec.id;
+    const auto = autoSizeJointElement(shapeType, label);
+    if (!auto) return { ...elementSpec, size: { width: 120, height: 80 } };
+    return { ...elementSpec, size: auto.size, ...(auto.text ? { text: auto.text } : {}) };
 };
 
 // ---------------------------------------------------------------------------
@@ -2961,11 +3074,12 @@ export const jointPlugin: D3RenderPlugin = {
                         console.info(`🔧 JOINT-DEBUG: Auto-positioning element ${elementSpec.id} at grid (${col}, ${row}) -> (${defaultPosition[0]}, ${defaultPosition[1]})`);
                     }
 
-                    const elementWithDefaults = {
-                        ...elementSpec,
-                        position: defaultPosition,
-                        size: elementSpec.size || { width: 120, height: 80 }
-                    };
+                    // An element with no explicit size is fitted to its label
+                    // (prepareJointElementForCreation); explicit sizes pass through.
+                    const elementWithDefaults = prepareJointElementForCreation(
+                        { ...elementSpec, position: defaultPosition },
+                        shapeRegistry[shapeType] ? shapeType : 'rect',
+                    );
 
                     const element = actualCreator(elementWithDefaults, theme);
                     if (element) {
