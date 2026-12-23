@@ -240,7 +240,9 @@ async def call_service_model(
             return await _call_bedrock(config, system_prompt, user_message, max_tokens, temperature)
         elif ep == "google":
             return await _call_google(config, system_prompt, user_message, max_tokens, temperature)
-        elif ep in ("openai", "anthropic", "zai", "meta", "local"):
+        elif ep == "anthropic":
+            return await _call_anthropic(config, system_prompt, user_message, max_tokens, temperature)
+        elif ep in ("openai", "zai", "meta", "local"):
             return await _call_openai_compatible(config, system_prompt, user_message, max_tokens, temperature)
         elif ep.startswith("local-"):
             return await _call_openai_compatible(config, system_prompt, user_message, max_tokens, temperature)
@@ -386,38 +388,71 @@ async def _call_bedrock(config, system_prompt, user_message, max_tokens, tempera
 
 
 async def _call_google(config, system_prompt, user_message, max_tokens, temperature) -> str:
-    """Call via Google Generative AI SDK."""
+    """Call via Google GenAI SDK (google-genai)."""
     try:
-        import google.generativeai as genai
+        from google import genai
+        from google.genai import types
         import asyncio
-        model = genai.GenerativeModel(
-            config["model_id"],
-            system_instruction=system_prompt,
-        )
+        from app.providers.google_direct import _get_or_create_client
+        from app.utils.provider_detection import resolve_credential
 
-        gen_config = genai.GenerationConfig(
+        api_key = resolve_credential("google")
+        client = _get_or_create_client(genai, api_key)
+        gen_config = types.GenerateContentConfig(
+            system_instruction=system_prompt or None,
             max_output_tokens=max_tokens,
             temperature=temperature,
         )
         response = await asyncio.to_thread(
-            model.generate_content,
-            user_message,
-            generation_config=gen_config,
+            client.models.generate_content,
+            model=config["model_id"],
+            contents=user_message,
+            config=gen_config,
         )
         return response.text or ""
     except ImportError:
-        logger.warning("google-generativeai not installed, falling back to bedrock")
+        logger.warning("google-genai not installed, falling back to bedrock")
+        return await _call_bedrock(config, system_prompt, user_message, max_tokens, temperature)
+
+
+async def _call_anthropic(config, system_prompt, user_message, max_tokens, temperature) -> str:
+    """Call via the native Anthropic SDK (anthropic direct)."""
+    try:
+        import asyncio
+        import anthropic
+        from app.utils.provider_detection import resolve_credential
+
+        api_key = resolve_credential("anthropic")
+        client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+        kwargs: Dict[str, Any] = {
+            "model": config["model_id"],
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": user_message}],
+        }
+        if system_prompt:
+            kwargs["system"] = system_prompt
+        if "temperature" not in _unsupported_params_for_model_id(config["model_id"]):
+            kwargs["temperature"] = temperature
+        response = await asyncio.to_thread(client.messages.create, **kwargs)
+        parts = [
+            getattr(block, "text", "")
+            for block in (getattr(response, "content", None) or [])
+            if getattr(block, "type", None) == "text"
+        ]
+        return "".join(parts)
+    except ImportError:
+        logger.warning("anthropic SDK not installed, falling back to bedrock")
         return await _call_bedrock(config, system_prompt, user_message, max_tokens, temperature)
 
 
 async def _call_openai_compatible(config, system_prompt, user_message, max_tokens, temperature) -> str:
-    """Call via OpenAI-compatible API (works for OpenAI and Anthropic direct)."""
+    """Call via OpenAI-compatible API (OpenAI, z.ai, Meta, and local servers)."""
     extra_kwargs: Dict[str, Any] = {}
     try:
         import asyncio
         from openai import OpenAI
-        # z.ai (Zhipu / GLM) is OpenAI-compatible but needs an explicit key
-        # and base URL. OpenAI / Anthropic-direct read their keys from env.
+        # z.ai / Meta / local servers need explicit base URLs and keys;
+        # OpenAI reads OPENAI_API_KEY from the environment.
         # Keys come from the credential registry (app.utils.provider_detection)
         # so this third copy of the alias chain cannot drift from the others.
         from app.utils.provider_detection import resolve_credential
@@ -447,7 +482,7 @@ async def _call_openai_compatible(config, system_prompt, user_message, max_token
             if isinstance(envelope, dict):
                 extra_kwargs["extra_body"] = envelope
         else:
-            client = OpenAI()  # Uses OPENAI_API_KEY / ANTHROPIC_API_KEY from env
+            client = OpenAI()  # Uses OPENAI_API_KEY from env
         # Mirror _call_bedrock: never send temperature to a model that
         # declares it unsupported.  Without this every OpenAI service call
         # (memory extraction, intent judge) 400s on gpt-5.5 / 6.x.
