@@ -8,6 +8,8 @@ import { performEmergencyRecovery } from './emergencyRecovery';
 import { scopedName, whenInstanceKnown } from './instanceIdentity';
 import { shouldPreserveExistingMessages } from './syncMerge';
 import { bumpFlightCounter } from './flightRecorder';
+import { writeShellSnapshot, ShellSnapshotOutcome } from './shellCacheSnapshot';
+import { openShellChannel, ShellChannel, ShellChange } from './shellCacheChannel';
 
 declare global {
     interface IDBDatabase { }
@@ -133,21 +135,44 @@ class ConversationDB implements DB {
     // dual-write debouncer's per-30s save from forcing a full 45s
     // rebuild on the next sync.  Full-rebuild paths (migration, import,
     // clear, forceReset, missing-store recovery) still invalidate
-    // entirely.  A 60s TTL bounds staleness for any path that bypasses
-    // both mechanisms.
+    // entirely.  Other tabs' writes arrive on shellChannel as the same
+    // marks.  The TTL bounds staleness for anything that still slips
+    // through: 30 min with the channel, 60 s without it.  The TTL is what
+    // forces a FULL scan, so it must not be short while a channel exists:
+    // at 60 s the 30 s sync scanned every message body in the store every
+    // ~90 s (776 scans in one 20 h session, then a V8 heap OOM).
     private shellCache: Map<string, Conversation> | null = null;
     private shellCacheTs: number = 0;
     private shellCacheDirtyIds: Set<string> = new Set();
+    private shellChannel: ShellChannel | null = null;
+    // Shell count at which the localStorage snapshot was last too large;
+    // a list that size or larger is not serialised again.
+    private shellSnapshotSkipFrom: number = Infinity;
     // If a single mutation touches more than this many IDs, fall back
     // to full invalidation — the cost of an N-record incremental
     // refresh approaches the cost of the full cursor scan.
     private static readonly SHELL_CACHE_DIRTY_LIMIT = 50;
     private static readonly SHELL_CACHE_TTL_MS = 60_000;
-    private invalidateShellCache(): void { this.shellCache = null; this.shellCacheTs = 0; this.shellCacheDirtyIds.clear(); }
-    private markShellDirty(id: string): void { this.shellCacheDirtyIds.add(id); }
+    private static readonly SHELL_CACHE_CHANNEL_TTL_MS = 30 * 60_000;
+    private invalidateShellCache(): void {
+        this.dropShellCache();
+        this.shellChannel?.post({ all: true });
+    }
+    private dropShellCache(): void { this.shellCache = null; this.shellCacheTs = 0; this.shellCacheDirtyIds.clear(); }
+    private markShellDirty(id: string): void {
+        this.shellCacheDirtyIds.add(id);
+        this.shellChannel?.post({ ids: [id] });
+    }
     private markShellsDirty(ids: string[]): void {
         if (ids.length > ConversationDB.SHELL_CACHE_DIRTY_LIMIT) { this.invalidateShellCache(); return; }
         for (const id of ids) this.shellCacheDirtyIds.add(id);
+        if (ids.length) this.shellChannel?.post({ ids });
+    }
+    // A mark made by another tab.  Applied without posting, so two tabs
+    // never echo a mark back and forth.
+    private applyRemoteShellChange(change: ShellChange): void {
+        if (change.all) { this.dropShellCache(); return; }
+        for (const id of change.ids || []) this.shellCacheDirtyIds.add(id);
     }
     // Mark ids dirty around a write.  The mark on entry covers a read that
     // starts while the write is pending.  It is not enough alone: a
@@ -174,16 +199,20 @@ class ConversationDB implements DB {
     // page load can skip the 600-860ms IDB cursor scan.
     private _persistShellCacheToLS(): void {
         if (!this.shellCache) return;
+        if (this.shellCache.size >= this.shellSnapshotSkipFrom) return;
+        let outcome: ShellSnapshotOutcome = 'failed';
         try {
-            const payload = {
+            outcome = writeShellSnapshot(localStorage, this.shellCacheLSKey, {
                 ts: this.shellCacheTs,
                 shells: Array.from(this.shellCache.values()),
-            };
-            localStorage.setItem(this.shellCacheLSKey, JSON.stringify(payload));
+            });
         } catch {
-            // localStorage may be full or blocked — not fatal.
-            bumpFlightCounter('shellLsWriteFail');
+            // localStorage blocked — not fatal.
         }
+        if (outcome === 'stored') return;
+        // Too large or refused: the helper removed the stale snapshot.
+        if (outcome === 'too_large') this.shellSnapshotSkipFrom = this.shellCache.size;
+        bumpFlightCounter(outcome === 'too_large' ? 'shellLsTooLarge' : 'shellLsWriteFail');
     }
 
     // Seed the in-memory shell cache from localStorage.  Returns true if the
@@ -226,6 +255,9 @@ class ConversationDB implements DB {
             DB_BASE_NAME = stored || DB_ROOT_NAME;
         } catch { DB_BASE_NAME = DB_ROOT_NAME; }
         currentDbName = DB_BASE_NAME;
+        this.shellChannel?.close();
+        this.shellChannel = openShellChannel(scopedName('ziya-db-shells', id),
+            change => this.applyRemoteShellChange(change));
         this.instanceBound = true;
     }
 
@@ -1347,7 +1379,10 @@ class ConversationDB implements DB {
         // have message bodies stripped.
 
         const cacheNow = Date.now();
-        const ttlExpired = cacheNow - this.shellCacheTs >= ConversationDB.SHELL_CACHE_TTL_MS;
+        const ttlMs = this.shellChannel
+            ? ConversationDB.SHELL_CACHE_CHANNEL_TTL_MS
+            : ConversationDB.SHELL_CACHE_TTL_MS;
+        const ttlExpired = cacheNow - this.shellCacheTs >= ttlMs;
 
         // Fast path: cache valid, no dirty IDs.
         if (this.shellCache !== null

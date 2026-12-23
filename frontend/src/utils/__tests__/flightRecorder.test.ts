@@ -376,9 +376,11 @@ describe('wiring', () => {
         expect(read('context/ChatContext.tsx'))
             .toMatch(/bumpSetTransitions\('stream',\s*flightStreamIdsRef\.current,\s*streamingConversations\)/);
         const db = read('utils/db.ts');
-        for (const name of ['shellFullScan', 'shellLsSeed', 'shellLsWriteFail']) {
+        for (const name of ['shellFullScan', 'shellLsSeed']) {
             expect(db).toContain(`bumpFlightCounter('${name}')`);
         }
+        // One call counts a refused write and a too-large snapshot apart.
+        expect(db).toMatch(/bumpFlightCounter\([^)]*'shellLsTooLarge'[^)]*'shellLsWriteFail'\)/);
     });
 
     it('the server keeps the build and user agent, and freeze reports send them too', () => {
