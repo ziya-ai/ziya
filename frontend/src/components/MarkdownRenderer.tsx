@@ -6710,12 +6710,17 @@ export const MusicInlineRenderer: React.FC<{ dsl: string; isDarkMode: boolean }>
                 const { Factory, Renderer, Voice } = vexMod as any;
                 if (cancelled || !containerRef.current) return;
                 containerRef.current.innerHTML = '';
-                const width = Math.max(140, 40 + dsl.split(',').length * 32);
-                const height = 60;
+                // ~32px per note plus room for the treble clef.  The height is
+                // only the drawing surface: the SVG's viewBox is fitted to the
+                // drawn notation after draw() (see below).  A fixed 60px box
+                // cropped the staff, because System places it at y=10 with 40px
+                // of headroom, putting the five lines at y=50..90.
+                const width = Math.max(160, 80 + dsl.split(',').length * 32);
+                const DRAW_HEIGHT = 200;
                 const factory = new (Factory as any)({
                     // 1 is CANVAS and throws on a <span> container; SVG is 2.
                     renderer: {
-                        elementId: containerRef.current, width, height,
+                        elementId: containerRef.current, width, height: DRAW_HEIGHT,
                         backend: Renderer.Backends.SVG,
                     },
                 });
@@ -6804,8 +6809,35 @@ export const MusicInlineRenderer: React.FC<{ dsl: string; isDarkMode: boolean }>
                 const voice = new Voice({ numBeats: 4, beatValue: 4 })
                     .setMode(Voice.Mode.SOFT)
                     .addTickables(notes);
-                system.addStave({ voices: [voice] });
+                const stave = system.addStave({ voices: [voice] });
+                // score.notes({clef}) only positions pitches; without a drawn
+                // clef the staff cannot be read.  Added before draw() so the
+                // formatter starts the notes after it.
+                stave.addClef('treble');
                 factory.draw();
+                // Fit the visible area to what was drawn: the staff (with clef
+                // headroom), every notehead plus a line-space for ledger lines,
+                // and every stem tip.  Octaves -1..9 are allowed, so a note can
+                // land at negative y; the viewBox follows it there.
+                const sp = stave.getSpacingBetweenLines();
+                let top = stave.getYForLine(0) - 2 * sp;
+                let bottom = stave.getYForLine(4) + 2 * sp;
+                for (const n of notes) {
+                    for (const y of n.getYs()) {
+                        top = Math.min(top, y - sp);
+                        bottom = Math.max(bottom, y + sp);
+                    }
+                    try {
+                        const e = n.getStemExtents();
+                        top = Math.min(top, e.topY, e.baseY);
+                        bottom = Math.max(bottom, e.topY, e.baseY);
+                    } catch { /* stemless (whole note): noteheads already counted */ }
+                }
+                top = Math.floor(top - 4);
+                bottom = Math.ceil(bottom + 4);
+                const ctx = factory.getContext();
+                ctx.resize(width, bottom - top);          // resets viewBox to 0,0
+                ctx.setViewBox(0, top, width, bottom - top);
                 // VexFlow writes fill/stroke="black" on the root <svg> and has
                 // no theme hook, so an untreated inline staff is black ink on a
                 // dark background (1.27:1).  Must follow draw(): the elements
