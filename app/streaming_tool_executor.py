@@ -4335,7 +4335,7 @@ class StreamingToolExecutor:
                                 # output, then (a person's turn) drop the
                                 # results this request added; send once more.
                                 from app.utils import overflow_resend
-                                _recovered = overflow_resend.recover(
+                                _recovered = await overflow_resend.recover_async(
                                     conversation_id, conversation, iteration,
                                     stream_event.message, system_content=system_content,
                                     background=self._background_turn,
@@ -6689,7 +6689,7 @@ Please retry the tool call with valid JSON. Ensure:
                     # And the same in-place recovery: fold (or, on a
                     # person's turn, shed), then send again.
                     from app.utils import overflow_resend
-                    _recovered = overflow_resend.recover(
+                    _recovered = await overflow_resend.recover_async(
                         conversation_id, conversation, iteration, error_str,
                         system_content=system_content,
                         background=self._background_turn,

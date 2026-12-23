@@ -757,7 +757,7 @@ def test_the_streaming_executor_hands_a_refused_request_to_on_rejection():
     # (overflow_resend.recover) has declined.
     check = src.rindex("if stream_event.error_type == ErrorType.CONTEXT_LIMIT:", 0, call)
     assert src[check:call].count("if stream_event.error_type ==") == 1
-    assert check < src.index("overflow_resend.recover(") < call
+    assert check < src.index("overflow_resend.recover_async(") < call
     after = src[call:call + 1000]
     assert "thinking_signature_retry_pending = True" in after
     assert after.index("break") < after.index("non_retryable_error_surfaced = True")

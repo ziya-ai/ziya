@@ -53,6 +53,9 @@ _attempts: Dict[str, int] = {}
 # the planner as ``prior_attempts`` so a second refusal's record (and the
 # card's strip) carries the whole history, not only the latest request.
 _history: Dict[str, List[Dict[str, Any]]] = {}
+# Conversations with a recover_async call in flight.  Changed on the event
+# loop only.
+_recovering: set = set()
 
 SHED_NOTICE = (
     "Added by Ziya; the user did not type this. The model provider refused "
@@ -76,9 +79,12 @@ def stash(conversation_id: Optional[str], alternates: List[Alternate]) -> None:
     if not conversation_id:
         return
     if len(_alternates) > _MAX_CONVERSATIONS:
-        _alternates.clear()
-        _attempts.clear()
-        _history.clear()
+        # A recovery in flight (recover_async, on a store-pool thread) reads
+        # its conversation's entries: those are kept, and nothing is cleared
+        # and re-added, so the thread never sees its key missing.
+        for table in (_alternates, _attempts, _history):
+            for key in [k for k in table if k not in _recovering]:
+                del table[key]
     _alternates[conversation_id] = list(alternates)
     _attempts[conversation_id] = 0
     _history[conversation_id] = []
@@ -239,6 +245,33 @@ def recover(conversation_id: Optional[str], conversation: List[Any], iteration: 
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"🧯 OVERFLOW_RECOVERY: failed for {str(conversation_id)[:8]}: {exc!r}")
         return None
+
+
+async def recover_async(conversation_id: Optional[str], conversation: List[Any],
+                        iteration: int, error: Any = "", **kwargs: Any
+                        ) -> Optional[Dict[str, Any]]:
+    """``recover`` for a caller on the event loop: the same arguments and
+    result, run on the retained-result store's pool.
+
+    Setting results aside writes each one to the store, and every write
+    waits for the store's file lock, which the periodic sweep and other Ziya
+    processes also take.  Called on the loop, that wait stopped the server
+    for every conversation (stall report of 2026-12-18: 17 results set
+    aside while the sweep was evicting).  The caller's turn is suspended
+    for the duration, so nothing else changes ``conversation`` meanwhile.
+    Never raises.
+    """
+    from app.utils.tool_result_store import run_on_store_pool
+    if conversation_id:
+        _recovering.add(conversation_id)
+    try:
+        return await run_on_store_pool(recover, conversation_id, conversation, iteration,
+                                       error, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- e.g. the pool is shut down
+        logger.warning(f"🧯 OVERFLOW_RECOVERY: failed for {str(conversation_id)[:8]}: {exc!r}")
+        return None
+    finally:
+        _recovering.discard(conversation_id)
 
 
 def _recover(conversation_id, conversation, iteration, error, system_content,

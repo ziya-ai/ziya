@@ -227,7 +227,7 @@ def test_the_executor_tries_recovery_before_the_handoff_path_and_resends():
     """Fails until the executor diff is applied."""
     from app.streaming_tool_executor import StreamingToolExecutor
     src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    call = src.index("overflow_resend.recover(")
+    call = src.index("overflow_resend.recover_async(")
     assert "conversation_id, conversation, iteration" in src[call:call + 200]
     assert call < src.index("auto_handoff.on_rejection(")
     assert "ErrorType.CONTEXT_LIMIT" in src[call - 500:call]

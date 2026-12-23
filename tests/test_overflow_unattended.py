@@ -305,7 +305,7 @@ def test_the_executor_runs_the_ladder_between_recovery_and_the_handoff_path():
     from app.streaming_tool_executor import StreamingToolExecutor
     src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
     at = src.index("overflow_unattended.recover(")
-    assert src.rindex("overflow_resend.recover(", 0, at) < at < src.index("auto_handoff.on_rejection(")
+    assert src.rindex("overflow_resend.recover_async(", 0, at) < at < src.index("auto_handoff.on_rejection(")
     after = src[at:src.index("auto_handoff.on_rejection(", at)]
     assert "_un['action'] == 'resume'" in after and "thinking_signature_retry_pending = True" in after
     # A stopped turn is reported, not handed off.
