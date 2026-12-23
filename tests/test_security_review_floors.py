@@ -155,6 +155,7 @@ def audit(tmp_path, monkeypatch):
     monkeypatch.setattr(tal, "_DISABLED", False)
 
     def rows():
+        assert tal.flush()      # entries logged on the event loop: writer thread
         return [json.loads(l) for f in sorted(tmp_path.glob("tool_audit_*.jsonl"))
                 for l in f.read_text().splitlines() if l.strip()]
     return tal, rows

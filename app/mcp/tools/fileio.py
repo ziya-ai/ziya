@@ -742,7 +742,10 @@ class FileWriteTool(BaseMCPTool):
             # read_text() gave universal newlines; keep the file's own endings.
             from app.utils.diff_utils.file_ops.file_handlers import write_preserving_line_endings
             write_preserving_line_endings(str(resolved), updated)
-            _auto = _record_auto_context(resolved, project_root, existing)
+            # Off the loop: this reads and rewrites the conversation's record
+            # and measures its files.
+            _auto = await asyncio.to_thread(
+                _record_auto_context, resolved, project_root, existing)
 
             label = (
                 f"replaced {replaced} of {count} occurrence(s)"
@@ -795,7 +798,8 @@ class FileWriteTool(BaseMCPTool):
         except Exception as exc:
             return {"error": True, "message": f"Write failed: {exc}"}
 
-        _auto = _record_auto_context(resolved, project_root, pre_content)
+        _auto = await asyncio.to_thread(
+            _record_auto_context, resolved, project_root, pre_content)
         size = len(content.encode("utf-8"))
         action = "Created" if not exists_before else "Updated"
         logger.info(f"📝 FILEIO: {action} {path_str} ({size:,} bytes)")

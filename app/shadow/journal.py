@@ -332,6 +332,18 @@ class JournalReader:
         max_records = max(1, min(int(max_records), 500))
         records: List[Dict] = []
         next_seq = from_seq
+        resume = self._resume
+        if resume is not None and resume[0] == from_seq:
+            # Nothing appended since the page this continues from: one stat.
+            # A waiter asks five times a second for as long as its command
+            # runs, and each system call gives up the GIL.
+            try:
+                st = os.stat(self.path)
+            except OSError:
+                st = None
+            if (st is not None and (st.st_dev, st.st_ino) == resume[2]
+                    and st.st_size == resume[1]):
+                return {"records": records, "next_seq": next_seq}
         try:
             f = open(self.path, "rb")
         except FileNotFoundError:

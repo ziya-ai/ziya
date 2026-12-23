@@ -96,6 +96,19 @@ TIME_BUDGET_CLOSING_MESSAGE = (
 TIME_BUDGET_ABANDON_SECS = 5.0
 
 
+_HEARTBEAT_WRITER = None
+
+
+def _heartbeat_writer():
+    """The one thread that writes task heartbeats (see ``_heartbeat``)."""
+    global _HEARTBEAT_WRITER
+    if _HEARTBEAT_WRITER is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _HEARTBEAT_WRITER = ThreadPoolExecutor(max_workers=1,
+                                               thread_name_prefix="ziya-heartbeat")
+    return _HEARTBEAT_WRITER
+
+
 def time_budget_grace_secs(budget_secs: int) -> int:
     """Grace for the closing turn: 10% of the budget, clamped to [60, 300]."""
     return int(min(TIME_BUDGET_GRACE_MAX_S,
@@ -493,13 +506,31 @@ async def execute_task_block(
     ) -> None:
         if _hb_storage is None or not run_id:
             return
+        # The throttle record_activity applies first, without a thread hop:
+        # a note-less beat inside the interval writes nothing.
+        import time as _time
+        _last = getattr(_hb_storage, "_last_activity_write", {}).get(run_id, 0.0)
+        if note is None and _time.time() - _last < 5.0:
+            return
+
+        def _write() -> None:
+            try:
+                # ``source`` reaches the durable progress trail so the UI can
+                # tell a model-authored phase note from a tool-derived line
+                # after the fact, not only live on the WS stream.
+                _hb_storage.record_activity(run_id, note=note, source=source)
+            except Exception as e:  # noqa: BLE001
+                logger.debug("Heartbeat write failed: %s", e)
+
+        # Off the loop: the write reads, validates and rewrites the whole
+        # run record (stall reports of December 2026 had the loop here).
+        # One writer thread per process keeps the beats in order.
         try:
-            # ``source`` reaches the durable progress trail so the UI can
-            # tell a model-authored phase note from a tool-derived line
-            # after the fact, not only live on the WS stream.
-            _hb_storage.record_activity(run_id, note=note, source=source)
-        except Exception as e:  # noqa: BLE001
-            logger.debug("Heartbeat write failed: %s", e)
+            asyncio.get_running_loop()
+        except RuntimeError:
+            _write()
+            return
+        _heartbeat_writer().submit(_write)
 
     # Model-authored progress notes: incremental scanner for
     # <progress note="..."/> tags in the streamed text.  Feeds the

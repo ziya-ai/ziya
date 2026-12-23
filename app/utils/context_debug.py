@@ -326,7 +326,7 @@ def _append_entry(
             group["has_failure"] = True
         snapshot = _snapshot_locked(conversation_id) if (force_persist or is_enabled()) else None
     if snapshot is not None:
-        _persist(conversation_id, snapshot)
+        _persist_soon(conversation_id, snapshot)
 
 
 def _snapshot_locked(conversation_id: str) -> Dict[str, Any]:
@@ -759,6 +759,43 @@ def get_payload_frame(conversation_id: str, request_id: str, iteration: int) -> 
 
 
 # ── reads ───────────────────────────────────────────────────────────────
+
+# Snapshots taken on the event loop are written by one thread, in order, so
+# the last one taken is the one on disk.  Written on the loop, each was a
+# JSON encode of the whole ring buffer and a file replace (stall reports of
+# December 2026: three with the loop in _persist).  A caller not on a loop
+# writes directly.
+_persist_executor = None
+_persist_executor_lock = threading.Lock()
+
+
+def _persist_soon(conversation_id: str, snapshot: Dict[str, Any]) -> None:
+    global _persist_executor
+    try:
+        import asyncio
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _persist(conversation_id, snapshot)
+        return
+    with _persist_executor_lock:
+        if _persist_executor is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _persist_executor = ThreadPoolExecutor(max_workers=1,
+                                                   thread_name_prefix="ziya-ctx-debug")
+        _persist_executor.submit(_persist, conversation_id, snapshot)
+
+
+def flush_persist(timeout: float = 5.0) -> bool:
+    """Wait until every snapshot taken so far is on disk."""
+    ex = _persist_executor
+    if ex is None:
+        return True
+    try:
+        ex.submit(lambda: None).result(timeout)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
 
 def _persist(conversation_id: str, snapshot: Dict[str, Any]) -> None:
     try:

@@ -424,7 +424,9 @@ class ConsentLedger:
         reason ``TIMED_OUT_REASON`` and that answer is returned.
         """
         while True:
-            rec = self.store.get(request_id)
+            # Off the loop: the store reads its file at every poll, for as
+            # long as a person takes to answer.
+            rec = await asyncio.to_thread(self.store.get, request_id)
             if rec is None:
                 raise KeyError(f"consent request {request_id!r} disappeared while waiting")
             if rec.settled:

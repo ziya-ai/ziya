@@ -47,16 +47,34 @@ class Waiter(Protocol):
 
 class PollWaiter:
     """A ``Waiter`` for journals written by another process: there is no
-    in-process append event, so sleep in short slices and re-read."""
+    in-process append event, so sleep in short slices and re-read.
 
-    def __init__(self, slice_s: float = 0.2):
+    The slice grows while polls find nothing (by ``growth``, up to
+    ``max_slice_s``) and returns to ``slice_s`` when records arrive.  A
+    command that is printing is followed at ``slice_s``; one that has gone
+    quiet is asked about once a second.  At a fixed 0.2 s, some 25 waiters
+    woke 125 times a second between them, and six to eight were found
+    mid-read in each stall report of 2026-12-18 that showed the process
+    using more CPU than one core.  The cost: the end of a quiet command, or
+    a request to stop waiting, is seen up to ``max_slice_s`` late.
+    """
+
+    def __init__(self, slice_s: float = 0.2, max_slice_s: float = 1.0, growth: float = 1.5):
         self.slice_s = slice_s
+        self.max_slice_s = max(slice_s, max_slice_s)
+        self.growth = max(1.0, growth)
+        self.current_s = slice_s
 
     def clear(self) -> None:
         return None
 
+    def polled(self, got_records: bool) -> None:
+        """Told by ``wait_on_journal`` what the poll before a wait found."""
+        self.current_s = (self.slice_s if got_records
+                          else min(self.max_slice_s, self.current_s * self.growth))
+
     def wait(self, timeout: float) -> None:
-        time.sleep(max(0.0, min(timeout, self.slice_s)))
+        time.sleep(max(0.0, min(timeout, self.current_s)))
 
 
 @dataclass
@@ -148,11 +166,13 @@ def wait_on_journal(reader: Any, spec: WaitSpec, *, waiter: Waiter,
         reason = "ask"
     while reason is None:
         waiter.clear()
+        got_records = False
         while True:
             page = reader.read(cursor, drain)
             recs = page["records"]
             if not recs:
                 break
+            got_records = True
             last_append = now()
             cursor = page["next_seq"]
             for rec in recs:
@@ -204,6 +224,9 @@ def wait_on_journal(reader: Any, spec: WaitSpec, *, waiter: Waiter,
             wait_s = deadline - t_now
             if "quiet" in want:
                 wait_s = min(wait_s, quiet_s - (t_now - last_append))
+            polled = getattr(waiter, "polled", None)
+            if polled is not None:
+                polled(got_records)      # PollWaiter: slow down while idle
             waiter.wait(max(0.01, wait_s))
     result.update({
         "reason": reason, "from_seq": from_seq, "next_seq": cursor,

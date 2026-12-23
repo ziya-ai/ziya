@@ -22,6 +22,8 @@ def log_dir(tmp_path, monkeypatch):
 
 
 def rows(directory):
+    # Entries logged on the event loop are written by the audit writer thread.
+    assert audit.flush()
     return [
         json.loads(line)
         for path in directory.glob("tool_audit_*.jsonl")

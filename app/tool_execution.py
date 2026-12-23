@@ -761,7 +761,13 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                     tool_use_id=ctx.tool_id, tools=ctx.all_tools)
             else:
                 from app.utils.tool_result_sanitizer import sanitize_for_context
-                result_text = sanitize_for_context(result_text, tool_name=ctx.actual_tool_name, args=ctx.args)
+                # Off the loop, as prepare_text_async already is: the
+                # sanitizer decodes base64 PDF/Office blobs and extracts
+                # their text (pdfplumber), which held the event loop in the
+                # stall report of 2026-12-19.
+                result_text = await asyncio.to_thread(
+                    sanitize_for_context, result_text,
+                    tool_name=ctx.actual_tool_name, args=ctx.args)
 
         # Lifecycle hooks (app/utils/lifecycle_hooks.py): ``post_tool`` for
         # every call and ``post_apply`` for a successful ``file_write``.

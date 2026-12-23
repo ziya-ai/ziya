@@ -41,6 +41,7 @@ def audit_dir(tmp_path, monkeypatch):
 def _events(event_name=None):
     """Read back today's security events."""
     log_dir = audit._ensure_log_dir()
+    assert audit.flush()        # entries logged on the event loop: writer thread
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     path = log_dir / f"security_{today}.jsonl"
     if not path.exists():

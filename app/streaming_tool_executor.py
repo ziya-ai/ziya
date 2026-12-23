@@ -1712,8 +1712,11 @@ class StreamingToolExecutor:
         if not mcp_manager.is_initialized:
             await mcp_manager.initialize()
         from app.mcp.enhanced_tools import DirectMCPTool, create_secure_mcp_tools
+        from app.utils.turn_executor import run_on_turn_executor
 
-        all_tools = create_secure_mcp_tools()
+        # Off the loop: when the cache has expired this builds every tool's
+        # wrapper and schema.
+        all_tools = await run_on_turn_executor(create_secure_mcp_tools)
 
         # Per-project tool modes (app/utils/project_tool_modes.py): a project
         # set to gated/autonomous gets an enableable tool (git) even when its

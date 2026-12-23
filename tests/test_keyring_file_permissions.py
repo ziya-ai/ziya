@@ -51,13 +51,23 @@ class TestZiyaHomeHardened:
         # No group/other bits at all.
         assert m & 0o077 == 0, f"~/.ziya is {oct(m)}, expected owner-only"
 
-    def test_get_ziya_home_idempotent_when_preexisting(self, fresh_ziya_home):
-        from app.utils.paths import get_ziya_home
+    def test_a_preexisting_loose_home_is_hardened_by_the_first_call(self, fresh_ziya_home):
+        """The directory is hardened once per path per process (the mkdir and
+        chmod on every call, from some 150 call sites, showed in the stall
+        reports of December 2026).  What must hold is that a directory that
+        already exists at the umask default is hardened by the first call a
+        process makes, not that every later call repeats the chmod."""
+        from app.utils import paths
 
-        first = get_ziya_home()
-        # Loosen perms, then re-call: it should re-harden.
+        os.makedirs(fresh_ziya_home, mode=0o755)
+        os.chmod(fresh_ziya_home, 0o755)
+        first = paths.get_ziya_home()
+        assert _mode(first) & 0o077 == 0
+
+        # A later process (nothing remembered) hardens it again.
         os.chmod(first, 0o755)
-        second = get_ziya_home()
+        paths._prepared_homes.clear()
+        second = paths.get_ziya_home()
         assert str(first) == str(second)
         assert _mode(second) & 0o077 == 0
 

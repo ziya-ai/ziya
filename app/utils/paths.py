@@ -4,6 +4,9 @@ Path utilities for Ziya session management.
 import os
 from pathlib import Path
 
+_prepared_homes: set = set()
+
+
 def get_ziya_home() -> Path:
     """Get the Ziya home directory, creating if necessary."""
     # Allow override via environment variable
@@ -11,7 +14,14 @@ def get_ziya_home() -> Path:
         home = Path(os.environ['ZIYA_HOME'])
     else:
         home = Path.home() / '.ziya'
-    
+    # Created and hardened once per path per process.  It was a mkdir and a
+    # chmod on every call, from some 150 call sites, each giving up the GIL;
+    # stall reports of December 2026 caught the event loop and pool threads
+    # in here.  The environment is still read every call, so a changed
+    # ZIYA_HOME is honoured.
+    key = str(home)
+    if key in _prepared_homes:
+        return home
     home.mkdir(parents=True, exist_ok=True)
     # PenPal #134 [CWE-200]: ~/.ziya holds key material (keyring.json, the
     # PBKDF2 salt) and cached source contents. A plain mkdir leaves it at the
@@ -24,6 +34,7 @@ def get_ziya_home() -> Path:
         os.chmod(home, 0o700)
     except OSError:
         pass
+    _prepared_homes.add(key)
     return home
 
 def get_project_dir(project_id: str) -> Path:
@@ -118,6 +129,22 @@ def scratch_dir(name: str) -> Path:
 
 def validate_relative_path(base_path: str, relative_path: str) -> bool:
     """Ensure relative_path doesn't escape base_path."""
+    # A single plain name can leave the base only by being a symlink: for
+    # any other entry, resolve(base / name) is resolve(base) / name.  One
+    # lstat answers that, where resolving both paths is an lstat per path
+    # component, each giving up the GIL.  Storage classes ask this for every
+    # record id, on the event loop (stall reports of December 2026: twelve
+    # with the loop in this function under ``_run_file``).
+    rel = os.fspath(relative_path) if isinstance(relative_path, (str, os.PathLike)) else ""
+    if (isinstance(rel, str) and rel and rel not in (".", "..") and "\x00" not in rel
+            and "/" not in rel and os.sep not in rel
+            and not (os.altsep and os.altsep in rel)
+            and not (os.name == "nt" and ":" in rel)):
+        try:
+            if not os.path.islink(os.path.join(os.fspath(base_path), rel)):
+                return True
+        except (OSError, ValueError):
+            pass
     base = Path(base_path).resolve()
     full = (base / relative_path).resolve()
     

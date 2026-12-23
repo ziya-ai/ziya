@@ -2535,7 +2535,9 @@ async def stream_chunks(body):
                 if time.time() - _mcp_tools_cache_ts > _MCP_TOOLS_CACHE_TTL:
                     try:
                         from app.mcp.enhanced_tools import create_secure_mcp_tools
-                        _mcp_tools_cache = create_secure_mcp_tools()
+                        from app.utils.turn_executor import run_on_turn_executor
+                        _mcp_tools_cache = await run_on_turn_executor(
+                            create_secure_mcp_tools)
                         _mcp_tools_cache_ts = time.time()
                     except (ImportError, OSError, RuntimeError) as e:
                         logger.warning("Failed to refresh MCP tools cache: %s", e)

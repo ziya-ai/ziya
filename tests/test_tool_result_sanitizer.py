@@ -281,7 +281,11 @@ class TestRequestedBase64Survives:
         # Seam: tool_execution calls the sanitizer with ctx.actual_tool_name.
         import inspect
         import app.tool_execution as te
-        assert 'sanitize_for_context(result_text, tool_name=ctx.actual_tool_name' in inspect.getsource(te)
+        # Called through asyncio.to_thread (off the event loop), so the
+        # arguments follow the function rather than sit inside a call.
+        src = inspect.getsource(te)
+        at = src.index('sanitize_for_context, result_text,')
+        assert 'tool_name=ctx.actual_tool_name' in src[at:at + 160]
 
 
 class TestStripShellEchoHeader:

@@ -252,7 +252,10 @@ async def _harvest(*, run_id, card, artifact, status, project_path) -> Dict[str,
     from app.utils.memory_clock import snapshot
     store = get_memory_storage()
     proposals = get_proposals_store()
-    existing = [m.model_dump() for m in store.list_memories(status="active")]
+    # Reads and validates every memory record; off the loop (six stall
+    # reports of 2026-12-07 had the loop here).
+    existing = await asyncio.to_thread(
+        lambda: [m.model_dump() for m in store.list_memories(status="active")])
     src = source_key(card_id)
     counter = current_activity_count()
     try:

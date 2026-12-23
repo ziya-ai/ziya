@@ -62,10 +62,45 @@ def record_use(key: str, at_ms: Optional[int] = None) -> None:
             used[key] = now
         doc["last_used"] = used
 
+    def _write():
+        try:
+            _store().update(_apply)
+        except Exception as e:  # noqa: BLE001 - usage is advisory
+            logger.debug(f"capability usage not recorded for {key}: {e}")
+
+    # From the event loop (MCPManager.call_tool), one writer thread: the
+    # update waits for a lock other Ziya processes also take (stall report
+    # of 2026-12-07 had the loop in JsonStateStore.locked).
     try:
-        _store().update(_apply)
-    except Exception as e:  # noqa: BLE001 - usage is advisory
-        logger.debug(f"capability usage not recorded for {key}: {e}")
+        import asyncio
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _write()
+        return
+    _writer().submit(_write)
+
+
+_WRITER = None
+
+
+def _writer():
+    global _WRITER
+    with _recent_lock:
+        if _WRITER is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _WRITER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ziya-cap-usage")
+        return _WRITER
+
+
+def flush(timeout: float = 5.0) -> bool:
+    """Wait until every stamp recorded so far is written."""
+    if _WRITER is None:
+        return True
+    try:
+        _WRITER.submit(lambda: None).result(timeout)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def record_skill_use(name: str) -> None:
@@ -80,6 +115,7 @@ def record_mcp_use(server: str) -> None:
 
 def last_used_map() -> Dict[str, int]:
     """``{key: epoch_ms}`` for every capability ever used; ``{}`` if unreadable."""
+    flush()     # a stamp this process queued is part of the answer
     try:
         used = _store().read().get("last_used")
     except Exception:  # noqa: BLE001

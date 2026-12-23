@@ -18,6 +18,7 @@ Use this tool ONLY when:
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -772,17 +773,26 @@ class ViewImageTool(BaseMCPTool):
             return _error(str(exc))
         if not p.is_file():
             return _error(f"{raw}: no such file")
-        data = p.read_bytes()
-        if len(data) > 25 * 1024 * 1024:
-            return _error(f"{raw}: {len(data)} bytes exceeds the 25 MB limit")
+
+        def _load():
+            # Off the loop: up to 25 MB read and base64-encoded (stall
+            # reports of December 2026 had the loop here).
+            data = p.read_bytes()
+            if len(data) > 25 * 1024 * 1024:
+                return len(data), None
+            return len(data), base64.b64encode(data).decode("utf-8")
+
+        size, encoded = await asyncio.to_thread(_load)
+        if encoded is None:
+            return _error(f"{raw}: {size} bytes exceeds the 25 MB limit")
         media_type = "image/svg+xml" if p.suffix.lower() == ".svg" else "image/png"
         from app.utils.image_result_compaction import (
             SUPPORTED_IMAGE_MEDIA_TYPES, unsupported_image_to_text_blocks,
         )
         blocks = [
             {"type": "image", "source": {"type": "base64", "media_type": media_type,
-                                         "data": base64.b64encode(data).decode("utf-8")}},
-            {"type": "text", "text": f"{p} ({len(data) / 1024:.1f} KB) — the file's "
+                                         "data": encoded}},
+            {"type": "text", "text": f"{p} ({size / 1024:.1f} KB) — the file's "
                                      f"exact bytes, not a re-render."},
         ]
         if media_type not in SUPPORTED_IMAGE_MEDIA_TYPES:

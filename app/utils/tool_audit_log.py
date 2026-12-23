@@ -27,10 +27,14 @@ References:
   - Aristotle SDO-183 (hidden character smuggling audit trail)
 """
 
+import asyncio
+import atexit
 import getpass
 import json
 import os
+import queue
 import socket
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +90,71 @@ def _ensure_log_dir() -> Optional[Path]:
             logger.warning(f"Audit log directory creation failed: {e}")
             return None
     return _LOG_DIR
+
+
+# Entries logged from the event loop are written by one thread, in the order
+# they were logged.  Written on the loop, each entry was an open, a write, a
+# close and a chmod, and every one of those gives up the GIL: with other
+# threads busy the loop waited to get it back (stall reports of December
+# 2026: five with the loop in log_tool_execution, one after 26 CPU-seconds).
+# A caller that is not on an event loop writes directly, as before.
+_queue: "queue.SimpleQueue" = queue.SimpleQueue()
+_writer: Optional[threading.Thread] = None
+_writer_lock = threading.Lock()
+
+
+def _write_line(path: Path, line: str) -> None:
+    """Append one entry; the file is owner-only (SEL §5.2.1.1).  Never raises."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass  # Best-effort
+    except Exception:
+        pass  # Audit logging must never break the main flow
+
+
+def _drain() -> None:
+    while True:
+        item = _queue.get()
+        if isinstance(item, threading.Event):
+            item.set()               # flush(): everything before it is written
+        else:
+            _write_line(*item)
+
+
+def _append(path: Path, line: str) -> None:
+    global _writer
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _write_line(path, line)
+        return
+    if _writer is None or not _writer.is_alive():
+        with _writer_lock:
+            if _writer is None or not _writer.is_alive():
+                _writer = threading.Thread(target=_drain, name="ziya-audit-writer", daemon=True)
+                _writer.start()
+    _queue.put((path, line))
+
+
+def flush(timeout: float = 5.0) -> bool:
+    """Wait until every entry logged so far is in its file.  Registered at
+    exit; a reader that needs the file to be current calls it first."""
+    writer = _writer
+    if writer is None or not writer.is_alive():
+        return True
+    done = threading.Event()
+    _queue.put(done)
+    return done.wait(timeout)
+
+
+atexit.register(flush)
 
 
 # Characters of a value examined for credentials before it is cut for the log.
@@ -163,14 +232,7 @@ def log_tool_execution(
         if context_snapshot:
             entry["context"] = context_snapshot
 
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
-
-        # Restrict file permissions to owner-only (SEL §5.2.1.1)
-        try:
-            os.chmod(log_file, 0o600)
-        except OSError:
-            pass  # Best-effort
+        _append(log_file, json.dumps(entry, default=str) + "\n")
     except Exception:
         pass  # Audit logging must never break the main flow
 
@@ -227,13 +289,6 @@ def log_security_event(
             "details": safe_details,
         }
 
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
-
-        # Restrict file permissions to owner-only (SEL §5.2.1.1)
-        try:
-            os.chmod(log_file, 0o600)
-        except OSError:
-            pass  # Best-effort
+        _append(log_file, json.dumps(entry, default=str) + "\n")
     except Exception:
         pass  # Audit logging must never break the main flow
