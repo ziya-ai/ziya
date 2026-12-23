@@ -22,6 +22,7 @@ import { DRAG_MIME, DropIntent, LANES, dropIntent, rejectionText } from './laneD
 import { foldLane, foldSummary, sumTokens } from './laneFold';
 import type { FoldedLane } from './laneFold';
 import { GROUP_DRAG_MIME, PackageLane } from './PackageLane';
+import { pathTotals } from './packageTree';
 import type { GroupBy } from './packageTree';
 
 export interface BenchBoardModel {
@@ -75,14 +76,32 @@ const foldRowStyle: React.CSSProperties = {
 
 const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}t`);
 
+/** localStorage key for the package rows left open, ``{"<lane>|<path>": true}``. */
+export const OPEN_GROUPS_KEY = 'ZIYA_BENCH_OPEN_GROUPS';
+
+function readOpenGroups(): Record<string, boolean> {
+    try {
+        const v = JSON.parse(localStorage.getItem(OPEN_GROUPS_KEY) || '{}');
+        return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+}
+
 export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = null, onSelect, groupBy = 'none', missingByRoot }) => {
     const [notice, setNotice] = useState<string | null>(null);
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-    const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+    const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(readOpenGroups);
+    const toggleGroup = (id: string) => {
+        const next = { ...openGroups };
+        if (next[id]) delete next[id]; else next[id] = true;
+        setOpenGroups(next);
+        try { localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+    };
     const [pendingGroup, setPendingGroup] = useState<
         { keys: string[]; lane: PlacementState; label: string; count: number } | null>(null);
     const grouped = groupBy === 'package';
     const placeable = bench.items.filter(i => i.tier !== 'environment');
+    // A package split across lanes: each row says how much of it is here.
+    const totals = grouped ? pathTotals(placeable) : undefined;
     const laneRefs = {
         always: useRef<HTMLElement>(null),
         ondemand: useRef<HTMLElement>(null),
@@ -198,7 +217,7 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
                             </header>
                             {grouped && (
                                 <PackageLane lane={lane} cards={cards} open={openGroups}
-                                             onToggle={id => setOpenGroups(o => ({ ...o, [id]: !o[id] }))}
+                                             onToggle={toggleGroup} totals={totals}
                                              renderCard={card} missingByRoot={missingByRoot}
                                              onMove={(keys, to, label) => void moveGroup(keys, to, label)} />
                             )}

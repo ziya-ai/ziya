@@ -86,6 +86,16 @@ export function nodeItems(node: GroupNode): BenchItemView[] {
     return out;
 }
 
+/** How many items sit under each group path, over the given cards.  Given
+ * every lane's cards it is the size of the whole package, which a lane's
+ * row is compared with ("3 of 28 here"). */
+export function pathTotals(cards: BenchItemView[]): Record<string, number> {
+    const out: Record<string, number> = {};
+    const walk = (n: GroupNode) => { out[n.path] = nodeItems(n).length; n.children.forEach(walk); };
+    buildPackageTree(cards).forEach(walk);
+    return out;
+}
+
 export function countText(items: BenchItemView[]): string {
     const skills = items.filter(i => i.kind === 'skill').length;
     const servers = items.filter(i => i.kind === 'mcp').length;

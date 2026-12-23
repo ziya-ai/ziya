@@ -72,14 +72,67 @@ def _skill_storage(project_id: str):
     return get_skill_storage(project_id)
 
 
-def _skill_items(project_id: str) -> List[BenchItem]:
+def _with_body(storage, s):
+    """``s`` as ``storage.get`` gives it: with its prompt loaded.
+
+    A stored skill comes from ``list()`` whole.  A file-discovered one
+    comes without its body, and ``get`` loads that by discovering every
+    skill again (a walk of every skills root), once per always-on skill per
+    turn start.  Its own SKILL.md is read instead.
+    """
+    if s.prompt:
+        return s
+    if getattr(s, "skillPath", None):
+        try:
+            from app.services.skill_discovery import load_skill_body
+            full = load_skill_body(s)
+            if full is not None:
+                return full
+        except Exception as e:  # noqa: BLE001 -- fall back to the full lookup
+            logger.debug("bench: body of %s not read directly: %s", s.name, e)
+    return storage.get(s.id) or s
+
+
+def _project_root(project_id: str) -> Optional[str]:
+    try:
+        from app.storage.projects import ProjectStorage
+        from app.utils.paths import get_ziya_home
+        p = ProjectStorage(get_ziya_home()).get(project_id)
+        return p.path if p else None
+    except Exception as e:  # noqa: BLE001
+        logger.debug("bench: project root of %s unavailable: %s", project_id, e)
+        return None
+
+
+def _default_skill_groups(project_id: str, out: List[BenchItem], paths: Dict[str, Optional[str]]) -> None:
+    """File the skills no plugin placed under where the disk says they came
+    from (app/utils/skill_groups.py).  Display metadata: never raises."""
+    loose = [(i.name, paths.get(i.name)) for i in out
+             if not i.groups and i.provenance != "builtin" and paths.get(i.name)]
+    if not loose:
+        return
+    try:
+        from app.utils.skill_groups import default_skill_groups
+        found = default_skill_groups(loose, _project_root(project_id))
+    except Exception as e:  # noqa: BLE001
+        logger.debug("bench: default skill groups unavailable: %s", e)
+        return
+    for i in out:
+        if not i.groups and i.name in found:
+            i.groups = [found[i.name]]
+
+
+def _skill_items(project_id: str, skills: Optional[list] = None) -> List[BenchItem]:
+    """``skills`` is a listing the caller already holds (see prompt_inputs)."""
     out: List[BenchItem] = []
+    paths: Dict[str, Optional[str]] = {}
     seen = set()
-    for s in _skill_storage(project_id).list():
+    for s in (_skill_storage(project_id).list() if skills is None else skills):
         key = make_key("skill", s.name)
         if key in seen:
             continue  # discovery already shadows by name; keep the winner
         seen.add(key)
+        paths[s.name] = getattr(s, "skillPath", None)
         out.append(BenchItem(
             spec=ItemSpec(key=key, kind="skill", tier="placeable",
                           discoverable=(s.visibility == "model_discoverable")),
@@ -89,6 +142,7 @@ def _skill_items(project_id: str) -> List[BenchItem]:
             groups=_capability_meta(
                 "skill", s.name, path=getattr(s, "skillPath", None))["groups"],
         ))
+    _default_skill_groups(project_id, out, paths)
     return out
 
 

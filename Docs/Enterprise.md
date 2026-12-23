@@ -452,6 +452,10 @@ Registration in `register()`:
   existing installs as soon as the provider is registered.
 - Groups from several providers are merged; the first provider to name a
   default wins. A provider that raises is skipped.
+- A skill no provider gives a group gets the open-core default, read from
+  install records, `npx skills` lock files, linked checkouts and grouping
+  folders (`app/utils/skill_groups.py`; see "Grouping by package" in
+  `Skills.md`). A provider's groups replace that default for the skill.
 - `describe` is called for every MCP server on each turn, so keep it cheap
   (cache whatever it reads from disk).
 - A provider may also implement `requirements()`, returning what each bundle

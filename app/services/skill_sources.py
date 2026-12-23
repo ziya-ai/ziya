@@ -9,7 +9,9 @@ in ``~/.ziya/state/skill_sources.json``.
 
 Install copies a skill's bundle into a root discovery already scans and writes
 ``.provenance.json`` beside SKILL.md: ``{source, remote_id, version, checksum,
-installed_at}``.  ``current_version`` against that record is update detection.
+installed_at, source_name, group}``.  ``current_version`` against that record
+is update detection; ``source_name`` and ``group`` are where the Bench files
+the card "by package", kept so they survive the source being removed.
 Installed skills stay read-only in the hub (fork-to-project is backlog).
 """
 from __future__ import annotations
@@ -102,6 +104,11 @@ class SkillSourceProvider(ABC):
     @abstractmethod
     def current_version(self, skill_id: str) -> Optional[str]: ...
 
+    def group_of(self, skill_id: str) -> List[str]:
+        """The group this source files the skill under, outermost first; the
+        Bench shows it below the source's name.  Empty when it has none."""
+        return []
+
 
 # -- frontmatter helpers ----------------------------------------------------
 
@@ -181,6 +188,14 @@ class LocalFolderSource(SkillSourceProvider):
     def current_version(self, skill_id: str) -> Optional[str]:
         d = self._dir_for(skill_id)
         return self._version_of(d) if d is not None else None
+
+    def group_of(self, skill_id: str) -> List[str]:
+        d = self._dir_for(skill_id)
+        if d is None:
+            return []
+        from app.utils.skill_groups import declared_group
+        # A git source declares its groups at the checkout, not at its subdir.
+        return declared_group(getattr(self, "_checkout", self._path), d)
 
 
 # Transports git may use for a skill source.  Set as GIT_ALLOW_PROTOCOL on every
@@ -366,11 +381,27 @@ def _split_bundle(files: Dict[str, bytes]) -> Dict[str, Dict[str, bytes]]:
     return {k: v for k, v in out.items() if "SKILL.md" in v}
 
 
+def _skill_name(files: Dict[str, bytes]) -> Optional[str]:
+    """The ``name`` in a bundle's SKILL.md when discovery would accept it."""
+    from app.services.skill_discovery import _FRONTMATTER_RE, _NAME_RE, _parse_simple_yaml
+    try:
+        m = _FRONTMATTER_RE.match(files["SKILL.md"].decode("utf-8"))
+    except (KeyError, UnicodeDecodeError):
+        return None
+    name = str(_parse_simple_yaml(m.group(1)).get("name") or "") if m else ""
+    return name if _NAME_RE.match(name) and len(name) <= 64 else None
+
+
 def install_skill(source_id: str, skill_id: str, root: Path) -> Dict[str, Any]:
-    """Copy the bundle under ``root/<skill>`` (one dir per skill for a package)
+    """Copy the bundle under ``root/<name>`` (one dir per skill for a package)
     and write provenance beside each SKILL.md.  Returns the record for the
     first skill plus ``path`` and ``installed`` (every skill dir written).
-    KeyError when source or skill is unknown."""
+    KeyError when source or skill is unknown.
+
+    The directory is named after the skill's ``name``, not after the folder
+    it has in the source: discovery skips a skill whose directory and name
+    differ, so such a skill installed without an error and never appeared.
+    ``remote_id`` keeps the source's id, which update checks look it up by."""
     src = get_source(source_id)
     if src is None:
         raise KeyError(source_id)
@@ -378,10 +409,21 @@ def install_skill(source_id: str, skill_id: str, root: Path) -> Dict[str, Any]:
     parts = _split_bundle(bundle.files)
     if not parts:
         raise ValueError(f"{source_id}/{skill_id}: bundle has no SKILL.md")
+    try:
+        group = [str(g) for g in (src.group_of(skill_id) or [])]
+    except Exception as e:  # noqa: BLE001 -- the group is display metadata
+        logger.debug("skill source %s: no group for %s: %s", source_id, skill_id, e)
+        group = []
     installed: List[str] = []
     first: Optional[Dict[str, Any]] = None
     for sub, files in parts.items():
-        dest = root / (sub or bundle.listing.id)
+        folder = sub or bundle.listing.id
+        dest = root / (_skill_name(files) or folder)
+        # An earlier install of this skill under its source folder name.
+        stale = root / folder
+        prior = read_provenance(str(stale)) if stale != dest and stale.is_dir() else None
+        if prior and prior.get("source") == source_id and prior.get("remote_id") == skill_id:
+            shutil.rmtree(stale)
         if dest.exists():
             shutil.rmtree(dest)
         for rel, data in files.items():
@@ -391,7 +433,9 @@ def install_skill(source_id: str, skill_id: str, root: Path) -> Dict[str, Any]:
         name = (fm[0].get("name") if fm else None) or dest.name
         record = {"source": source_id, "remote_id": skill_id, "version": bundle.listing.version,
                   "checksum": checksum(files), "installed_at": int(time.time()),
-                  "requires": bundle.listing.requires if not sub else parse_requires(fm[0].get("requires") if fm else "")}
+                  "requires": bundle.listing.requires if not sub else parse_requires(fm[0].get("requires") if fm else ""),
+                  # A skill of a package is filed under the package.
+                  "source_name": src.name, "group": [bundle.listing.name] if sub else group}
         (dest / PROVENANCE_FILE).write_text(json.dumps(record, indent=2))
         installed.append(str(dest))
         first = first or {**record, "name": name, "path": str(dest)}

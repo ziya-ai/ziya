@@ -41,8 +41,27 @@ When skills or MCP servers were installed as part of a package, the Bench
 shows a **flat / by package** switch next to the lens. *By package* files each
 lane's cards under the package they came from, with the package's components
 nested inside; rows start collapsed and show how many skills and servers they
-hold. Built-in skills go under **Ziya** and everything else under **Not from a
-package**. The switch does not appear when nothing came from a package.
+hold, their token total, and "3 of 28 here" when the rest of the package sits
+in another lane. Built-in skills go under **Ziya** and everything else under
+**Not from a package**. The switch does not appear when nothing came from a
+package. The board opens *by package* until you choose otherwise; the choice
+and the rows you left open are remembered in the browser.
+
+Where a skill's package comes from, with no plugin involved. The first of
+these that answers is used:
+
+| How the skill got there | What is read | Levels |
+|---|---|---|
+| Find > Install | `.provenance.json` beside `SKILL.md` (`source_name`, `group`) | source › group |
+| `npx skills add -g` | `~/.agents/.skill-lock.json`, or `$XDG_STATE_HOME/skills/.skill-lock.json` (`source`, `pluginName`) | repo › plugin |
+| `npx skills add` in a project | `skills-lock.json` in the project (`source`) | repo |
+| A link into a git checkout | the checkout's origin remote, or else its folder name; then the plugin that lists the skill in `.claude-plugin/marketplace.json`, or else its folders | repo › group |
+| Folders you made under a skills root | the folder names | folder › folder |
+
+A lock file applies only to the roots that tool writes: a skill of the same
+name in a `.ziya` root is yours and is not filed under the repo. A level below
+the package is left out when it holds one skill, or everything its parent
+holds. A package manager plugin's answer for a skill replaces this one.
 
 - An item that several packages ship appears under each of them, marked
   "also in N other packages". It is still one item: moving it in one place

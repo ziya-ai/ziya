@@ -8,12 +8,12 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { BenchBoard, BenchBoardModel } from '../BenchBoard';
+import { BenchBoard, BenchBoardModel, OPEN_GROUPS_KEY } from '../BenchBoard';
 import { BenchPanel, BenchPanelModel, GROUP_PREF_KEY } from '../BenchPanel';
 import { GROUP_DRAG_MIME } from '../PackageLane';
 import { mk, mockDataTransfer } from '../benchTestUtils';
 import {
-    BUILTIN_GROUP, UNGROUPED, buildPackageTree, countText, hasPackages, nodeItems, otherPackageCount,
+    BUILTIN_GROUP, UNGROUPED, buildPackageTree, countText, hasPackages, nodeItems, otherPackageCount, pathTotals,
 } from '../packageTree';
 import type { BenchItemView } from '../../../hooks/useBench';
 
@@ -67,6 +67,43 @@ const toggle = (id: string) => fireEvent.click(screen.getByTestId(`group-toggle-
 const chooseMove = async (id: string, to: string) => {
     await act(async () => { fireEvent.change(screen.getByTestId(`group-move-${id}`), { target: { value: to } }); });
 };
+
+// Open rows are remembered in localStorage; each test starts with none.
+beforeEach(() => localStorage.clear());
+
+describe('group row', () => {
+    it('says how much of a package split across lanes is in this lane', () => {
+        const model: BenchBoardModel = {
+            items: [g('skill:a', [['Big']]), g('skill:b', [['Big']]), g('skill:c', [['Big']], { project: 'off' }),
+                    g('skill:whole', [['Small']])],
+            place: jest.fn(async () => {}),
+        };
+        render(<BenchBoard bench={model} groupBy="package" />);
+        expect(screen.getByTestId('group-share-ondemand|Big')).toHaveTextContent('2 of 3 here');
+        expect(screen.getByTestId('group-share-off|Big')).toHaveTextContent('1 of 3 here');
+        expect(screen.getByTestId('group-ondemand|Small')).toBeInTheDocument();
+        expect(screen.queryByTestId('group-share-ondemand|Small')).toBeNull();   // all of it is here
+    });
+    it('carries the token total of what is under it', () => {
+        board('package');
+        expect(screen.getByTestId('group-tokens-ondemand|Big')).toHaveTextContent('20t');      // two cards of 10
+        expect(screen.getByTestId('group-tokens-ondemand|Registry')).toHaveTextContent('10t');
+    });
+    it('remembers which rows are open across a remount, and forgets a closed one', () => {
+        const first = render(<BenchBoard bench={{ items: items(), place: jest.fn(async () => {}) }} groupBy="package" />);
+        toggle('ondemand|Big');
+        toggle('ondemand|Registry');
+        toggle('ondemand|Registry');
+        expect(JSON.parse(localStorage.getItem(OPEN_GROUPS_KEY)!)).toEqual({ 'ondemand|Big': true });
+        first.unmount();
+        board('package');
+        expect(screen.getByTestId('card-skill:own')).toBeInTheDocument();          // Big is open again
+        expect(screen.queryByTestId('card-mcp:quip')).toBeNull();                  // Registry is not
+    });
+    it('pathTotals counts each item once per path', () => {
+        expect(pathTotals(items())).toMatchObject({ Big: 2, 'Big › Set': 1, Small: 1, Registry: 1 });
+    });
+});
 
 describe('board, flat (default)', () => {
     it('shows cards and no package rows', () => {
@@ -161,7 +198,19 @@ describe('panel selector', () => {
         expect(screen.getByTestId('bench-board')).toBeInTheDocument();
         expect(screen.queryByTestId('groupby-package')).toBeNull();
     });
-    it('starts flat, regroups on click and remembers the choice', () => {
+    it('starts by package when nothing was chosen, and writes no choice of its own', () => {
+        render(<BenchPanel bench={panelModel()} />);
+        expect(screen.getByTestId('groupby-package')).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByTestId('group-ondemand|Big')).toBeInTheDocument();
+        expect(localStorage.getItem(GROUP_PREF_KEY)).toBeNull();
+    });
+    it('flat is a choice that is remembered, and regrouping is too', () => {
+        const { unmount } = render(<BenchPanel bench={panelModel()} />);
+        fireEvent.click(screen.getByTestId('groupby-none'));
+        expect(screen.queryByTestId('group-ondemand|Big')).toBeNull();
+        expect(screen.getByTestId('card-skill:own')).toBeInTheDocument();
+        expect(localStorage.getItem(GROUP_PREF_KEY)).toBe('none');
+        unmount();
         render(<BenchPanel bench={panelModel()} />);
         expect(screen.getByTestId('groupby-none')).toHaveAttribute('aria-selected', 'true');
         expect(screen.queryByTestId('group-ondemand|Big')).toBeNull();

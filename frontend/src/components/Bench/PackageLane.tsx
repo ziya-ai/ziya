@@ -27,16 +27,21 @@ export interface PackageLaneProps {
     onMove: (keys: string[], to: PlacementState, label: string) => void;
     /** Per top-level package: how many things it needs that are not installed here. */
     missingByRoot?: Record<string, number>;
+    /** Items under each group path across every lane (packageTree.pathTotals). */
+    totals?: Record<string, number>;
 }
 
 const border = '1px solid var(--mockup-border, rgba(127,127,127,0.35))';
+const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}t`);
 
 const GroupRow: React.FC<PackageLaneProps & { node: GroupNode; root: string; depth: number }> = props => {
-    const { node, root, depth, lane, open, onToggle, renderCard, onMove, missingByRoot } = props;
+    const { node, root, depth, lane, open, onToggle, renderCard, onMove, missingByRoot, totals } = props;
     const id = `${lane.state}|${node.path}`;
     const isOpen = !!open[id];
     const all = nodeItems(node);
     const keys = all.map(i => i.key);
+    const total = totals?.[node.path] ?? all.length;
+    const tokens = all.reduce((n, i) => n + (i.tokens || 0), 0);
     return (
         <div data-testid={`group-${id}`} style={{ marginLeft: depth ? 12 : 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div
@@ -57,6 +62,14 @@ const GroupRow: React.FC<PackageLaneProps & { node: GroupNode; root: string; dep
                                  color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 12 }}>
                     {isOpen ? '▾' : '▸'} <b>{node.label}</b>
                     <span style={{ opacity: 0.6 }}> · {countText(all)}</span>
+                    {total > all.length && (
+                        <span data-testid={`group-share-${id}`} style={{ opacity: 0.6 }}>
+                            {' '}· {all.length} of {total} here
+                        </span>
+                    )}
+                    {tokens > 0 && (
+                        <span data-testid={`group-tokens-${id}`} style={{ opacity: 0.6 }}> · {fmtK(tokens)}</span>
+                    )}
                     {depth === 0 && (missingByRoot?.[node.label] ?? 0) > 0 && (
                         <span data-testid={`group-missing-${id}`} style={{ color: '#d46b08' }}>
                             {' '}· {missingByRoot![node.label]} not installed
