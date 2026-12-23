@@ -163,6 +163,45 @@ def _format_writable_section(
     return lines
 
 
+def _format_reach_section(project_root: Optional[str]) -> List[str]:
+    """Build the 'Where a change can land' subsection.
+
+    States the containment rule /api/apply-changes enforces (project root,
+    plus folders the user added as external paths) so the model knows,
+    before it writes a diff, whether the Apply button can reach the target.
+    Without it a model working on a file elsewhere on disk emitted diffs
+    that could never apply and then routed the user through patch files in
+    /tmp, without saying why.
+    """
+    if not project_root:
+        return []
+    try:
+        from app.utils.external_paths import external_paths_for
+        externals = sorted(str(p) for p in external_paths_for(project_root))
+    except Exception:  # noqa: BLE001 -- this block never raises
+        externals = []
+    lines = [
+        "### Where a change can land",
+        f"  - A diff applies only to a file under the project root, `{project_root}`; "
+        "paths in its headers are relative to that root, not to a directory a shell command `cd`s into.",
+    ]
+    if externals:
+        lines.append(
+            "  - It also applies under these folders the user added to the project "
+            "(write the target as an absolute path): "
+            + ", ".join(f"`{p}`" for p in externals)
+        )
+    lines.append(
+        "  - A file anywhere else can be read but not changed from this conversation: "
+        "Apply, file_write and the shell all refuse it. Say so BEFORE proposing the change, "
+        "and never present a diff for such a file as one the user can apply. Name the two "
+        "remedies: open that directory as its own project, or add it to this project as an "
+        "external path in the file browser. Building a patch file in /tmp for the user to "
+        "apply by hand is a fallback to offer after saying this, not a silent substitute."
+    )
+    return lines
+
+
 def _format_readable_section(task_scope: Optional[Any]) -> List[str]:
     """Build the 'Readable paths (task scope)' subsection.
 
@@ -592,6 +631,7 @@ def build_session_context_section(
     base_policy = _safe_get_effective_policy(project_root)
     sections: List[List[str]] = [
         _format_writable_section(base_policy, task_scope),
+        _format_reach_section(project_root),
         _format_readable_section(task_scope),
         _format_tools_section(task_scope),
         _format_skills_section(task_scope),

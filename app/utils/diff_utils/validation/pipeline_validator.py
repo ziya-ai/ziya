@@ -57,7 +57,40 @@ def missing_target_feedback(file_path: str, project_root: str) -> str:
         "Verify the file path or mark as new file creation with:\n"
         "new file mode 100644\n--- /dev/null"
     )
+    lines.append(
+        "If the file you mean is outside the project root, no diff can be applied "
+        "to it from here: do not re-emit the diff, tell the user the file is "
+        "outside the project."
+    )
     return "\n".join(lines)
+
+
+def unreachable_target_feedback(full_path: str, project_root: str) -> Optional[str]:
+    """Feedback for a patch whose target Apply will refuse, or None.
+
+    /api/apply-changes accepts a target under the project root or under a
+    folder the user added to the project (is_path_explicitly_allowed) and
+    refuses every other path.  The validator used to check only that the
+    file exists, so an absolute-path diff for a file elsewhere on disk
+    validated cleanly and then failed at the click, with nothing said to
+    the model or the user beforehand.
+    """
+    try:
+        from app.services.folder_service import is_path_explicitly_allowed
+    except Exception:  # noqa: BLE001 -- no folder service, nothing to check against
+        return None
+    resolved = os.path.abspath(full_path)
+    root = os.path.abspath(project_root)
+    if is_path_explicitly_allowed(resolved, root):
+        return None
+    return "\n".join([
+        f"❌ Target file is outside the project: {resolved}",
+        f"A diff can be applied only under the project root, {root}, or under a "
+        f"folder the user added to this project as an external path.",
+        "Apply will refuse this diff. Do not re-emit it. Tell the user the file is "
+        "outside the project and cannot be changed from this conversation, and that "
+        "they can open its directory as a project or add it as an external path.",
+    ])
 
 
 def validate_diff_with_full_pipeline(
@@ -125,6 +158,14 @@ def validate_diff_with_full_pipeline(
         return result
     
     full_path = os.path.join(codebase_dir, file_path)
+
+    # Same containment rule as /api/apply-changes, checked before existence:
+    # a file that exists but that Apply will refuse is not a valid target.
+    unreachable = unreachable_target_feedback(full_path, codebase_dir)
+    if unreachable:
+        result["recommendation"] = "Target is outside the project; tell the user"
+        result["model_feedback"] = unreachable
+        return result
 
     # Check if this is a new file creation
     is_new_file = "new file mode" in diff_content or "--- /dev/null" in diff_content

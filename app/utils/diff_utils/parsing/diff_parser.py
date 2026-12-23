@@ -27,6 +27,9 @@ _MAX_HUNK_LINE_COUNT = 1_000_000
 # diff viewer and every apply site agree on the same path.
 _ABSOLUTE_PATH_ROOTS: Tuple[str, ...] = (
     'Users/', 'home/', 'opt/', 'var/', 'usr/', 'tmp/', 'etc/', 'srv/', 'private/',
+    # Home directories on Amazon cloud desktops (/local/home/<user>).  Two
+    # components, so a project's own top-level local/ directory is not caught.
+    'local/home/',
 )
 
 
