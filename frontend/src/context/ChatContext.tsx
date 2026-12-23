@@ -3940,7 +3940,10 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             const inMemoryCount = inMemory?.messages?.length || 0;
                             const isActive = mc.id === currentConversationRef.current;
                             const inMemoryIsNewer = (inMemory?._version || 0) > (mc._version || 0);
-                            if (inMemory && (inMemoryCount > mcMsgCount
+                            // A shell in state holds two blank messages, not a
+                            // body: adopting them and clearing the marker made a
+                            // record every !_isShell write filter lets through.
+                            if (inMemory && !(inMemory as any)._isShell && (inMemoryCount > mcMsgCount
                                 || (isActive && inMemoryCount > 0 && inMemoryCount >= mcMsgCount)
                                 || (inMemoryIsNewer && inMemoryCount > 0))) {
                                 mc.messages = inMemory.messages;
