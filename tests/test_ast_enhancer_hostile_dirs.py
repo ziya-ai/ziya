@@ -34,6 +34,13 @@ class TestHostileDirectoryGuard:
         assert result["skipped"] is True
         assert result["files_processed"] == 0
 
+    def test_tmp_by_its_real_path_is_skipped(self, enhancer):
+        # macOS: /tmp -> /private/tmp; the real path was indexed (2026-12-22).
+        real = os.path.realpath("/tmp")
+        assert ZiyaASTEnhancer._too_broad(real)
+        assert ZiyaASTEnhancer._too_broad(os.path.realpath("/var"))
+        assert not ZiyaASTEnhancer._too_broad(os.path.join(real, "some-project"))  # control
+
     def test_tmp_directory_is_skipped(self, enhancer):
         result = enhancer.process_codebase("/tmp")
         assert result["skipped"] is True

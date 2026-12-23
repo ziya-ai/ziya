@@ -482,8 +482,12 @@ class ZiyaASTEnhancer:
             os.path.abspath("/tmp"),
             os.path.abspath("/var"),
         }
+        # By real path too: on macOS /tmp is a link to /private/tmp, and a
+        # project opened there was indexed (3,337 files, 2026-12-22).
+        hostile_dirs |= {os.path.realpath(d) for d in hostile_dirs}
         # Any filesystem root, including a Windows drive root such as C:\
-        return os.path.dirname(abs_dir) == abs_dir or abs_dir in hostile_dirs
+        return (os.path.dirname(abs_dir) == abs_dir or abs_dir in hostile_dirs
+                or os.path.realpath(abs_dir) in hostile_dirs)
 
     @staticmethod
     def _cache_stamp(path) -> Optional[tuple]:
