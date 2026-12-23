@@ -97,6 +97,13 @@ class JobStartInput(BaseModel):
                                                            "(PYTHONPATH, VIRTUAL_ENV, PATH order). Default: clean.")
 
 
+async def _call_on_job_pool(fn, *args, **kwargs):
+    """A job manager call on the job pool (app.jobs.manager.call_async),
+    not on the loop's default executor."""
+    from app.jobs.manager import call_async
+    return await call_async(fn, *args, **kwargs)
+
+
 def _add_import_hint(out: Dict[str, Any], job_id: Optional[str], project_root: str) -> Dict[str, Any]:
     """Spec §6.1: a non-zero exit with an import error early in the journal,
     under the clean environment, gets a pointer to inherit_env."""
@@ -185,7 +192,7 @@ class JobStartTool(BaseMCPTool):
             wait_s = 0.0
         mgr = get_job_manager()
         try:
-            started = await asyncio.to_thread(
+            started = await _call_on_job_pool(
                 mgr.start, kwargs["command"], project_root=project_root, cwd=kwargs.get("cwd"),
                 outputs=kwargs.get("outputs"), max_runtime_s=kwargs.get("max_runtime_s"),
                 label=kwargs.get("label"), owner=owner, task_scope=_task_scope(),
@@ -271,7 +278,7 @@ class JobWaitTool(BaseMCPTool):
         if out.get("still_running"):
             out["next"] = f"job_wait(job_id={kwargs['job_id']!r}, from_seq={out.get('next_seq')})"
         else:
-            await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
+            await _call_on_job_pool(_add_import_hint, out, kwargs["job_id"], project_root)
         if out.get("reason") == tool_interrupt.REASON:
             tool_interrupt.mark(out, f"Job {kwargs['job_id']}")
         return out
@@ -294,11 +301,11 @@ class JobStatusTool(BaseMCPTool):
         mgr = get_job_manager()
         try:
             if kwargs.get("job_id"):
-                job = await asyncio.to_thread(mgr.get, kwargs["job_id"], project_root)
+                job = await _call_on_job_pool(mgr.get, kwargs["job_id"], project_root)
                 out = {"ok": True, **job.state()}
-                return await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
+                return await _call_on_job_pool(_add_import_hint, out, kwargs["job_id"], project_root)
             owner = _owner(kwargs) if kwargs.get("mine_only", True) else None
-            jobs = await asyncio.to_thread(mgr.list, project_root, owner or None)
+            jobs = await _call_on_job_pool(mgr.list, project_root, owner or None)
         except JobError as e:
             return _error(e)
         return {"ok": True, "count": len(jobs), "jobs": jobs}
@@ -321,14 +328,14 @@ class JobReadTool(BaseMCPTool):
         from app.jobs.manager import JobError, get_job_manager
         project_root = _get_project_root(kwargs)
         try:
-            page = await asyncio.to_thread(
+            page = await _call_on_job_pool(
                 get_job_manager().read, kwargs["job_id"], from_seq=int(kwargs.get("from_seq") or 1),
                 max_records=max(1, min(int(kwargs.get("max_records") or 200), 500)),
                 search=kwargs.get("search"), project_root=project_root)
         except JobError as e:
             return _error(e)
         out = {"ok": True, "job_id": kwargs["job_id"], **page, "note": _UNTRUSTED_NOTE}
-        return await asyncio.to_thread(_add_import_hint, out, kwargs["job_id"], project_root)
+        return await _call_on_job_pool(_add_import_hint, out, kwargs["job_id"], project_root)
 
 
 class JobKillInput(BaseModel):
@@ -345,7 +352,7 @@ class JobKillTool(BaseMCPTool):
         from app.jobs.manager import JobError, get_job_manager
         project_root = _get_project_root(kwargs)
         try:
-            final = await asyncio.to_thread(get_job_manager().kill, kwargs["job_id"],
+            final = await _call_on_job_pool(get_job_manager().kill, kwargs["job_id"],
                                             project_root=project_root, reason="killed")
         except JobError as e:
             return _error(e)

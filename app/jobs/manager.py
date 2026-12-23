@@ -87,6 +87,25 @@ _WAIT_EXECUTOR = ThreadPoolExecutor(
 )
 
 
+# Job tool calls (start, status, read, kill) wait for the first scan of a
+# project's job directories and read job files.  On the loop's default
+# executor a burst of them held nearly every worker (16 and 21 of them in
+# two stall reports of 2026-12-21, most in ``start`` waiting for one
+# scan), while nothing else could start a ``to_thread`` job for 3 s.
+CALL_POOL_WORKERS = 16
+_CALL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=CALL_POOL_WORKERS, thread_name_prefix="ziya-job-call",
+)
+
+
+async def call_async(fn, *args, **kwargs):
+    """``fn(*args, **kwargs)`` on the job pool, with the caller's context
+    (as ``asyncio.to_thread`` gives it)."""
+    ctx = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        _CALL_EXECUTOR, functools.partial(ctx.run, fn, *args, **kwargs))
+
+
 class JobError(Exception):
     def __init__(self, code: str, msg: str):
         super().__init__(msg)
@@ -130,13 +149,38 @@ def _journal_head_matches(journal: Path, max_lines: int = IMPORT_HINT_HEAD_LINES
     return False
 
 
+_READ_CHUNK = 1 << 16
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
 def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+    """A job record, read with ``os.open``, ``os.read`` and ``os.close``.
+
+    Each system call gives up the GIL, and beside busy threads getting it
+    back is what a scan of job directories spends its time on.  ``open()``
+    makes several more calls per file than these three.  A record is
+    smaller than one chunk, so it is one read.
+    """
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | _O_BINARY)
+    except OSError:
         return None
+    try:
+        parts = []
+        while True:
+            chunk = os.read(fd, _READ_CHUNK)
+            parts.append(chunk)
+            if len(chunk) < _READ_CHUNK:
+                break
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(b"".join(parts))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _write_json(path: Path, data: Dict[str, Any]) -> None:
@@ -411,12 +455,23 @@ class JobManager:
                 # after the directory, which does not change root's mtime.
                 complete = False
                 continue
+            # Built outside the manager's lock, and asked for its state
+            # here: for an exited job that reads status.json once and keeps
+            # the result.  Left to the callers, every one of them that came
+            # after a restart read every job's status.json itself (20
+            # callers made 2,859 reads for 429 jobs; stall report of
+            # 2026-12-21 with over twenty workers in those reads).
+            job = Job(d, meta, root_real=real if meta.get("project_root") == real else None)
+            try:
+                job.state()
+            except Exception as e:  # noqa: BLE001 -- the job is attached all the same
+                logger.debug(f"job {meta['job_id']}: state at attach failed: {e}")
             with self._lock:
                 if meta["job_id"] not in self._jobs:
-                    self._jobs[meta["job_id"]] = Job(d, meta)
+                    self._jobs[meta["job_id"]] = job
                     n += 1
                     if _needs_exit_record(meta):
-                        unrecorded.append(self._jobs[meta["job_id"]])
+                        unrecorded.append(job)
         if (complete and stamp is not None
                 and time.time_ns() - stamp > SCAN_STAMP_SETTLE_NS):
             self._scan_stamp[real] = stamp
