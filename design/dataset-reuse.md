@@ -725,10 +725,10 @@ write policy; "diff" files are applied by the owner.
 
 | Slice | Contents | Request tests | Direct | Diff |
 |---|---|---|---|---|
-| A (direct part built 2026-12-12; diffs tested, not applied) | Project key; catalogue; `dataset_list` filters; `entity_set_list`; tools key records on the card's root | T2 | `app/utils/entity_sets.py`, `dataset_catalog.py`, `dataset_store.py` | `app/mcp/tools/dataset_tools.py`, `app/mcp/builtin_tools.py`, `app/routes/dataset_routes.py`, `app/tool_batch.py` |
-| B (direct part built 2026-12-12; diffs tested, not applied) | By-reference datasets (registration, describe, preview, rows, `analyze` by id and by path, `entity_set_save(from_dataset)`, ledger verify); job outputs: `job.json` context, exit record from the reaper, `registration`, the status race, sidecar metadata, hint | T1, T12 | `app/utils/dataset_refs.py`, `dataset_jobs.py`, `analytics/engine.py`, `analytics/analyze.py`, `evidence/verify.py`, `evidence/store.py` | `app/jobs/manager.py`, `app/mcp/tools/job_tools.py`, `dataset_tools.py`, `dataset_routes.py` |
-| C (direct part built 2026-12-12; diffs tested, not applied) | Keyed datasets: definition, append, guards, commit, coverage, views and names in `analyze`; `dataset_append`, `dataset_search`, describe; ledger for keyed; trash | T4 to T9 through the tools | `app/utils/dataset_keyed.py`, `dataset_search.py`, `analytics/analyze.py`, `analytics/guard.py` | `dataset_tools.py`, `builtin_tools.py`, `dataset_routes.py`, `tool_batch.py` |
-| D (direct part built 2026-12-12; diffs tested, not applied) | HTTP v1; environment variable; token bound to the job; the client on the Python path; entity-set read; no double landing | T3, T4 to T10 as the request wrote them | `app/utils/dataset_api.py`, `ziya_dataset_client.py`, `evidence/scope.py` | new `app/api/datasets_v1.py`, `app/server.py`, `app/jobs/policy.py`, `app/jobs/manager.py`, `app/mcp_servers/shell_server.py`, `app/config/env_registry.py` |
+| A (built and applied; committed 2026-12-15, a466b1bd) | Project key; catalogue; `dataset_list` filters; `entity_set_list`; tools key records on the card's root | T2 | `app/utils/entity_sets.py`, `dataset_catalog.py`, `dataset_store.py` | `app/mcp/tools/dataset_tools.py`, `app/mcp/builtin_tools.py`, `app/routes/dataset_routes.py`, `app/tool_batch.py` |
+| B (built and applied; committed 2026-12-15, a466b1bd) | By-reference datasets (registration, describe, preview, rows, `analyze` by id and by path, `entity_set_save(from_dataset)`, ledger verify); job outputs: `job.json` context, exit record from the reaper, `registration`, the status race, sidecar metadata, hint | T1, T12 | `app/utils/dataset_refs.py`, `dataset_jobs.py`, `analytics/engine.py`, `analytics/analyze.py`, `evidence/verify.py`, `evidence/store.py` | `app/jobs/manager.py`, `app/mcp/tools/job_tools.py`, `dataset_tools.py`, `dataset_routes.py` |
+| C (built and applied; committed 2026-12-15, a466b1bd) | Keyed datasets: definition, append, guards, commit, coverage, views and names in `analyze`; `dataset_append`, `dataset_search`, describe; ledger for keyed; trash | T4 to T9 through the tools | `app/utils/dataset_keyed.py`, `dataset_search.py`, `analytics/analyze.py`, `analytics/guard.py` | `dataset_tools.py`, `builtin_tools.py`, `dataset_routes.py`, `tool_batch.py` |
+| D (built and applied; committed 2026-12-15, a466b1bd) | HTTP v1; environment variable; token bound to the job; the client on the Python path; entity-set read; no double landing | T3, T4 to T10 as the request wrote them | `app/utils/dataset_api.py`, `ziya_dataset_client.py`, `evidence/scope.py` | new `app/api/datasets_v1.py`, `app/server.py`, `app/jobs/policy.py`, `app/jobs/manager.py`, `app/mcp_servers/shell_server.py`, `app/config/env_registry.py` |
 
 Tests that pin today's behaviour and change with a slice: the tool-name list and the `dataset_list` shape in
 `tests/backend/test_dataset_tools_and_routes.py`, `test_dataset_list_gains_entity_sets` (A);
@@ -774,7 +774,8 @@ until the tool diff is applied).
 For the owner:
 
 1. ~~Reading files with DuckDB everywhere.~~ Chosen by the owner on 2026-12-12 and built (decision 2).
-2. **A `Host` check for the whole server** (section 16).
+2. **A `Host` check for the whole server** (section 16). Built and declined by the owner on 2026-12-15 (record:
+   `.ziya/data-reuse/round2/security-fixes/all.diff`).
 3. **Re-attaching keyed datasets after a checkout moves**, or keying on the project's UUID
    (`app/storage/projects.py`), which `design/multi-root-projects.md` would prefer. The path key is kept because a
    project record does not always exist when a tool runs, and two key forms for one project would split its
@@ -782,9 +783,8 @@ For the owner:
 
 Not in this design, recorded so it is not lost:
 
-- `analyze` fails 24.8 % of the time in Task Card runs; three message kinds are 79 % of the failures: a `read_*`
-  function in the SQL (the message does not say "put the path in `inputs`"), an unknown file type (`.out`; reworded
-  on 2026-12-04), and a keyword used as an alias without `AS` (`count(*) rows`) [usage 19].
+- ~~`analyze` fails 24.8 % of the time in Task Card runs; three message kinds are 79 % of the failures.~~ Done
+  2026-12-15 (ed0e385f): each of the three now names its fix; stray commas and type binder errors too (2026-12-18).
 - Undo for a keyed write (keeping the previous commit for some days, with a restore call) [generality H1].
 - Covers over an axis that is not time (a genomic position, a block height). The cover algebra is integer intervals
   already; only the parsing and formatting of bounds are about time [generality M3].
