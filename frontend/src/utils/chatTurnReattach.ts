@@ -261,6 +261,22 @@ export const CHAT_TURN_ORPHANED_EVENT = 'chatTurnOrphaned';
 export const ORPHAN_RECLAIM_DELAY_MS = 300;
 export const ORPHAN_RECLAIM_JITTER_MS = 1500;
 
+// A mirror at or above this share of its JS heap limit leaves an orphaned
+// turn alone.  Taking a turn over replays it from its first frame, and an
+// owner that goes away orphans all of its turns at once: a hidden tab at
+// 89% took over 52 turns (17 MB of text) inside three minutes and died
+// (death report of 2026-12-23).  In earlier reports 40 to 52 turns attached
+// together cost 0.5 to 0.75 GB.  The turn stays with the server; the tab
+// that reloaded reattaches to it, and a tab with room may claim it.
+export const ORPHAN_TAKEOVER_MAX_HEAP_PCT = 70;
+
+/** Whether a mirror whose heap is at `heapPct` percent of its limit may take
+ *  over an orphaned turn.  null (the browser reports no heap figure) is yes,
+ *  as before. */
+export function orphanTakeoverAllowed(heapPct: number | null): boolean {
+  return heapPct === null || heapPct < ORPHAN_TAKEOVER_MAX_HEAP_PCT;
+}
+
 /** Streams this tab drives itself, as opposed to mirroring another tab's. */
 export function ownedStreamIds(
   streaming: ReadonlySet<string>,

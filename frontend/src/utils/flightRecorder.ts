@@ -258,6 +258,14 @@ const heapNow = (): { used: number; limit: number } => {
         : { used: 0, limit: 0 };
 };
 
+/** JS heap in use as a percentage of its limit, or null where the browser
+ *  does not report it (performance.memory is Chromium-only). */
+export function heapSharePct(): number | null {
+    const m = (performance as any)?.memory;
+    if (!m || !(m.jsHeapSizeLimit > 0)) return null;
+    return Math.round((m.usedJSHeapSize / m.jsHeapSizeLimit) * 100);
+}
+
 /** Hold a lock for the life of the page.  null = no Web Locks API. */
 function holdTabLock(tabId: string): Promise<boolean | null> {
     const locks = (navigator as any)?.locks;

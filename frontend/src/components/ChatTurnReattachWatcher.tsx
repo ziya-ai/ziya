@@ -34,10 +34,12 @@ import {
   fetchActiveChatTurns,
   fetchChatTurnStatus,
   fetchChatTurnStatuses,
+  orphanTakeoverAllowed,
   probeOtherTabs,
   serverTurnCandidates,
 } from '../utils/chatTurnReattach';
 import { setViewedConversation } from '../utils/chatTurnMux';
+import { bumpFlightCounter, heapSharePct } from '../utils/flightRecorder';
 import {
   CHAT_STREAM_BROKEN_EVENT,
   RECOVERY_DELAYS_MS,
@@ -280,6 +282,14 @@ export const ChatTurnReattachWatcher: React.FC = () => {
       // Another mirror claimed it during the delay, or the owner reloaded
       // and reattached: its 'streaming-state' has marked it here again.
       if (streamingRef.current.has(id) || inFlightRef.current.has(id)) return;
+      // A tab short of heap does not take a turn over: the replay would
+      // end the tab, and with it every turn it already follows.
+      const heapPct = heapSharePct();
+      if (!orphanTakeoverAllowed(heapPct)) {
+        bumpFlightCounter('orphanDeclined');
+        console.warn(`📡 REATTACH: orphaned turn for ${id.slice(0, 8)} not taken over — JS heap at ${heapPct}% of its limit`);
+        return;
+      }
       inFlightRef.current.add(id);
       let marked = false;
       try {

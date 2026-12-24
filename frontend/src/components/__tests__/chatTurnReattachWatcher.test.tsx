@@ -237,3 +237,49 @@ describe('a turn whose owning tab went away is reclaimed', () => {
         expect(mockSend).not.toHaveBeenCalled();
     });
 });
+
+// Death report of 2026-12-23: a hidden tab at 89% of its heap limit took
+// over 52 orphaned turns at once and died replaying them.
+describe('a tab short of heap leaves an orphaned turn alone', () => {
+    const MB = 1048576;
+    const setHeap = (usedMB: number) => Object.defineProperty(performance, 'memory', {
+        configurable: true,
+        value: { usedJSHeapSize: usedMB * MB, jsHeapSizeLimit: 4192 * MB },
+    });
+    const orphan = (id: string) => act(async () => {
+        window.dispatchEvent(new CustomEvent(
+            (reattach as any).CHAT_TURN_ORPHANED_EVENT, { detail: { conversationId: id } }));
+    });
+
+    afterEach(() => { delete (performance as any).memory; });
+
+    it('at 89% nothing is fetched, marked or attached', async () => {
+        mockConvList.conversations = [{ id: 'bg', messages: [human('bg q')] }];
+        await mount();
+        fetchStatus.mockClear();
+        fetchStatus.mockResolvedValue(status('bg'));
+        setHeap(3737);
+        await orphan('bg');
+        await wait(ORPHAN_WAIT_MS);
+        expect(mockSend).not.toHaveBeenCalled();
+        expect(mockActiveChat.addStreamingConversation).not.toHaveBeenCalled();
+        expect(fetchStatus).not.toHaveBeenCalledWith('bg');
+    });
+
+    it('the same turn is taken over once the tab has room', async () => {
+        mockConvList.conversations = [{ id: 'bg', messages: [human('bg q')] }];
+        await mount();
+        fetchStatus.mockResolvedValue(status('bg'));
+        setHeap(3737);
+        await orphan('bg');
+        await wait(ORPHAN_WAIT_MS);
+        expect(mockSend).not.toHaveBeenCalled();
+        // Declining left no claim behind: a later orphaning is honoured.
+        setHeap(2000);
+        await orphan('bg');
+        await wait(ORPHAN_WAIT_MS);
+        expect(mockSend).toHaveBeenCalledTimes(1);
+        expect(mockSend.mock.calls[0][0]).toMatchObject({ conversationId: 'bg', reattach: true });
+        expect(mockActiveChat.addStreamingConversation).toHaveBeenCalledWith('bg');
+    });
+});
