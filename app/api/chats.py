@@ -1282,16 +1282,26 @@ def priority_status_endpoint(conversation: Optional[str] = None):
 async def priority_action_endpoint(chat_id: str, action: str):
     """Hold other work / Release under the composer.  ``claim`` gives
     ``chat_id`` priority: every other turn waits before its next model
-    call.  ``release`` ends the hold, whichever conversation has it."""
-    import asyncio
+    call.  ``share`` adds ``chat_id`` to the conversations that have
+    priority and ``leave`` takes it out again; neither lets held work go.
+    ``release`` ends the hold, whichever conversations have it.
+
+    The claim takes the hold without waiting on the loop's default
+    executor: on the busy server the hold is for, every worker can be
+    occupied.  The owner's title is read afterwards (``label_later``)."""
     from ..utils import priority_hold
-    if action == "claim":
-        label = await asyncio.to_thread(priority_hold.title_of, chat_id)
-        priority_hold.claim(chat_id, label)
+    actions = {"claim": priority_hold.claim, "share": priority_hold.share,
+               "leave": priority_hold.leave}
+    if action in actions:
+        actions[action](chat_id)
+        now = priority_hold.status()
+        if now["owner"] and not now["label"]:
+            priority_hold.label_later(now["owner"])
     elif action == "release":
         priority_hold.release()
     else:
-        raise HTTPException(status_code=404, detail="action must be claim or release")
+        raise HTTPException(status_code=404,
+                            detail="action must be claim, share, leave or release")
     return priority_hold.status(chat_id)
 
 

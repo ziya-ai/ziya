@@ -265,3 +265,95 @@ def test_the_title_shown_to_held_conversations_comes_from_the_record(monkeypatch
 
     monkeypatch.setattr(chat_post, "_load", broken)
     assert ph.title_of(OWNER) == ""          # the notice then says "Another conversation"
+
+
+# ── sharing the hold ──────────────────────────────────────────────────────
+# Reported 2026-12-23: a held conversation could only Take priority (which
+# holds the previous owner) or Release (which lets everything go).
+
+SHARER, THIRD = "conv-sharer", "conv-third"
+
+
+def test_sharing_lets_a_second_conversation_through_and_keeps_the_rest_held():
+    ph.claim(OWNER, label="Outage")
+    assert ph.should_wait(SHARER)                     # held before it shares
+    st = ph.share(SHARER)
+    assert st["mine"] and not st["held"] and st["owners"] == [OWNER, SHARER]
+    assert st["owner"] == OWNER and st["label"] == "Outage"
+    assert not ph.should_wait(SHARER) and not ph.should_wait(OWNER)
+    assert ph.should_wait(THIRD)                      # nothing else was let go
+    assert ph.has_priority(SHARER) and not ph.has_priority(THIRD)
+    ph.share(SHARER)                                  # twice is once
+    assert ph.status()["owners"] == [OWNER, SHARER]
+
+
+def test_the_work_of_a_sharer_is_exempt_too():
+    sp._spawned_parent[KID] = SHARER
+    ph.claim(OWNER)
+    assert ph.should_wait(KID)
+    ph.share(SHARER)
+    assert not ph.should_wait(KID)
+    assert ph.status(KID)["held"] is False and ph.status(KID)["mine"] is False
+
+
+def test_sharing_with_no_hold_takes_it():
+    st = ph.share(SHARER, label="Mine")
+    assert st["active"] and st["mine"] and st["owners"] == [SHARER] and st["label"] == "Mine"
+    assert ph.should_wait(OTHER)
+
+
+def test_a_sharer_can_leave_without_releasing_the_rest():
+    ph.claim(OWNER)
+    ph.share(SHARER)
+    st = ph.leave(SHARER)
+    assert st["active"] and st["held"] and not st["mine"] and st["owners"] == [OWNER]
+    assert ph.should_wait(SHARER) and ph.should_wait(THIRD) and not ph.should_wait(OWNER)
+    assert ph.leave(THIRD)["owners"] == [OWNER]       # one that never shared changes nothing
+
+
+def test_when_the_owner_leaves_the_sharer_keeps_the_hold_and_the_last_one_ends_it():
+    ph.claim(OWNER, label="Outage")
+    ph.share(SHARER)
+    st = ph.leave(OWNER)
+    assert st["active"] and st["owner"] == SHARER and st["held"] and st["label"] == ""
+    assert ph.should_wait(OWNER) and ph.should_wait(THIRD) and not ph.should_wait(SHARER)
+    assert ph.set_label(SHARER, "Now mine") and ph.status()["label"] == "Now mine"
+    assert ph.leave(SHARER)["active"] is False
+    assert not ph.should_wait(THIRD)
+
+
+def test_taking_priority_or_releasing_ends_every_share():
+    ph.claim(OWNER)
+    ph.share(SHARER)
+    ph.claim(THIRD)
+    assert ph.status()["owners"] == [THIRD]
+    assert ph.should_wait(OWNER) and ph.should_wait(SHARER)
+    ph.share(SHARER)
+    ph.release()
+    assert ph.status()["owners"] == [] and not ph.should_wait(OWNER)
+    ph.claim(OWNER)
+    assert ph.should_wait(SHARER)                     # the old share did not survive
+
+
+def test_the_hold_stays_while_only_a_sharer_is_working(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(ph, "_mono", lambda: clock[0])
+    ph.claim(OWNER)
+    ph.share(SHARER)
+    monkeypatch.setattr(ph, "_active_ids", lambda: [SHARER])
+    clock[0] += ph.IDLE_RELEASE_SECONDS + 60
+    assert ph.is_active() and ph.should_wait(THIRD)
+    monkeypatch.setattr(ph, "_active_ids", lambda: [])
+    clock[0] += ph.IDLE_RELEASE_SECONDS + 60
+    assert not ph.is_active() and not ph.should_wait(THIRD)
+
+
+async def test_a_waiting_turn_goes_on_when_its_conversation_shares():
+    ph.claim(OWNER)
+    task = asyncio.ensure_future(_collect(SHARER))
+    await _until(lambda: ph.is_waiting(SHARER))
+    ph.share(SHARER)
+    events = await asyncio.wait_for(task, 2.0)
+    assert events[0]["state"] == ph.PROCESSING_STATE
+    assert events[-1]["state"] == "awaiting_model_response"
+    assert ph.is_active() and ph.should_wait(THIRD)

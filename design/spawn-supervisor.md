@@ -276,7 +276,10 @@ and `delete_branch` in `app/utils/spawn_supervisor.py`.
   reason `priority`, which `idle_info` reports as held; queued children of
   other conversations are not started while it lasts
   (`chat_spawn.drain_queue`). It is in memory and lapses when its
-  conversation has been idle for 15 minutes.
+  conversation has been idle for 15 minutes. Other conversations can join
+  it (`share`, decided 2026-12-23) and leave it (`leave`) without the held
+  work being let go; they and the work they started pass the gate as the
+  owner's do.
 - **Stop** drops each stopped conversation's own join, after-report
   following and addendum batch. The parent's notice lists the stopped
   children apart from failed ones and says not to restart, retry or replace

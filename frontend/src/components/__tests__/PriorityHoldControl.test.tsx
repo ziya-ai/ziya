@@ -69,6 +69,44 @@ test('a conversation held by another one says who has priority and can release o
     expect(screen.queryByTestId('priority-hold')).toBeNull();
 });
 
+test('a held conversation can share priority instead of taking or releasing it', async () => {
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c9', owners: ['c9'], label: 'Outage', held: true, waiting: ['c1'] })));
+    render(<PriorityHoldControl conversationId="c1" />);
+    await flush();
+    expect(screen.getByRole('button', { name: 'Take priority' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Release' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Stop sharing' })).toBeNull();
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c9', owners: ['c9', 'c1'], label: 'Outage', mine: true })));
+    fireEvent.click(screen.getByRole('button', { name: 'Share priority' }));
+    await flush();
+    expect(posts()).toEqual(['/api/v1/chats/c1/priority/share']);
+    expect(screen.getByRole('status')).toHaveTextContent(
+        'Other work is held while you work here · shared with 1 other conversation');
+    expect(screen.queryByRole('button', { name: 'Share priority' })).toBeNull();
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c9', owners: ['c9'], label: 'Outage', held: true })));
+    fireEvent.click(screen.getByRole('button', { name: 'Stop sharing' }));
+    await flush();
+    expect(posts()).toEqual(['/api/v1/chats/c1/priority/share', '/api/v1/chats/c1/priority/leave']);
+    expect(screen.getByRole('button', { name: 'Share priority' })).toBeInTheDocument();
+});
+
+test('a shared hold names how many conversations have it, and its own work is not offered a share', async () => {
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c9', owners: ['c9', 'c8', 'c7'], label: 'Outage', held: true })));
+    const view = render(<PriorityHoldControl conversationId="c1" />);
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent(
+        '“Outage” and 2 others have priority · this conversation waits at its next model call');
+    view.unmount();
+    (fetch as jest.Mock).mockResolvedValue(reply(status({ active: true, owner: 'c9', owners: ['c9'] })));
+    render(<PriorityHoldControl conversationId="c1" />);
+    await flush();
+    expect(screen.queryByRole('button', { name: 'Share priority' })).toBeNull();
+});
+
 test('work of the conversation that has priority is told it is not held', async () => {
     (fetch as jest.Mock).mockResolvedValue(reply(status({ active: true, owner: 'c9' })));
     render(<PriorityHoldControl conversationId="c1" />);
@@ -104,7 +142,8 @@ test('an answer for another conversation is not shown', () => {
     expect(parsePriority(status({ conversation: 'other', active: true }), 'c1')).toBeNull();
     expect(parsePriority(null, 'c1')).toBeNull();
     expect(parsePriority(status({ active: true, mine: true, waiting: ['a'] }), 'c1')).toEqual({
-        active: true, label: '', mine: true, held: false, waiting: 1, others: 0 });
+        active: true, label: '', mine: true, held: false, holders: 1, waiting: 1, others: 0 });
+    expect(parsePriority(status({ active: true, owners: ['c9', 'c1'], mine: true }), 'c1')?.holders).toBe(2);
 });
 
 test('the composer mounts it and a held turn says why it is waiting', () => {

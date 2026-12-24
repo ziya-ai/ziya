@@ -15,8 +15,13 @@ conversation priority.  While the hold is in force:
   spawned, at any depth; Task Card runs launched from it (read from the
   run's usage attribution); anything registered with ``note_parent``.
 
+Other conversations can join the hold with ``share(conversation_id)``: they
+and their work pass the gate as the owner's do, and everything else keeps
+waiting.  ``leave(conversation_id)`` takes one out again without releasing
+the rest.
+
 The hold ends on ``release()``, when another conversation claims it, or by
-itself once the owner and its work have been idle for
+itself once the conversations that have it and their work have been idle for
 ``IDLE_RELEASE_SECONDS``, so a hold that was forgotten cannot stall the
 server for good.
 
@@ -31,7 +36,7 @@ import asyncio
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.utils.logging_utils import logger
 
@@ -60,6 +65,9 @@ _FROM_CONTEXT: Any = object()
 
 _lock = threading.RLock()
 _owner: Optional[str] = None
+# Conversations that share the hold with ``_owner`` (``share``).  They and
+# their work pass the gate as the owner's do.
+_sharers: List[str] = []
 _label = ""
 _since = 0.0        # epoch seconds, for display
 _seen = 0.0         # monotonic: the owner or its work was last seen working
@@ -146,33 +154,55 @@ def _active_ids() -> List[str]:
     return chat_turn_relay.active_conversation_ids()
 
 
-def _owner_working(owner: str) -> bool:
-    """Whether the owner, or a conversation it spawned, has a turn running."""
+def _belongs_any(conversation_id: Optional[str], owners: Sequence[str],
+                 launcher: Optional[str]) -> bool:
+    """Whether ``conversation_id`` is one of ``owners`` or work one started."""
+    return any(_belongs(conversation_id, owner, launcher) for owner in owners)
+
+
+def _queued_ids() -> List[str]:
+    """Spawned children waiting for a slot, those held by a pause left out:
+    a paused child is not pending work."""
+    from app.utils import chat_spawn
+    return [cid for cid in list(chat_spawn._queue) if cid not in chat_spawn._held]
+
+
+def _owner_working(owners: Sequence[str]) -> bool:
+    """Whether a conversation that has priority, or one it spawned, has a
+    turn running or a child waiting to start."""
     try:
-        return any(_belongs(cid, owner, None) for cid in _active_ids())
+        return any(_belongs_any(cid, owners, None)
+                   for cid in (*_active_ids(), *_queued_ids()))
     except Exception as exc:  # noqa: BLE001 -- cannot tell: the idle clock runs
         logger.debug(f"⏸ PRIORITY: relay lookup failed: {exc!r}")
         return False
 
 
-def _current() -> Optional[str]:
-    """The conversation that has priority, after the idle check."""
+def _holders() -> Tuple[str, ...]:
+    """The conversations that have priority, after the idle check: the
+    owner first, then those sharing with it.  Empty when no hold is in force."""
     global _seen, _checked
     if _owner is None:
-        return None
+        return ()
     with _lock:
-        owner = _owner
-        if owner is None:
-            return None
+        if _owner is None:
+            return ()
+        owners = (_owner, *_sharers)
         now = _mono()
         if now - _checked >= _WORKING_CHECK_SECONDS:
             _checked = now
-            if _owner_working(owner):
+            if _owner_working(owners):
                 _seen = now
         if now - _seen < IDLE_RELEASE_SECONDS:
-            return owner
+            return owners
     release(reason=f"idle for {IDLE_RELEASE_SECONDS:.0f}s")
-    return None
+    return ()
+
+
+def _current() -> Optional[str]:
+    """The conversation that took the hold, after the idle check."""
+    owners = _holders()
+    return owners[0] if owners else None
 
 
 def claim(conversation_id: str, label: str = "") -> Dict[str, Any]:
@@ -182,6 +212,7 @@ def claim(conversation_id: str, label: str = "") -> Dict[str, Any]:
         raise ValueError("a conversation id is required")
     with _lock:
         previous = _owner
+        _sharers.clear()
         _owner, _label, _since = conversation_id, (label or "").strip(), time.time()
         _seen = _checked = _mono()
     if previous != conversation_id:
@@ -191,12 +222,83 @@ def claim(conversation_id: str, label: str = "") -> Dict[str, Any]:
     return status(conversation_id)
 
 
+def share(conversation_id: str, label: str = "") -> Dict[str, Any]:
+    """Add ``conversation_id`` to the conversations that have priority.
+    The hold stays in force: everything outside them and their work keeps
+    waiting.  With no hold in force this is ``claim``."""
+    global _seen
+    if not conversation_id:
+        raise ValueError("a conversation id is required")
+    added = False
+    with _lock:
+        held = _owner is not None
+        if held and conversation_id != _owner and conversation_id not in _sharers:
+            _sharers.append(conversation_id)
+            _seen = _mono()
+            added = True
+    if not held:
+        return claim(conversation_id, label)
+    if added:
+        logger.info(f"⏸ PRIORITY: {conversation_id[:8]} shares priority; other turns keep waiting")
+    return status(conversation_id)
+
+
+def leave(conversation_id: str) -> Dict[str, Any]:
+    """Take ``conversation_id`` out of the conversations that have priority.
+    The hold stays for the others, and this one waits at its next model
+    call.  When the conversation that took the hold leaves, the one that
+    has shared longest takes its place; when the last one leaves, the hold
+    is released."""
+    global _owner, _label
+    last = left = False
+    with _lock:
+        if conversation_id in _sharers:
+            _sharers.remove(conversation_id)
+            left = True
+        elif conversation_id and _owner == conversation_id:
+            if _sharers:
+                _owner, _label = _sharers.pop(0), ""
+                left = True
+            else:
+                last = True
+    if last:
+        release(reason="the last conversation with priority left")
+    elif left:
+        logger.info(f"⏸ PRIORITY: {conversation_id[:8]} no longer shares priority")
+    return status(conversation_id)
+
+
+def set_label(conversation_id: str, label: str) -> bool:
+    """Name the hold of ``conversation_id`` for the notice other
+    conversations show.  Ignored when that conversation no longer has it."""
+    global _label
+    with _lock:
+        if not conversation_id or _owner != conversation_id:
+            return False
+        _label = (label or "").strip()
+    return True
+
+
+def _fill_label(conversation_id: str) -> None:
+    set_label(conversation_id, title_of(conversation_id))
+
+
+def label_later(conversation_id: str) -> None:
+    """Read the owner's title and name the hold with it, on a thread of its
+    own.  The claim does not wait for it: on the busy server the hold is
+    for, every worker of the loop's default executor can be occupied, and a
+    claim queued behind them is a button that does nothing."""
+    threading.Thread(target=_fill_label, args=(conversation_id,),
+                     name="ziya-priority-label", daemon=True).start()
+
+
 def release(reason: str = "released") -> Dict[str, Any]:
     """End the hold, whichever conversation has it.  Waiting turns carry on
     within ``POLL_SECONDS`` and the spawn queue is drained."""
     global _owner, _label
     with _lock:
         previous, _owner, _label = _owner, None, ""
+        _sharers.clear()
     if previous:
         logger.info(f"⏸ PRIORITY: hold of {previous[:8]} ended ({reason})")
         try:
@@ -215,12 +317,12 @@ def should_wait(conversation_id: Optional[str], *, launcher: Any = _FROM_CONTEXT
     global _seen
     if not conversation_id:
         return False
-    owner = _current()
-    if owner is None:
+    owners = _holders()
+    if not owners:
         return False
     if launcher is _FROM_CONTEXT:
         launcher = _launcher()
-    if _belongs(conversation_id, owner, launcher):
+    if _belongs_any(conversation_id, owners, launcher):
         _seen = _mono()                    # the owner's work is at a model call
         return False
     return True
@@ -240,8 +342,8 @@ def has_priority(conversation_id: Optional[str] = None) -> bool:
             return False
     if not conversation_id:
         return False
-    owner = _current()
-    return owner is not None and _belongs(conversation_id, owner, _launcher())
+    owners = _holders()
+    return bool(owners) and _belongs_any(conversation_id, owners, _launcher())
 
 
 async def wait(conversation_id: Optional[str], *, key: Optional[str] = None,
@@ -307,6 +409,12 @@ def is_waiting(key: Optional[str]) -> bool:
     return bool(key) and key in _waiting
 
 
+def waiting_ids() -> set:
+    """The conversations with a turn waiting at the gate now."""
+    with _lock:
+        return set(_waiting_ids.values())
+
+
 def other_work(conversation_id: Optional[str]) -> int:
     """How much a hold by ``conversation_id`` would stop: running turns
     that are not its own, live Task Card runs and queued children."""
@@ -334,20 +442,21 @@ def status(conversation_id: Optional[str] = None) -> Dict[str, Any]:
     """The hold as the composer shows it.  With ``conversation_id``: whether
     that conversation has it (``mine``), would wait (``held``), and how
     much other work there is (``others``)."""
-    owner = _current()
+    owners = _holders()
+    owner = owners[0] if owners else None
     with _lock:
         label, since = _label, _since
         waiting = sorted(set(_waiting_ids.values()))
     out: Dict[str, Any] = {
-        "active": owner is not None, "owner": owner,
+        "active": owner is not None, "owner": owner, "owners": list(owners),
         "label": label if owner else "", "since": since if owner else None,
         "waiting": waiting if owner else [],
         "idleReleaseSeconds": IDLE_RELEASE_SECONDS,
     }
     if conversation_id:
         out["conversation"] = conversation_id
-        out["mine"] = owner == conversation_id
-        out["held"] = bool(owner) and not _belongs(conversation_id, owner, None)
+        out["mine"] = conversation_id in owners
+        out["held"] = bool(owners) and not _belongs_any(conversation_id, owners, None)
         out["others"] = other_work(conversation_id)
     return out
 
@@ -368,6 +477,7 @@ def _reset_for_tests() -> None:
     global _owner, _label, _since, _seen, _checked
     with _lock:
         _owner, _label, _since, _seen, _checked = None, "", 0.0, 0.0, 0.0
+        _sharers.clear()
         _parents.clear()
         _waiting.clear()
         _waiting_ids.clear()

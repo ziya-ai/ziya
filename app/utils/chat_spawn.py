@@ -246,6 +246,16 @@ def running_for_root(root_id: str, active_ids: Optional[List[str]] = None) -> in
         from app.agents import chat_turn_relay
         active_ids = chat_turn_relay.active_conversation_ids()
     live = set(active_ids) | _starting
+    # A turn waiting at the priority gate (priority_hold) makes no model
+    # call, so it takes no slot: counted, the held siblings of a spawned
+    # conversation that has priority filled the cap and its own children
+    # were never started.  When the hold ends those turns go on, and the
+    # lineage can be over its cap until some of them end.
+    try:
+        from app.utils import priority_hold
+        live -= priority_hold.waiting_ids()
+    except Exception as exc:  # noqa: BLE001 -- count them: the cap errs low
+        logger.debug(f"⑂ CHAT_SPAWN: priority waiters unknown: {exc!r}")
     return sum(1 for cid, r in list(_spawned_root.items()) if r == root_id and cid in live)
 
 

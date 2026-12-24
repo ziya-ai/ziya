@@ -40,6 +40,16 @@ from fastapi.testclient import TestClient
 
 CHATS_PY = Path(__file__).parent.parent / "app" / "api" / "chats.py"
 
+# Handlers that are ``async def`` with no await on purpose: they touch no
+# file, and must run on the event loop.  Each entry says why.
+_ON_LOOP_BY_DESIGN = {
+    # In-memory state only (app/utils/priority_hold.py).  As a plain ``def``
+    # it would queue for a worker thread on the busy server the hold is for
+    # (reported 2026-12-23: the button did nothing), and ``release`` could
+    # not schedule the spawn-queue drain, which needs the running loop.
+    "priority_action_endpoint",
+}
+
 # Router-method names that mark a function as an HTTP handler.
 _ROUTE_METHODS = {"get", "post", "put", "patch", "delete"}
 
@@ -85,7 +95,7 @@ class TestNoBlockingHandlers:
         handlers = _route_handlers(CHATS_PY.read_text())
         offenders = [
             (name, ln) for name, ln, is_async, n_awaits in handlers
-            if is_async and n_awaits == 0
+            if is_async and n_awaits == 0 and name not in _ON_LOOP_BY_DESIGN
         ]
         assert offenders == [], (
             "These handlers are 'async def' but await nothing, so their file "
@@ -95,6 +105,18 @@ class TestNoBlockingHandlers:
             + "\n\nMake them plain 'def' (Starlette will offload them), or "
             "wrap the blocking work in 'await asyncio.to_thread(...)'."
         )
+
+    def test_on_loop_exemptions_are_live_and_touch_no_storage(self):
+        """An exemption is for a handler that exists, is still a coroutine,
+        and reads no chat record: one that grows file I/O loses it."""
+        source = CHATS_PY.read_text()
+        tree = ast.parse(source)
+        found = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
+        for name in _ON_LOOP_BY_DESIGN:
+            assert name in found, f"{name} is exempt but is no longer an async handler"
+            body = ast.get_source_segment(source, found[name]) or ""
+            for marker in ("get_chat_storage", "_read_json", "_write_json", "ChatStorage(", "open("):
+                assert marker not in body, f"{name} is exempt from the guard but uses {marker}"
 
     def test_scan_is_not_vacuous(self):
         """Guard the guard: the walk must actually find the handlers.

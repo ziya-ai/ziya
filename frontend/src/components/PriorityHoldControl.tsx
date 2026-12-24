@@ -10,9 +10,20 @@ export interface PriorityStatus {
     label: string;
     mine: boolean;
     held: boolean;
+    /** How many conversations have priority (1 unless it is shared). */
+    holders: number;
     waiting: number;
     others: number;
 }
+
+type Action = 'claim' | 'share' | 'leave' | 'release';
+
+const FAILED: Record<Action, string> = {
+    claim: 'Could not hold other work.',
+    share: 'Could not share priority.',
+    leave: 'Could not stop sharing.',
+    release: 'Could not release the hold.',
+};
 
 /** The server's answer for this conversation; null when it is for another one or malformed. */
 export function parsePriority(body: any, conversationId: string): PriorityStatus | null {
@@ -22,6 +33,7 @@ export function parsePriority(body: any, conversationId: string): PriorityStatus
         label: typeof body.label === 'string' ? body.label : '',
         mine: body.mine === true,
         held: body.held === true,
+        holders: Array.isArray(body.owners) ? body.owners.length : (body.active ? 1 : 0),
         waiting: Array.isArray(body.waiting) ? body.waiting.length : 0,
         others: Number.isInteger(body.others) && body.others > 0 ? body.others : 0,
     };
@@ -73,7 +85,7 @@ export default function PriorityHoldControl({ conversationId }: Props) {
         };
     }, [conversationId]);
 
-    const run = async (action: 'claim' | 'release') => {
+    const run = async (action: Action) => {
         if (!conversationId || acting) return;
         setActing(true);
         setError('');
@@ -86,9 +98,7 @@ export default function PriorityHoldControl({ conversationId }: Props) {
             // A reply that lands after the user moved to another conversation is not shown there.
             if (shownRef.current === conversationId) setStatus(parsed);
         } catch {
-            if (shownRef.current === conversationId) {
-                setError(action === 'claim' ? 'Could not hold other work.' : 'Could not release the hold.');
-            }
+            if (shownRef.current === conversationId) setError(FAILED[action]);
             pollRef.current();
         } finally {
             setActing(false);
@@ -97,7 +107,7 @@ export default function PriorityHoldControl({ conversationId }: Props) {
 
     if (!conversationId || !status) return null;
     if (!status.active && status.others === 0 && !error) return null;
-    const button = (label: string, title: string, action: 'claim' | 'release') => (
+    const button = (label: string, title: string, action: Action) => (
         <button type="button" className="child-wait-indicator__toggle" disabled={acting}
             title={title} onClick={() => { void run(action); }}>
             {label}
@@ -105,17 +115,27 @@ export default function PriorityHoldControl({ conversationId }: Props) {
     );
     const claimTitle = 'Give this conversation priority: every other turn, Task Card task and delegate '
         + 'waits at its next model call until you release. Nothing that is running is cut off.';
-    const releaseTitle = 'End the hold: waiting turns carry on from where they stopped';
+    const shareTitle = 'Let this conversation work alongside the ones that have priority. '
+        + 'Everything else stays held.';
+    const leaveTitle = 'Give up this conversation\'s share: it waits at its next model call, '
+        + 'and the hold stays for the others';
+    const releaseTitle = 'End the hold for every conversation: waiting turns carry on from where they stopped';
     const name = status.label ? `“${status.label}”` : 'Another conversation';
+    const extra = status.holders - 1;
+    const who = extra > 0
+        ? `${name} and ${extra} other${extra === 1 ? '' : 's'} have priority`
+        : `${name} has priority`;
     return (
         <div className="child-wait-indicator" data-testid="priority-hold">
             {status.active && (
                 <span className="child-wait-indicator__line" role="status" aria-live="polite">
                     {status.mine
-                        ? <>⏸ Other work is held while you work here{status.waiting > 0 && <> · {status.waiting} waiting</>}</>
+                        ? <>⏸ Other work is held while you work here
+                            {extra > 0 && <> · shared with {extra} other {extra === 1 ? 'conversation' : 'conversations'}</>}
+                            {status.waiting > 0 && <> · {status.waiting} waiting</>}</>
                         : status.held
-                            ? <>⏸ {name} has priority · this conversation waits at its next model call</>
-                            : <>⏸ {name} has priority · this conversation is part of its work</>}
+                            ? <>⏸ {who} · this conversation waits at its next model call</>
+                            : <>⏸ {who} · this conversation is part of its work</>}
                 </span>
             )}
             {!status.active && status.others > 0 && (
@@ -124,6 +144,8 @@ export default function PriorityHoldControl({ conversationId }: Props) {
                 </span>
             )}
             {!status.mine && button(status.active ? 'Take priority' : 'Hold other work', claimTitle, 'claim')}
+            {status.active && status.held && button('Share priority', shareTitle, 'share')}
+            {status.mine && extra > 0 && button('Stop sharing', leaveTitle, 'leave')}
             {status.active && button('Release', releaseTitle, 'release')}
             {error && <span role="alert" className="child-wait-indicator__hint">{error}</span>}
         </div>
