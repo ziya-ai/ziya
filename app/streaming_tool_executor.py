@@ -2708,11 +2708,24 @@ class StreamingToolExecutor:
         except Exception as e:  # noqa: BLE001 - diagnostics must never break a turn
             logger.debug(f"context_debug snapshot failed (non-fatal): {e}")
 
+        # A provider may report usage in more than one event per call
+        # (Anthropic: input at message_start, output at message_delta).  The
+        # iteration-0 bookkeeping below runs on the first event that carries
+        # input; run on every event it recorded each calibration sample, and
+        # logged the accuracy line, twice.
+        _first_input_report = (iteration == 0 and effective_input > 0
+                               and not throttle_state.get('iter0_usage_recorded'))
+        if _first_input_report:
+            throttle_state['iter0_usage_recorded'] = True
+        # The tool set this stream's baseline is keyed on (set at stream start).
+        _baseline_tools = throttle_state.get('baseline_tools')
+
         # --- Accuracy tracking (iteration 0 only) ---
-        if iteration == 0 and conversation_id:
+        if _first_input_report and conversation_id:
             self._track_estimation_accuracy(
                 iteration_usage, conversation, system_content,
                 fresh, cached, total_input,
+                baseline_tools=_baseline_tools,
             )
 
         # --- Calibration recording (iteration 0 only) ---
@@ -2721,10 +2734,11 @@ class StreamingToolExecutor:
             f"cache_write={iteration_usage.cache_write_tokens:,}"
         )
 
-        if iteration == 0:
+        if _first_input_report:
             self._record_calibration(
                 iteration_usage, conversation_id, conversation,
                 system_content, fresh, cached, total_input,
+                baseline_tools=_baseline_tools,
             )
 
     # -- Private helpers for _handle_usage_event --
@@ -2737,6 +2751,7 @@ class StreamingToolExecutor:
         fresh: int,
         cached: int,
         total_input: int,
+        baseline_tools=None,
     ) -> None:
         """Compare our token estimate against actual usage from the provider."""
         try:
@@ -2792,27 +2807,32 @@ class StreamingToolExecutor:
                     msg, calibrator, has_calibration, estimation_model_family
                 )
 
-            # Include system content
-            system_tokens = 0
-            if system_content:
-                system_tokens = self._estimate_content_tokens(
-                    system_content, calibrator, has_calibration, estimation_model_family
-                )
-
-            # Add baseline overhead
+            # Baseline overhead: the tool schemas plus the system text the
+            # probe measured (everything up to the codebase section), for
+            # this stream's own tool set.
+            from app.utils.token_calibrator import (
+                baseline_tokens_for, has_unpriced_blocks, uncovered_system)
             baseline_overhead = 0
             if has_calibration and estimation_model_family:
-                try:
-                    baseline_overhead = calibrator.get_baseline_overhead(model_family=estimation_model_family)
-                    baseline_overhead = baseline_overhead if baseline_overhead > 0 else 0
-                except (KeyError, AttributeError, TypeError):
-                    baseline_overhead = 0
+                baseline_overhead = baseline_tokens_for(
+                    calibrator, estimation_model_family, baseline_tools)
+
+            # System content the baseline does not already cover.  Pricing
+            # the whole prompt here counted the template twice.
+            system_tokens = 0
+            _uncovered_system = uncovered_system(system_content, baseline_overhead)
+            if _uncovered_system:
+                system_tokens = self._estimate_content_tokens(
+                    _uncovered_system, calibrator, has_calibration, estimation_model_family
+                )
 
             estimated_tokens = conversation_tokens + system_tokens + baseline_overhead
 
-            # Compare to actual
+            # Compare to actual: everything billed as input, however it was
+            # cached.  A call that both read and wrote the cache used to be
+            # compared against fresh + written only, dropping what it read.
             cache_written = iteration_usage.cache_write_tokens
-            actual_tokens = (fresh + cache_written) if cache_written > 0 else total_input
+            actual_tokens = total_input + cache_written
             error_pct = (abs(estimated_tokens - actual_tokens) / actual_tokens * 100) if actual_tokens > 0 else 0
 
             # Raw character volume the estimator was handed, so a future
@@ -2838,6 +2858,16 @@ class StreamingToolExecutor:
                 f"actual_parts: fresh={fresh:,} cached={cached:,} cache_write={cache_written:,} "
                 f"({estimation_method})"
             )
+
+            # Keep the baseline in check with what was billed.  The calibrator
+            # only moves it when the baseline dominates the request, so the
+            # error of the content estimate cannot leak into it; images and
+            # documents are not priced above, so such a request is skipped.
+            if (has_calibration and calibrator and baseline_tools is not None
+                    and baseline_overhead > 0 and not has_unpriced_blocks(conversation)):
+                calibrator.observe_baseline(
+                    estimation_model_family, baseline_tools,
+                    actual_tokens, conversation_tokens + system_tokens)
         except (ImportError, KeyError, AttributeError, ValueError, ZeroDivisionError) as e:
             logger.debug(f"Error in accuracy tracking: {e}")
 
@@ -2982,6 +3012,7 @@ class StreamingToolExecutor:
         fresh: int,
         cached: int,
         total_input: int,
+        baseline_tools=None,
     ) -> None:
         """Record actual token usage for future calibration improvement."""
         try:
@@ -3044,7 +3075,8 @@ class StreamingToolExecutor:
             # sample gets rejected. Subtract the known baseline overhead
             # (learned once via the baseline probe) before attributing tokens
             # to files so only genuinely content-derived tokens remain.
-            baseline_overhead = calibrator.get_baseline_overhead(model_family)
+            from app.utils.token_calibrator import baseline_tokens_for, uncovered_system
+            baseline_overhead = baseline_tokens_for(calibrator, model_family, baseline_tools)
             # If the learned baseline overhead meets or exceeds the effective
             # input, no tokens remain that can be attributed to file content.
             # Flooring to 1 here (and again on file_only_tokens below) would
@@ -3067,7 +3099,10 @@ class StreamingToolExecutor:
             # the split cancels) came out ~5x high (13.4 learned for opus-5-5).
             from app.utils.token_calibrator import payload_text_chars
             file_chars = sum(len(c) for c in file_contents.values())
-            total_input_chars = max(1, payload_text_chars(system_content, conversation))
+            # The baseline already holds the tokens of the system template,
+            # so its characters are left out of the split as well.
+            total_input_chars = max(1, payload_text_chars(
+                uncovered_system(system_content, baseline_overhead), conversation))
             file_only_tokens = int(effective_input * (file_chars / total_input_chars))
 
             # Pre-validate before handing the sample to the calibrator.
@@ -3533,8 +3568,12 @@ class StreamingToolExecutor:
                 # with different tool sets share the family's baseline, and
                 # each used to invalidate the other's and probe again.
                 from app.utils.mcp_ondemand import in_context_tools
+                _in_context_tools = in_context_tools(bedrock_tools)
+                # The usage handler reads this stream's baseline by tool set:
+                # the family's current figure may be another stream's.
+                throttle_state['baseline_tools'] = _in_context_tools
                 should_establish_baseline = not calibrator.recall_baseline(
-                    model_family, in_context_tools(bedrock_tools))
+                    model_family, _in_context_tools)
             except (ImportError, KeyError, AttributeError) as e:
                 logger.debug(f"Could not check baseline status: {e}")
         
@@ -3729,11 +3768,10 @@ class StreamingToolExecutor:
                     # Without the strip the whole codebase lands in the
                     # persisted baseline AND is estimated again as
                     # system_tokens on every request (est ≈ 2x actual).
-                    baseline_system_text = system_content if isinstance(system_content, str) else ""
-                    _cb_marker = 'Below is the current codebase of the user:'
-                    if _cb_marker in baseline_system_text:
-                        baseline_system_text = (baseline_system_text.split(_cb_marker)[0]
-                                                + f"\n\n{_cb_marker}\n\n(No files selected)")
+                    # One definition, shared with the estimator
+                    # (token_calibrator.uncovered_system), so they cannot drift.
+                    from app.utils.token_calibrator import framework_system_text
+                    baseline_system_text = framework_system_text(system_content)
                     logger.info(f"📊 BASELINE: {len(baseline_system_text):,} chars, {mcp_tool_count} tools")
 
                     # The provider owns how (and whether) its backend can be

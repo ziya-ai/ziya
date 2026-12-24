@@ -81,6 +81,74 @@ def payload_text_chars(*parts: Any) -> int:
                 stack.append(c)
     return total
 
+
+# The system prompt up to this line (plus a placeholder) is what the baseline
+# probe measures, together with the tool schemas.
+CODEBASE_MARKER = 'Below is the current codebase of the user:'
+
+
+def framework_system_text(system_content: Any) -> str:
+    """The system text a baseline covers: the prompt with its codebase
+    section replaced by a placeholder.  A block list is not covered."""
+    if not isinstance(system_content, str):
+        return ""
+    if CODEBASE_MARKER in system_content:
+        return (system_content.split(CODEBASE_MARKER)[0]
+                + f"\n\n{CODEBASE_MARKER}\n\n(No files selected)")
+    return system_content
+
+
+def uncovered_system(system_content: Any, baseline_tokens: Any) -> Any:
+    """The system content a request's baseline does NOT already account for.
+
+    With a baseline, that is the text after the codebase marker (nothing,
+    when the prompt has no codebase section).  With none, or for a block
+    list (see :func:`framework_system_text`), it is all of it.  Estimating
+    or apportioning the whole prompt next to a baseline counts the template
+    twice: 20,560 estimated for 15,773 billed on a task run whose system
+    prompt was 5,433 of the estimate.
+    """
+    if (isinstance(baseline_tokens, (int, float)) and baseline_tokens > 0
+            and isinstance(system_content, str)):
+        if CODEBASE_MARKER in system_content:
+            return system_content.split(CODEBASE_MARKER, 1)[1]
+        return ""
+    return system_content
+
+
+def has_unpriced_blocks(conversation: Any) -> bool:
+    """True when a message carries an image or document block, at the top
+    level or inside a tool result.  The text estimators price these at zero,
+    so the remainder of such a request's bill is not the baseline."""
+    for msg in conversation or []:
+        content = msg.get('content') if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get('type') in ('image', 'document'):
+                return True
+            inner = block.get('content')
+            if isinstance(inner, list) and any(
+                    isinstance(i, dict) and i.get('type') in ('image', 'document') for i in inner):
+                return True
+    return False
+
+
+def baseline_tokens_for(calibrator: Any, model_family: str, tools: Any = None) -> int:
+    """The baseline of a stream: its own tool set's when ``tools`` is given,
+    else the family's current figure.  0 when unknown or not a number."""
+    try:
+        value = (calibrator.baseline_for(model_family, tools) if tools is not None
+                 else calibrator.get_baseline_overhead(model_family))
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return 0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(0, int(value))
+
+
 @dataclass
 class CalibrationSample:
     """A single calibration data point from actual Bedrock usage."""
@@ -586,6 +654,66 @@ class TokenCalibrator:
             logger.info(f"📊 BASELINE: restored {int(entry['tokens']):,} tokens for {model_family} "
                         f"({len(names)} tools) without a probe")
             return True
+
+    # ── baseline kept in check by real usage ─────────────────────────────
+    # A request's bill is baseline + content.  Content is only estimated, so
+    # the remainder says something about the baseline only when the baseline
+    # is most of the request: at a quarter, a 20% error in the content
+    # estimate moves the implied baseline by about 7%.
+    BASELINE_OBSERVE_MAX_CONTENT_SHARE = 0.25
+    # Differences below this share of the baseline are left alone (no churn).
+    BASELINE_OBSERVE_DEADBAND = 0.02
+    # Share of the difference taken per observation.
+    BASELINE_OBSERVE_STEP = 0.3
+
+    def baseline_for(self, model_family: str, tools) -> int:
+        """The baseline recorded for this tool set, without changing the
+        family's current figure; that figure when the set has none.
+
+        ``get_baseline_overhead`` returns whatever set a stream last
+        recalled, which with two conversations running is not necessarily
+        the caller's (a 13k task-run set and a 154k chat set share 'claude')."""
+        names = self._toolset_names(tools)
+        with self.lock:
+            entry = (self.baseline_by_toolset.get(model_family) or {}).get(self._toolset_key(names))
+            if entry and entry.get("tokens"):
+                return int(entry["tokens"])
+            return max(0, int(self.baseline_overhead_tokens.get(model_family, 0) or 0))
+
+    def observe_baseline(self, model_family: str, tools, actual_tokens: int,
+                         content_tokens: int) -> Optional[int]:
+        """Correct this tool set's baseline from one billed request.
+
+        ``actual_tokens`` is everything billed as input, ``content_tokens``
+        the estimate of what the baseline does not cover.  Returns the new
+        baseline, or None when nothing changed: the set has no baseline, the
+        content share is too large to trust the remainder, or the remainder
+        agrees with the baseline already."""
+        try:
+            actual, content = int(actual_tokens), int(content_tokens)
+        except (TypeError, ValueError):
+            return None
+        if actual <= 0 or content < 0 or content > actual * self.BASELINE_OBSERVE_MAX_CONTENT_SHARE:
+            return None
+        implied = actual - content
+        names = self._toolset_names(tools)
+        with self.lock:
+            entry = (self.baseline_by_toolset.get(model_family) or {}).get(self._toolset_key(names))
+            if not entry or not entry.get("tokens"):
+                return None
+            current = int(entry["tokens"])
+            if abs(implied - current) <= current * self.BASELINE_OBSERVE_DEADBAND:
+                return None
+            new = max(1, int(round(current + self.BASELINE_OBSERVE_STEP * (implied - current))))
+            entry["tokens"] = new
+            entry["at"] = time.time()
+            entry["observed"] = int(entry.get("observed") or 0) + 1
+            if self.baseline_tool_names.get(model_family) == names:
+                self.baseline_overhead_tokens[model_family] = new
+        logger.info(f"📊 BASELINE: {model_family} ({len(names)} tools) {current:,} -> {new:,} "
+                    f"from usage (billed {actual:,}, content ~{content:,})")
+        self.request_save()
+        return new
 
     def get_baseline_tool_names(self, model_family: str):
         """Normalized tool names the baseline was measured with, or None when

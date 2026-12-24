@@ -73,7 +73,10 @@ def test_executor_baseline_is_keyed_and_measured_on_in_context_tools():
     # Invalidation check.
     check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
     assert "calibrator.recall_baseline(" in check
-    assert "in_context_tools(bedrock_tools))" in check
+    assert "_in_context_tools = in_context_tools(bedrock_tools)" in check
+    assert "model_family, _in_context_tools)" in check
+    # The usage handler reads the stream's baseline by this same tool set.
+    assert "throttle_state['baseline_tools'] = _in_context_tools" in check
     assert "len(bedrock_tools)" not in check
 
     # Measurement block.
