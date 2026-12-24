@@ -312,7 +312,8 @@ def _evaluate_archival(proposal: Dict[str, Any], current_counter: int,
     # Older proposals with some signal but not enough to promote:
     # check redundancy against active store.
     similarity = active_embedding_lookup(proposal)
-    if similarity >= REDUNDANCY_THRESHOLD:
+    from app.services.embedding_service import similarity_threshold
+    if similarity >= similarity_threshold(REDUNDANCY_THRESHOLD):
         return f"redundant (cos={similarity:.2f})"
 
     if age >= EXPIRY_AGE_THRESHOLD:

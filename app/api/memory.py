@@ -385,11 +385,7 @@ def embedding_status():
     # Vectors for proposals, deleted, or archived memories.  Large values
     # here mean the semantic search leg is being diluted.
     non_active = cached - (total - missing)
-    provider_name = (
-        "bedrock_titan"
-        if type(provider).__name__ == "BedrockTitanProvider"
-        else type(provider).__name__.lower()
-    )
+    provider_name = getattr(provider, "name", None) or type(provider).__name__.lower()
     return {"enabled": True, "provider": provider_name, "total": total,
             "embedded": cached, "missing": missing, "non_active_vectors": non_active}
 

@@ -1526,6 +1526,8 @@ def deduplicate(
         provider = get_embedding_provider()
         if not isinstance(provider, NoopProvider):
             cache = get_embedding_cache()
+            from app.services.embedding_service import similarity_threshold
+            paraphrase_at = similarity_threshold(0.88)
             pre_embed_unique = []
             for candidate in candidates:
                 content = candidate.get("content", "")
@@ -1543,7 +1545,7 @@ def deduplicate(
                     # of a point silently kills the corroboration bump
                     # the active memory should have received.
                     above_thresh = [(mid, score) for (mid, score) in (similar or [])
-                                    if score > 0.88]
+                                    if score > paraphrase_at]
                     active_match = next(
                         ((mid, score) for (mid, score) in above_thresh
                          if isinstance(mid, str) and mid.startswith("m_")),

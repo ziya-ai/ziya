@@ -2,9 +2,12 @@
 Embedding service for the memory system.
 
 Provides vector embeddings for semantic search, deduplication, and
-clustering.  Pluggable provider architecture with Bedrock Titan as
-the primary backend and graceful degradation to keyword-only search
-when embeddings are unavailable.
+clustering.  Two backends: Bedrock Titan when the session is on Bedrock,
+and a local bge-small-en-v1.5 model (app/utils/local_embeddings.py,
+downloaded once) on every other endpoint, since Anthropic and the other
+providers offer no Titan.  Each keeps its own vector file, and thresholds
+written for Titan are converted by ``similarity_threshold``.  Without
+either, search degrades to keyword-only.
 
 Storage: embeddings are kept in a separate numpy .npz file to avoid
 bloating the memories JSON.  Loaded lazily into memory on first search.
@@ -44,6 +47,8 @@ BACKFILL_BATCH_DELAY = 0.5  # seconds between batches
 class EmbeddingProvider:
     """Abstract base for embedding providers."""
 
+    name = "none"
+
     def embed_text(self, text: str) -> Optional[np.ndarray]:
         """Embed a single text string.  Returns None on failure."""
         raise NotImplementedError
@@ -59,6 +64,8 @@ class EmbeddingProvider:
 
 class BedrockTitanProvider(EmbeddingProvider):
     """Amazon Titan Embed V2 via Bedrock invoke_model."""
+
+    name = "bedrock_titan"
 
     def __init__(self, region: str = None, model_id: str = None, dim: int = None,
                  aws_profile: str = None):
@@ -150,14 +157,22 @@ class EmbeddingCache:
     Thread-safe for concurrent reads; writes are serialized via a lock.
 
     File format:
-        embeddings.npz contains:
+        embeddings.npz (Titan) or embeddings.<model>.npz contains:
           - 'ids': 1-D array of memory ID strings
           - 'vectors': 2-D float32 array (n_memories × dim)
+          - 'model': the model that made the vectors (absent in files
+            written before it was recorded, which are all Titan's)
+
+    ``model`` None skips the model check.  A file whose model or dimension
+    differs from this cache's is ignored and rebuilt by backfill: vectors
+    from different models cannot be compared, and mixed dimensions crash.
     """
 
-    def __init__(self, memory_dir: Path, dim: int = DEFAULT_DIM):
-        self._file = memory_dir / "embeddings.npz"
+    def __init__(self, memory_dir: Path, dim: int = DEFAULT_DIM,
+                 model: Optional[str] = None, filename: str = "embeddings.npz"):
+        self._file = memory_dir / filename
         self._dim = dim
+        self._model = model
         self._lock = threading.Lock()
         # Lazy-loaded state
         self._ids: Optional[List[str]] = None
@@ -189,11 +204,22 @@ class EmbeddingCache:
                 # dtype=object cache fails to load here and is transparently
                 # rebuilt by the caller — acceptable for a derived cache.
                 data = np.load(io.BytesIO(raw), allow_pickle=False)
-                self._ids = list(data["ids"])
-                self._vectors = data["vectors"].astype(np.float32)
-                self._id_to_idx = {mid: i for i, mid in enumerate(self._ids)}
-                logger.debug(f"Loaded {len(self._ids)} embeddings from cache")
-                return
+                stored_model = str(data["model"]) if "model" in data.files else DEFAULT_MODEL
+                vectors = data["vectors"].astype(np.float32)
+                if self._model and stored_model != self._model:
+                    logger.warning(
+                        f"{self._file.name} holds {stored_model} vectors, not "
+                        f"{self._model}; ignoring it (backfill rebuilds it)")
+                elif vectors.ndim != 2 or (len(vectors) and vectors.shape[1] != self._dim):
+                    logger.warning(
+                        f"{self._file.name} holds {vectors.shape[-1]}-dim vectors, "
+                        f"not {self._dim}; ignoring it (backfill rebuilds it)")
+                else:
+                    self._ids = list(data["ids"])
+                    self._vectors = vectors
+                    self._id_to_idx = {mid: i for i, mid in enumerate(self._ids)}
+                    logger.debug(f"Loaded {len(self._ids)} embeddings from cache")
+                    return
             except Exception as e:
                 logger.warning(f"Could not load embeddings cache: {e}")
         # Initialize empty
@@ -321,7 +347,8 @@ class EmbeddingCache:
                          # the cache can be loaded with allow_pickle=False. IDs
                          # are plain strings, so no object dtype is needed.
                          ids=np.array(self._ids, dtype=str),
-                         vectors=self._vectors)
+                         vectors=self._vectors,
+                         **({"model": np.array(self._model)} if self._model else {}))
                 payload = buf.getvalue()
                 from app.utils.encryption import get_encryptor
                 enc = get_encryptor()
@@ -352,15 +379,64 @@ class EmbeddingCache:
 
 _provider: Optional[EmbeddingProvider] = None
 _cache: Optional[EmbeddingCache] = None
+_backend: Optional[str] = None
 _init_lock = threading.Lock()
+
+
+def embedding_backend() -> str:
+    """'titan', 'local' or 'none', decided once per process with no network.
+
+    ``auto`` (the default) is Titan when the session's endpoint is Bedrock
+    and the local model on every other endpoint: Titan is a Bedrock model,
+    and Anthropic has no embeddings API at all.  Fixed for the life of the
+    process so the provider and the cache file always agree, even after
+    the chat model is switched to another endpoint.
+    """
+    global _backend
+    if _backend is None:
+        choice = str(ziya_env("ZIYA_EMBEDDING_PROVIDER", default="auto") or "auto").lower()
+        if choice == "none":
+            _backend = "none"
+        elif choice in ("bedrock", "titan"):
+            _backend = "titan"
+        elif choice == "local":
+            _backend = "local"
+        else:
+            endpoint = (os.environ.get("ZIYA_ENDPOINT") or "bedrock").strip().lower()
+            _backend = "titan" if endpoint == "bedrock" else "local"
+    return _backend
+
+
+def similarity_threshold(titan_value: float) -> float:
+    """A cosine threshold tuned on Titan V2 (256-dim), in the active model's scale.
+
+    Every threshold in the memory system was set against Titan.  The local
+    model scores unrelated text far higher (random-pair median 0.53 against
+    0.19), so those numbers unconverted would merge and link unrelated
+    memories.
+    """
+    if embedding_backend() == "local":
+        from app.utils.local_embeddings import bge_threshold
+        return bge_threshold(titan_value)
+    return float(titan_value)
+
+
+def env_threshold(name: str, titan_default: float) -> float:
+    """Env override ``name`` taken as-is (a raw cosine on the active model,
+    as the feedback stats report it), else ``titan_default`` converted."""
+    if os.environ.get(name, "").strip():
+        return float(ziya_env(name, default=titan_default))
+    return similarity_threshold(titan_default)
 
 
 def _resolve_provider() -> EmbeddingProvider:
     """Create the appropriate embedding provider based on configuration."""
-    choice = ziya_env("ZIYA_EMBEDDING_PROVIDER", default="auto").lower()
-    if choice == "none":
+    backend = embedding_backend()
+    if backend == "none":
         return NoopProvider()
-    if choice in ("bedrock", "titan", "auto"):
+    if backend == "local":
+        return _resolve_local_provider()
+    if backend == "titan":
         try:
             provider = BedrockTitanProvider()
             # Quick smoke test
@@ -391,9 +467,83 @@ def get_embedding_cache() -> EmbeddingCache:
         if _cache is None:
             from app.utils.paths import get_memory_dir
             memory_dir = get_memory_dir()
-            dim = ziya_env("ZIYA_EMBEDDING_DIM", default=DEFAULT_DIM)
-            _cache = EmbeddingCache(memory_dir, dim=dim)
+            backend = embedding_backend()
+            if backend == "local":
+                from app.utils.local_embeddings import DIM, MODEL_NAME
+                # Its own file: moving between endpoints from one session to
+                # the next must not throw away the Titan vectors, which cost a
+                # Bedrock call apiece to rebuild.
+                _cache = EmbeddingCache(memory_dir, dim=DIM, model=MODEL_NAME,
+                                        filename=f"embeddings.{MODEL_NAME}.npz")
+            else:
+                dim = ziya_env("ZIYA_EMBEDDING_DIM", default=DEFAULT_DIM)
+                model = (ziya_env("ZIYA_EMBEDDING_MODEL", default=DEFAULT_MODEL)
+                         if backend == "titan" else None)
+                _cache = EmbeddingCache(memory_dir, dim=dim, model=model)
     return _cache
+
+
+def _resolve_local_provider() -> EmbeddingProvider:
+    """The local model when it is on disk.  Otherwise start fetching it in
+    the background and stay keyword-only until it arrives: the first
+    resolution can happen during prompt assembly, and a 134 MB download
+    must never hold up a turn."""
+    from app.utils import local_embeddings as le
+    missing = le.missing_dependency()
+    if missing:
+        logger.warning(
+            f"Embedding provider: disabled (keyword search only) — local embeddings "
+            f"need the '{missing}' package, which is not installed on this platform "
+            f"(onnxruntime publishes no wheel for Intel macOS on Python 3.14).")
+        return NoopProvider()
+    try:
+        provider = le.LocalBgeProvider.load(download=False)
+    except Exception as e:  # noqa: BLE001 -- a bad cache entry must not stop the server
+        logger.warning(f"Embedding provider: cached {le.MODEL_NAME} unusable ({e}); "
+                       f"keyword search only")
+        return NoopProvider()
+    if provider is not None:
+        logger.info(f"Embedding provider: local {le.MODEL_NAME} ({le.DIM}-dim)")
+        return provider
+    if os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
+        logger.warning(f"Embedding provider: disabled (keyword search only) — "
+                       f"{le.MODEL_NAME} is not downloaded and HF_HUB_OFFLINE is set")
+        return NoopProvider()
+    le.start_download(_activate_local)
+    return NoopProvider()
+
+
+def _activate_local(provider: EmbeddingProvider) -> None:
+    """Swap the downloaded model in, then embed what the store holds: the
+    startup backfill saw the keyword-only stand-in and skipped it."""
+    global _provider
+    with _init_lock:
+        _provider = provider
+    n = _backfill_store_sync(provider)
+    logger.info(f"🧠 Embeddings: local model active; embedded {n} memories and proposals")
+
+
+def _backfill_store_sync(provider: EmbeddingProvider) -> int:
+    """Embed every active memory and open proposal that has no vector."""
+    from app.storage.memory import get_memory_storage
+    items = [(m.id, m.content) for m in get_memory_storage().list_memories(status="active")]
+    try:
+        from app.storage.proposals import get_proposals_store
+        items += [(p["id"], p["content"]) for p in get_proposals_store().list_open()]
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"proposal embedding backfill skipped: {e}")
+    cache = get_embedding_cache()
+    missing = set(cache.missing_ids([i for i, _ in items]))
+    todo = [(i, c) for i, c in items if i in missing]
+    done = 0
+    for s in range(0, len(todo), BACKFILL_BATCH_SIZE):
+        batch = todo[s:s + BACKFILL_BATCH_SIZE]
+        for (mid, _), vec in zip(batch, provider.embed_batch([c for _, c in batch])):
+            if vec is not None:
+                cache.put(mid, vec)
+                done += 1
+        cache.flush()
+    return done
 
 
 def embed_and_cache(memory_id: str, content: str) -> Optional[np.ndarray]:

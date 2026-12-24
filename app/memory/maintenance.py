@@ -255,13 +255,16 @@ def _auto_link_by_embedding(store, memory) -> List[Tuple[str, str, str]]:
         if not similar:
             return []
 
+        from app.services.embedding_service import similarity_threshold
+        link_min = similarity_threshold(AUTO_LINK_MIN_SIMILARITY)
+        link_strong = similarity_threshold(AUTO_LINK_STRONG_SIMILARITY)
         created: List[Tuple[str, str, str]] = []
         for target_id, score in similar:
-            if score < AUTO_LINK_MIN_SIMILARITY:
+            if score < link_min:
                 break  # Sorted descending, everything after is lower
 
             # Determine relation type based on similarity strength
-            if score >= AUTO_LINK_STRONG_SIMILARITY:
+            if score >= link_strong:
                 rel_type = "elaborates"
             else:
                 rel_type = "supports"
@@ -333,8 +336,10 @@ def _enrich_related_tags(store, memory) -> List[str]:
         # (a save() per neighbour rewrote the whole store each time).
         additions: Dict[str, List[str]] = {}
 
+        from app.services.embedding_service import similarity_threshold
+        enrich_min = similarity_threshold(TAG_ENRICHMENT_MIN_SIMILARITY)
         for target_id, score in similar:
-            if score < TAG_ENRICHMENT_MIN_SIMILARITY:
+            if score < enrich_min:
                 break
 
             target_mem = store.get(target_id)
@@ -573,8 +578,8 @@ def discover_cross_links_by_embedding(store, node_id: str, centroid_cache=None) 
         return []
 
     import numpy as np
-    from app.config.env_registry import ziya_env
-    threshold = ziya_env("ZIYA_NODE_CROSS_LINK_SIMILARITY", default=NODE_CROSS_LINK_MIN_SIMILARITY)
+    from app.services.embedding_service import env_threshold
+    threshold = env_threshold("ZIYA_NODE_CROSS_LINK_SIMILARITY", NODE_CROSS_LINK_MIN_SIMILARITY)
     same_branch = _same_branch_ids(store, node_id)
     added: List[Tuple[str, str]] = []
     for other in store.list_mindmap_nodes():
@@ -697,9 +702,9 @@ def stamp_interference_scores(store) -> Dict[str, Any]:
         summary["skipped"] = True
         return summary
 
-    from app.config.env_registry import ziya_env
-    threshold = ziya_env("ZIYA_MEMORY_INTERFERENCE_SIMILARITY",
-                         default=INTERFERENCE_MIN_SIMILARITY)
+    from app.services.embedding_service import env_threshold
+    threshold = env_threshold("ZIYA_MEMORY_INTERFERENCE_SIMILARITY",
+                              INTERFERENCE_MIN_SIMILARITY)
 
     active = store.list_memories(status="active")
     if len(active) < 2:

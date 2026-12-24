@@ -225,7 +225,11 @@ def _isolate_embedding_singletons(tmp_path, monkeypatch):
 
     saved_provider = getattr(_es, "_provider", None)
     saved_cache = getattr(_es, "_cache", None)
+    saved_backend = getattr(_es, "_backend", None)
     _es._provider = None  # Force NoopProvider on next get_embedding_provider()
+    # The backend is decided once per process; re-decide per test so the
+    # ZIYA_EMBEDDING_PROVIDER=none above (or a test's own value) applies.
+    _es._backend = None
 
     # Build a sandbox cache pointing at tmp_path.  Lazy import to avoid
     # circular issues if EmbeddingCache isn't importable here.
@@ -240,6 +244,7 @@ def _isolate_embedding_singletons(tmp_path, monkeypatch):
     finally:
         _es._provider = saved_provider
         _es._cache = saved_cache
+        _es._backend = saved_backend
 
 
 @pytest.fixture(autouse=True)

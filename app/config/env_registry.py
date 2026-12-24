@@ -290,21 +290,26 @@ _VARS: List[EnvVar] = [
 
     # ── Embeddings / PDF RAG ──────────────────────────────────────────────
     EnvVar("ZIYA_EMBEDDING_PROVIDER", str, "auto", EnvCategory.GROUNDING,
-           "Embedding provider: 'auto', 'bedrock', or 'local'."),
+           "Memory embedding provider: 'auto' (Bedrock Titan when ZIYA_ENDPOINT is "
+           "bedrock, otherwise local bge-small-en-v1.5, downloaded once), 'bedrock', "
+           "'local', or 'none' (keyword search only)."),
     EnvVar("ZIYA_EMBEDDING_MODEL", str, None, EnvCategory.GROUNDING,
-           "Bedrock embedding model ID."),
+           "Bedrock embedding model ID (Titan backend only)."),
     EnvVar("ZIYA_EMBEDDING_REGION", str, "us-east-1", EnvCategory.GROUNDING,
            "AWS region for the embedding service."),
-    EnvVar("ZIYA_EMBEDDING_DIM", int, 1024, EnvCategory.GROUNDING,
-           "Embedding vector dimension."),
+    EnvVar("ZIYA_EMBEDDING_DIM", int, 256, EnvCategory.GROUNDING,
+           "Titan embedding vector dimension (256, 512 or 1024).  The local "
+           "model is always 384."),
     EnvVar("ZIYA_NODE_CROSS_LINK_SIMILARITY", float, 0.62, EnvCategory.GROUNDING,
-           "Min mind-map node centroid cosine similarity to create a cross-link."),
+           "Min mind-map node centroid cosine similarity to create a cross-link.  "
+           "Set: raw cosine on the active model; unset: 0.62 on Titan's scale, converted."),
     EnvVar("ZIYA_MEMORY_INTERFERENCE_STALE_DAYS", int, 21, EnvCategory.GROUNDING,
            "Accelerated relevance-aging window (days) for high-interference "
            "redundant memories.  Below the 90-day idle ceiling; never above it "
            "(90 aligns with the Amazon idle-conversation retention policy)."),
     EnvVar("ZIYA_MEMORY_INTERFERENCE_SIMILARITY", float, 0.85, EnvCategory.GROUNDING,
-           "Min cosine similarity for two active memories to interfere."),
+           "Min cosine similarity for two active memories to interfere.  Set: raw "
+           "cosine on the active model; unset: 0.85 on Titan's scale, converted."),
     EnvVar("ZIYA_MEMORY_CORE_POLICY", str, "relevance", EnvCategory.GROUNDING,
            "How the core memory tier injected each turn is chosen: 'relevance' "
            "ranks active memories by embedding similarity to the current question "
@@ -313,7 +318,8 @@ _VARS: List[EnvVar] = [
     EnvVar("ZIYA_MEMORY_USE_THRESHOLD", float, 0.55, EnvCategory.GROUNDING,
            "Min cosine between a loaded memory and any ~300-char response window "
            "to count the memory as 'used' (drives importance and proposal "
-           "promotion).  Calibrate from GET /api/v1/memory/feedback/stats."),
+           "promotion).  Calibrate from GET /api/v1/memory/feedback/stats.  Set: "
+           "raw cosine on the active model; unset: 0.55 on Titan's scale, converted."),
     EnvVar("ZIYA_PDF_EMBEDDING_MODEL", str, "all-MiniLM-L6-v2", EnvCategory.GROUNDING,
            "Local sentence-transformer model for PDF search."),
     EnvVar("ZIYA_PDF_RAG_TOKEN_THRESHOLD", int, None, EnvCategory.GROUNDING,

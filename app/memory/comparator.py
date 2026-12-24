@@ -133,6 +133,9 @@ def find_similar_memories(
                 # match its OWN freshly-embedded probationary proposal at
                 # ~0.98 cosine, falsely reporting itself as a similar memory.
                 # Bump top_k to leave headroom for prop_* filtering.
+                # min_similarity is on Titan's scale; convert for the local model.
+                from app.services.embedding_service import similarity_threshold
+                min_similarity = similarity_threshold(min_similarity)
                 results = cache.search(vec, top_k=top_n * 4)
                 if results:
                     # Filter by minimum cosine AND restrict to m_* keys.

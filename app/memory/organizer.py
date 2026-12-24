@@ -1056,11 +1056,13 @@ def _merge_similar_roots_by_embedding(store) -> int:
     try:
         from app.services.embedding_service import (
             get_embedding_provider, get_embedding_cache, NoopProvider,
+            similarity_threshold,
         )
         provider = get_embedding_provider()
         if isinstance(provider, NoopProvider):
             return 0
         cache = get_embedding_cache()
+        merge_at = similarity_threshold(0.80)
         from app.memory.maintenance import _node_centroid
         import numpy as np
     except Exception:
@@ -1086,7 +1088,7 @@ def _merge_similar_roots_by_embedding(store) -> int:
                 cj = centroids.get(roots[j].id)
                 if cj is None:
                     continue
-                if float(np.dot(ci, cj)) >= 0.80:
+                if float(np.dot(ci, cj)) >= merge_at:
                     pair = (roots[i], roots[j])
                     break
             if pair:

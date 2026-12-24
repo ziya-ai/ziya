@@ -205,9 +205,10 @@ def _resolve_use_threshold(explicit: Optional[float] = None) -> float:
     if explicit is not None:
         return float(explicit)
     try:
-        from app.config.env_registry import ziya_env
-        val = ziya_env("ZIYA_MEMORY_USE_THRESHOLD", default=_USE_THRESHOLD)
-        return float(val) if val is not None else _USE_THRESHOLD
+        # The default is on Titan's cosine scale and is converted for the
+        # local model; a set env value is a raw cosine and taken as-is.
+        from app.services.embedding_service import env_threshold
+        return env_threshold("ZIYA_MEMORY_USE_THRESHOLD", _USE_THRESHOLD)
     except Exception:
         return _USE_THRESHOLD
 
@@ -254,6 +255,15 @@ def _record_feedback_stats(rows: List[Dict[str, Any]]) -> None:
 DAILY_THRESHOLDS = (0.55, 0.60, 0.70)
 
 
+def _scaled(titan_value: float) -> float:
+    """``titan_value`` on the active embedding model's cosine scale."""
+    try:
+        from app.services.embedding_service import similarity_threshold
+        return similarity_threshold(titan_value)
+    except Exception:
+        return titan_value
+
+
 def _daily_file():
     return _stats_file().with_name("feedback_daily.json")
 
@@ -286,7 +296,9 @@ def _record_daily_aggregate(rows: List[Dict[str, Any]], ts: int) -> None:
                 agg["n"] += 1
                 agg["sum_cos"] = round(agg["sum_cos"] + cos, 4)
                 for t in DAILY_THRESHOLDS:
-                    if cos >= t:
+                    # Keys keep Titan-scale labels so days stay comparable
+                    # across backends; the comparison uses the converted value.
+                    if cos >= _scaled(t):
                         agg[f"used@{t:.2f}"] = agg.get(f"used@{t:.2f}", 0) + 1
             tmp = path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(doc, indent=1, sort_keys=True), encoding="utf-8")
