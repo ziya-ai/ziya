@@ -138,7 +138,7 @@ def test_executor_decides_with_recall_and_records_with_remember():
     # The count comparison that made tool sets evict each other is gone.
     assert "previous_tool_count" not in check
     start = src.index("if should_establish_baseline:")
-    block = src[start:src.index("iterations_remaining = max_iterations - iteration", start)]
+    block = src[start:src.index("# WARNING: Approaching iteration limit", start)]
     probe = block.index("_measure(baseline_system_text, _baseline_tools)")
     remember = block.index("calibrator.remember_baseline(model_family, _baseline_tools, baseline_tokens)")
     assert probe < remember < block.index("calibrator.request_save()")

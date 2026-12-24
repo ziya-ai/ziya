@@ -55,7 +55,7 @@ def test_release_lets_the_next_turn_probe_and_families_are_independent():
 def test_executor_claims_before_the_probe_and_releases_in_finally():
     src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
     start = src.index("if should_establish_baseline:")
-    end = src.index("iterations_remaining = max_iterations - iteration", start)
+    end = src.index("# WARNING: Approaching iteration limit", start)
     block = src[start:end]
     # The probe is still there (the path this guards exists).
     probe = block.index("_measure(baseline_system_text, _baseline_tools)")
