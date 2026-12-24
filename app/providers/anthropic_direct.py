@@ -33,6 +33,16 @@ from app.utils.logging_utils import get_mode_aware_logger
 
 logger = get_mode_aware_logger(__name__)
 
+# The pre-flight asks count_tokens only when the character estimate is above
+# this fraction of the effective limit.  The estimate divides by 3.5 where
+# Claude runs nearer 2.4 chars/token, so it can be ~1.5x low; half leaves
+# room for that.  A request that slips through is still rejected by the API
+# and classified CONTEXT_LIMIT.
+_PREFLIGHT_COUNT_FRACTION = 0.5
+# count_tokens is advisory: a slow answer is worth less than the estimate.
+# The SDK defaults (600 s read, 2 retries) could hold a turn for ~30 min.
+_COUNT_TOKENS_TIMEOUT_S = 10.0
+
 
 class AnthropicDirectProvider(LLMProvider):
     """Streams Claude responses via the Anthropic API directly."""
@@ -74,8 +84,12 @@ class AnthropicDirectProvider(LLMProvider):
     ) -> AsyncGenerator[StreamEvent, None]:
         request_kwargs = self._build_request(messages, system_content, tools, config)
 
-        # Pre-flight token estimate to avoid hitting the API hard limit
-        preflight_error = self._check_context_limit(request_kwargs)
+        # Pre-flight token estimate to avoid hitting the API hard limit.
+        # The estimate makes a synchronous count_tokens HTTPS request, so it
+        # runs in a worker thread to keep the event loop free.
+        preflight_error = await asyncio.to_thread(
+            self._check_context_limit, request_kwargs
+        )
         if preflight_error:
             yield preflight_error
             return
@@ -655,8 +669,11 @@ class AnthropicDirectProvider(LLMProvider):
         # --- Attempt 1: use Anthropic's count_tokens endpoint (accurate) ---
         try:
             import anthropic as _anthropic
-            # Build a sync client for the quick count_tokens call
-            sync_client = _anthropic.Anthropic(api_key=self.client.api_key)
+            # A sync client for the one call; bounded so a hung count falls
+            # back to the heuristic instead of holding the turn.
+            sync_client = _anthropic.Anthropic(
+                api_key=self.client.api_key,
+                timeout=_COUNT_TOKENS_TIMEOUT_S, max_retries=0)
             count_kwargs = {
                 "model": request_kwargs["model"],
                 "messages": request_kwargs["messages"],
@@ -676,36 +693,48 @@ class AnthropicDirectProvider(LLMProvider):
             logger.warning(f"AnthropicDirectProvider: count_tokens API failed ({e}), using heuristic")
 
         # --- Attempt 2: character-based heuristic (fallback) ---
-        total_chars = 0
-        system = request_kwargs.get("system")
-        if isinstance(system, str):
-            total_chars += len(system)
-        elif isinstance(system, list):
-            for block in system:
-                if isinstance(block, dict):
-                    total_chars += len(block.get("text", ""))
-        for msg in request_kwargs.get("messages", []):
+        return self._heuristic_request_tokens(request_kwargs)
+
+    def _heuristic_request_tokens(self, request_kwargs: Dict[str, Any]) -> int:
+        """Character-based estimate of a request's input tokens; no network."""
+        from app.utils.token_calibrator import payload_text_chars
+        messages = request_kwargs.get("messages", [])
+        # Text wherever it occurs, tool_result content included.
+        total_chars = payload_text_chars(request_kwargs.get("system"), messages)
+        image_tokens = 0
+        for msg in messages:
             content = msg.get("content", "")
-            if isinstance(content, str):
-                total_chars += len(content)
-            elif isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict):
-                        total_chars += len(block.get("text", ""))
-                        total_chars += len(json.dumps(block.get("input", {}))) if "input" in block else 0
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if "input" in block:
+                    total_chars += len(json.dumps(block.get("input", {})))
+                if block.get("type") == "image":
+                    image_tokens += 1600  # the per-image cap
         tools = request_kwargs.get("tools", [])
         if tools:
             # Anthropic's internal tool formatting adds ~2.5-3x overhead vs raw JSON
             total_chars += int(len(json.dumps(tools)) * 2.5)
-        return int(total_chars / 3.5)
+        return int(total_chars / 3.5) + image_tokens
 
     def _check_context_limit(self, request_kwargs: Dict[str, Any]) -> Optional[ErrorEvent]:
         """Return an ErrorEvent if the estimated tokens exceed the model's limit."""
         model_limit = self.model_config.get("token_limit", 200000)
-        estimated = self._estimate_request_tokens(request_kwargs)
         # Leave headroom for output tokens
         max_output = request_kwargs.get("max_tokens", 16384)
         effective_limit = model_limit - max_output
+
+        # A request that is clearly small is not counted: the count is a
+        # second upload of the whole request, once per model call, and the
+        # stream's own usage event reports the exact figure afterwards.
+        rough = self._heuristic_request_tokens(request_kwargs)
+        if rough <= effective_limit * _PREFLIGHT_COUNT_FRACTION:
+            logger.debug(f"AnthropicDirectProvider: pre-flight skipped, ~{rough:,} tokens "
+                         f"(limit: {effective_limit:,})")
+            return None
+        estimated = self._estimate_request_tokens(request_kwargs)
 
         if estimated > effective_limit:
             msg = (
