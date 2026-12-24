@@ -41,7 +41,7 @@ import { useProject, readLastProjectId } from './ProjectContext';
 import { projectSync } from '../utils/projectSync';
 import { isInstanceHalted, onInstanceHalt } from '../utils/instanceIdentity';
 import { selectDirtyConversations, flushPendingDirtyOnPagehide } from '../utils/pagehideFlush';
-import { registerFlightGauge, bumpSetTransitions } from '../utils/flightRecorder';
+import { registerFlightGauge, bumpSetTransitions, bumpFlightCounter } from '../utils/flightRecorder';
 import { chatGaugeValues } from '../utils/chatFlightGauge';
 import { stripToShell } from '../utils/conversationShell';
 import { reuseEqualMessages } from '../utils/messageReuse';
@@ -4504,6 +4504,45 @@ export function ChatProvider({ children }: ChatProviderProps) {
             syncWithServerRef.current = null;
         };
     }, [isInitialized, currentProject?.id, isEphemeralMode]);
+
+    // Release idle conversation bodies while the tab is hidden.  The sync
+    // above does this as part of its merge, but returns early in a hidden
+    // tab, which then kept every body it had ever loaded.  A visible tab is
+    // left to the sync.  IndexedDB is read only when there is something to
+    // release, so a tab already at its cap costs one array pass per tick.
+    useEffect(() => {
+        if (!isInitialized || isEphemeralMode) return;
+        const HIDDEN_BODY_RELEASE_MS = 60_000;
+        let running = false;
+        const pinnedBodies = () => {
+            const pinned = new Set<string>(streamingConversationsRef.current);
+            if (currentConversationRef.current) pinned.add(currentConversationRef.current);
+            return pinned;
+        };
+        const releaseHiddenBodies = async () => {
+            if (!document.hidden || running) return;
+            if (syncMerge.idleBodyIds(conversationsRef.current as any[], pinnedBodies()).length === 0) return;
+            running = true;
+            try {
+                const shells = await db.getConversationShells();
+                const stored = new Map<string, any>(shells.map(s => [s.id, s]));
+                // Decided against the state at commit time, not the snapshot
+                // above: a turn may have started or a body grown meanwhile.
+                const before = conversationsRef.current;
+                if (syncMerge.releaseIdleBodies(before, stored, pinnedBodies()) !== before) {
+                    bumpFlightCounter('hiddenBodyRelease');
+                }
+                setConversations(prev =>
+                    syncMerge.releaseIdleBodies(prev, stored, pinnedBodies()) as Conversation[]);
+            } catch (e) {
+                console.debug('hidden-tab body release failed (non-fatal):', e);
+            } finally {
+                running = false;
+            }
+        };
+        const intervalId = setInterval(releaseHiddenBodies, HIDDEN_BODY_RELEASE_MS);
+        return () => clearInterval(intervalId);
+    }, [isInitialized, isEphemeralMode]);
 
     // Re-sync the moment streaming ends.  syncWithServer bails out while any
     // conversation in this tab is streaming (this tab's state is authoritative

@@ -14,6 +14,7 @@
 import { isPushMintedId, messageFingerprint } from './messageFingerprint';
 import { mergeTitle } from './conversationTitle';
 import { reuseEqualMessages } from './messageReuse';
+import { stripToShell } from './conversationShell';
 
 /** Server chat summary as returned by syncApi.listChats(projectId, false). */
 export interface ServerChatSummary {
@@ -737,6 +738,48 @@ export function canReleaseBody(mc: any, existing: any): boolean {
     if (held <= 2) return false;
     if (typeof mc._fullMessageCount !== 'number' || mc._fullMessageCount < held) return false;
     return (mc._version || 0) >= (existing._version || 0);
+}
+
+/**
+ * Ids of the loaded conversations whose bodies are not kept by
+ * `bodiesToKeep` and are large enough to be worth releasing.  Empty means a
+ * release pass has nothing to do, and need not read IndexedDB.
+ */
+export function idleBodyIds(
+    convs: readonly any[], pinned: ReadonlySet<string>, cap: number = LOADED_BODY_KEEP,
+): string[] {
+    const keep = bodiesToKeep(convs, pinned, cap);
+    return convs
+        .filter(c => c?.id && !keep.has(c.id) && !c._isShell && !c.isEphemeral
+            && Array.isArray(c.messages) && c.messages.length > 2)
+        .map(c => c.id);
+}
+
+/**
+ * The release step on its own, for a tab the sync does not run in (a hidden
+ * tab: the sync returns before its merge, and one hidden for 3.4 days held
+ * 716 bodies, 347 MB of text; death report of 2026-12-23).
+ *
+ * Each idle body that `stored` (the shells read from IndexedDB, by id)
+ * proves is held there is replaced by its own shell: the metadata this tab
+ * holds, with the messages stripped.  Returns `convs` itself when nothing
+ * was released.
+ */
+export function releaseIdleBodies<T extends { id: string }>(
+    convs: readonly T[], stored: ReadonlyMap<string, any>,
+    pinned: ReadonlySet<string>, cap: number = LOADED_BODY_KEEP,
+): readonly T[] {
+    const idle = new Set(idleBodyIds(convs, pinned, cap));
+    if (idle.size === 0) return convs;
+    let released = false;
+    const next = convs.map(c => {
+        if (!idle.has(c.id) || !canReleaseBody(stored.get(c.id), c)) return c;
+        const shell = stripToShell(c) as any;
+        if (!shell || shell._isShell !== true) return c;
+        released = true;
+        return shell as T;
+    });
+    return released ? next : convs;
 }
 
 /**
