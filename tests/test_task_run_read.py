@@ -178,3 +178,21 @@ def test_schedule_state_with_skips_is_included(proj):
     # A card that was never scheduled has no schedule section at all.
     plain = trr.summarize_run(proj["runs"], run, project_id="unknown-project")
     assert "schedule" not in plain
+
+
+def test_the_tool_resolves_a_card_name_off_the_loop(proj, monkeypatch):
+    """Stall reports of 2026-12-22 and -23: the loop in task_run_read ->
+    resolve_card_id -> TaskCardStorage.list, reading every card file."""
+    import threading
+    import app.mcp.tools.task_run_read as tool_mod
+
+    seen, real = [], trr.resolve_card_id
+    monkeypatch.setattr(tool_mod, "_resolve_card_storage", lambda: {
+        "ok": True, "project_id": proj["project"].id, "storage": proj["cards"]})
+    monkeypatch.setattr(trr, "resolve_card_id",
+                        lambda *a: (seen.append(threading.get_ident()), real(*a))[1])
+
+    out = asyncio.run(tool_mod.TaskRunReadTool().execute(card="nightly AUDIT"))
+
+    assert out.get("card_id") == proj["card"].id or out.get("runs") == []
+    assert seen and seen[0] != threading.get_ident()

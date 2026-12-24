@@ -37,6 +37,7 @@ def test_flags_are_read_without_building_a_taskrun_and_once_per_change(run, monk
     with pytest.raises(pytest.fail.Exception):
         storage.get(run_id)                              # control: get() does build one
     reads.clear()
+    TaskRunStorage._flag_cache.clear()                   # as in a new process
 
     assert storage.control_flags(run_id) == (False, False)
     assert len(reads) == 1
@@ -66,7 +67,7 @@ def test_a_request_from_another_instance_is_seen_at_once(run):
 def test_a_missing_run_has_no_flags_and_is_not_remembered(run):
     storage, _, _ = run
     assert storage.control_flags("no-such-run") == (False, False)
-    assert TaskRunStorage._flag_cache == {}
+    assert not any("no-such-run" in key for key in TaskRunStorage._flag_cache)
 
 
 def test_the_executor_checks_use_the_flags_and_not_get(run, monkeypatch):
@@ -84,3 +85,42 @@ def test_a_storage_without_the_method_is_read_as_before():
     ctx = _ctx(SimpleNamespace(get=lambda rid: record), "r")
     assert ExecutionContext.cancel_requested(ctx) is True
     assert ExecutionContext.pause_requested(ctx) is False
+
+
+def test_a_write_from_this_process_is_not_read_back(run, monkeypatch):
+    """Stall report of 2026-12-23: the loop in control_flags -> _read_json,
+    re-reading the record the executor had just written itself."""
+    storage, run_id, _ = run
+    reads, real_read = [], TaskRunStorage._read_json
+    assert storage.control_flags(run_id) == (False, False)
+    storage.request_pause(run_id)
+    monkeypatch.setattr(TaskRunStorage, "_read_json",
+                        lambda self, p: (reads.append(p.name), real_read(self, p))[1])
+    assert storage.control_flags(run_id) == (False, True)
+    assert reads == []
+
+
+def test_checks_share_one_look_and_another_process_is_seen_after_it(run, monkeypatch):
+    from app.storage.base import BaseStorage
+    storage, run_id, project_dir = run
+    stats, real_stat = [], type(storage._run_file(run_id)).stat
+    name = storage._run_file(run_id).name
+
+    def stat(self, *a, **k):
+        if self.name == name:
+            stats.append(self)
+        return real_stat(self, *a, **k)
+
+    monkeypatch.setattr(type(storage._run_file(run_id)), "stat", stat)
+    for _ in range(20):
+        assert storage.control_flags(run_id) == (False, False)
+    assert stats == []                                   # the fixture's write is fresh
+
+    # A writer in another process: the file changes, this process is not told.
+    monkeypatch.setattr(TaskRunStorage, "_write_json", BaseStorage._write_json)
+    TaskRunStorage(project_dir).request_cancel(run_id)
+    stats.clear()
+    assert storage.control_flags(run_id) == (False, False)
+    monkeypatch.setattr(TaskRunStorage, "FLAG_RECHECK_SECS", 0.0)
+    assert storage.control_flags(run_id) == (True, False)
+    assert stats

@@ -367,3 +367,55 @@ class TestInertWithoutARunDirectory:
         out = await execute_block(
             _group("g", [_task("a"), _task("b")]), ExecutionContext(run_id="r"))
         assert out.summary == "ok"
+
+
+# ----------------------------------------------------------- shared stat
+
+class TestSharedStat:
+    """Every lane with a Task in flight polls a reader on the event loop
+    (stall reports of 2026-12-23: the loop was in ControlReader.get in six
+    of 49)."""
+
+    def _count_stats(self, monkeypatch, tmp_path):
+        target, calls, real = str(bc.controls_path(tmp_path, "r1")), [], bc.os.stat
+
+        def stat(path, *a, **k):
+            if str(path) == target:
+                calls.append(path)
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(bc.os, "stat", stat)
+        return calls
+
+    def test_readers_of_one_run_share_a_stat(self, tmp_path, monkeypatch):
+        bc.set_control(tmp_path, "r1", "b", "pause")
+        calls = self._count_stats(monkeypatch, tmp_path)
+        readers = [bc.ControlReader(tmp_path, "r1") for _ in range(5)]
+        for _ in range(3):
+            for reader in readers:
+                assert reader.get()["b"]["action"] == "pause"
+        assert len(calls) == 1
+
+    def test_a_control_set_in_this_process_is_seen_at_the_next_poll(
+            self, tmp_path, monkeypatch):
+        reader = bc.ControlReader(tmp_path, "r1")
+        assert reader.get() == {}
+        calls = self._count_stats(monkeypatch, tmp_path)
+        assert reader.get() == {} and calls == []        # the window is open
+        bc.set_control(tmp_path, "r1", "b", "skip")
+        assert reader.get()["b"]["action"] == "skip"
+        bc.clear_control(tmp_path, "r1", "b")
+        assert reader.get() == {}
+
+    def test_a_control_written_by_another_process_is_seen_after_the_window(
+            self, tmp_path, monkeypatch):
+        import json
+        reader = bc.ControlReader(tmp_path, "r1")
+        bc.set_control(tmp_path, "r1", "a", "pause")
+        assert set(reader.get()) == {"a"}
+        # Written without going through this process's set_control.
+        bc.controls_path(tmp_path, "r1").write_text(json.dumps({
+            "a": {"action": "pause"}, "b": {"action": "bypass"}}))
+        assert set(reader.get()) == {"a"}
+        monkeypatch.setattr(bc, "STAT_SHARE_SECS", 0.0)
+        assert set(reader.get()) == {"a", "b"}

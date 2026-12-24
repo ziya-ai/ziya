@@ -78,7 +78,9 @@ class TaskRunReadTool(BaseMCPTool):
         card_ref = (kwargs.get("card") or "").strip() or None
         card_id = None
         if card_ref:
-            card_id = resolve_card_id(card_storage, card_ref)
+            # Off the loop: a name is resolved by reading every card file.
+            card_id = await asyncio.to_thread(
+                resolve_card_id, card_storage, card_ref)
             if card_id is None:
                 return {"error": True,
                         "message": f"No task card with id or name {card_ref!r}."}

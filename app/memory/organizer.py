@@ -413,15 +413,21 @@ async def cleanup_corpus(store) -> Dict[str, Any]:
     Returns stats on what was cleaned up.
     """
     import math
-    all_memories = store.list_memories(status="active")
+
+    def _load():
+        # Off the loop: the listing reads the store and builds a model per
+        # memory (stall report of 2026-12-23, 7,000 memories).
+        every = store.list_memories(status="active")
+        todo = ([m for m in every if not getattr(m, CLEANUP_REVIEW_FIELD, None)]
+                if len(every) >= 5 else [])
+        return every, todo, [m.model_dump() for m in todo]
+
+    all_memories, pending, mem_dicts = await asyncio.to_thread(_load)
     if len(all_memories) < 5:
         return {"status": "too_few", "removed": 0, "merged": 0}
-
-    pending = [m for m in all_memories if not getattr(m, CLEANUP_REVIEW_FIELD, None)]
     if not pending:
         return {"status": "nothing_new", "reviewed": 0, "removed": 0, "merged": 0,
                 "reasons": {}}
-    mem_dicts = [m.model_dump() for m in pending]
     total_removed = 0
     total_merged = 0
     merges_rejected = 0

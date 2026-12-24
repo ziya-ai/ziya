@@ -166,9 +166,27 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return TaskRun(**normalize_run_record(data))
         return None
 
-    # path -> (mtime_ns, size, inode, cancel_requested, pause_requested).
-    # Shared by every instance (keys are absolute paths).
+    # path -> (mtime_ns, size, inode, cancel_requested, pause_requested,
+    # checked_at).  Shared by every instance (keys are absolute paths).
+    # The stamp is None in an entry noted from a write by this process.
     _flag_cache: Dict[str, tuple] = {}
+    # A check within this long of the last look is answered from the cache
+    # with no file call.
+    FLAG_RECHECK_SECS = 0.5
+
+    def _write_json(self, filepath: Path, data: dict) -> None:
+        super()._write_json(filepath, data)
+        # The flags just written are known without reading them back, so a
+        # request made in this process is seen at the next check.
+        if isinstance(data, dict) and "cancel_requested" in data:
+            self._note_flags(str(filepath), (None, None, None), data)
+
+    def _note_flags(self, key: str, stamp: tuple, data: dict) -> tuple:
+        flags = (bool(data.get("cancel_requested")), bool(data.get("pause_requested")))
+        if len(self._flag_cache) > 4096:
+            self._flag_cache.clear()
+        self._flag_cache[key] = stamp + flags + (time.monotonic(),)
+        return flags
 
     def control_flags(self, run_id: str) -> tuple:
         """``(cancel_requested, pause_requested)`` of a run.
@@ -181,25 +199,32 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         against the file's stamp.  Every writer replaces the file by
         rename, so a request from any instance or process changes the
         stamp; while it is unchanged a check is one stat.
+
+        Each file call gives up the GIL, and the loop then waits its turn
+        to get it back: of 49 stall reports of 2026-12-23 the loop was in
+        this stat in three and in the re-read in one.  Checks within
+        ``FLAG_RECHECK_SECS`` of the last look share it, and a write from
+        this process records its own flags, so only a request written by
+        another process waits (at most that long) to be seen.
         """
         path = self._run_file(run_id)
+        key = str(path)
+        hit = self._flag_cache.get(key)
+        now = time.monotonic()
+        if hit is not None and now - hit[5] < self.FLAG_RECHECK_SECS:
+            return hit[3:5]
         try:
             st = path.stat()
         except OSError:
             return (False, False)
         stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
-        key = str(path)
-        hit = self._flag_cache.get(key)
         if hit is not None and hit[:3] == stamp:
-            return hit[3:]
+            self._flag_cache[key] = hit[:5] + (now,)
+            return hit[3:5]
         data = self._read_json(path)
         if not data:
             return (False, False)       # unreadable now; not kept, tried again
-        flags = (bool(data.get("cancel_requested")), bool(data.get("pause_requested")))
-        if len(self._flag_cache) > 4096:
-            self._flag_cache.clear()
-        self._flag_cache[key] = stamp + flags
-        return flags
+        return self._note_flags(key, stamp, data)
 
     def read_run_file(self, path: str) -> Optional[Dict[str, Any]]:
         """Read ONE run record by path, as a raw dict.

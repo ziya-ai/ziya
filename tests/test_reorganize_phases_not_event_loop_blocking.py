@@ -122,3 +122,23 @@ async def test_reorganize_runs_sync_phases_off_the_loop(monkeypatch):
     assert result["cross_links"] == [] and result["divisions"] == []
     # ~0.9 s of synchronous phase work must not park the loop (~90 ticks offloaded).
     assert ticks >= 20, f"event loop starved during reorganize sync phases: {ticks} ticks"
+
+
+@pytest.mark.asyncio
+async def test_cleanup_corpus_lists_the_store_off_the_loop():
+    """Stall report of 2026-12-23: the loop in cleanup_corpus ->
+    list_memories, building a model for each of 7,000 memories."""
+    import threading
+    loop_thread, seen = threading.get_ident(), []
+
+    class _Slow:
+        def list_memories(self, status="active"):
+            seen.append(threading.get_ident())
+            time.sleep(0.3)
+            return [SimpleNamespace(id="m0", model_dump=lambda: {"id": "m0"})]
+
+    result, ticks = await _with_ticker(organizer.cleanup_corpus(_Slow()))
+
+    assert result["status"] == "too_few"                 # the listing ran and was used
+    assert seen and seen[0] != loop_thread
+    assert ticks >= 10, f"event loop starved while memories were listed: {ticks} ticks"

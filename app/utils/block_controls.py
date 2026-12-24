@@ -32,6 +32,7 @@ exclusive lock (``block_controls.lock``) and replace the file atomically.
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 
@@ -48,6 +49,16 @@ OPERATOR_SKIP_SUMMARY = "(skipped by operator)"
 # (block_id, frame_started_ms), outermost first: the blocks the executor
 # is currently inside, each with when that execution of it began.
 BlockPath = Tuple[Tuple[str, int], ...]
+
+# Readers of one controls file share a stat for this long.  Every lane with
+# a Task in flight polls its reader on the event loop, and each stat gives
+# up the GIL: of 49 stall reports of 2026-12-23 the loop was in
+# ``ControlReader.get`` in six.  A write from this process forgets the
+# shared stat, so only a control set by another process waits (at most
+# this long, on top of the poll) to be seen.
+STAT_SHARE_SECS = 0.4
+# controls path -> (monotonic, (mtime_ns, size) or None when absent)
+_stat_seen: Dict[str, Tuple[float, Optional[Tuple[int, int]]]] = {}
 
 
 def controls_path(runs_dir: Path, run_id: str) -> Path:
@@ -90,6 +101,7 @@ def _mutate(runs_dir: Path, run_id: str, fn) -> Dict[str, Dict[str, Any]]:
                 tmp = path.with_suffix(f".tmp.{os.getpid()}")
                 tmp.write_text(json.dumps(controls), encoding="utf-8")
                 os.replace(str(tmp), str(path))
+                _stat_seen.pop(str(path), None)
             return controls
         finally:
             unlock(fd)
@@ -156,28 +168,44 @@ def mark_holding(
 class ControlReader:
     """Cached reads for the executor's poll loop.
 
-    Re-parses only when the file's (mtime, size) moved, so polling a run
-    with no controls costs one failed ``stat`` per poll.
+    Re-parses only when the file's (mtime, size) moved, and the stat is
+    shared between every reader of the file (``STAT_SHARE_SECS``), so
+    polling a run costs a few stats a second however many lanes poll.
     """
 
     def __init__(self, runs_dir: Path, run_id: str) -> None:
         self.runs_dir = Path(runs_dir)
         self.run_id = run_id
         self._path = controls_path(self.runs_dir, run_id)
+        self._key = str(self._path)
         self._stamp: Optional[Tuple[int, int]] = None
         self._cached: Dict[str, Dict[str, Any]] = {}
 
     def invalidate(self) -> None:
         self._stamp = None
+        _stat_seen.pop(self._key, None)
 
-    def get(self) -> Dict[str, Dict[str, Any]]:
+    def _stat(self) -> Optional[Tuple[int, int]]:
+        now = time.monotonic()
+        seen = _stat_seen.get(self._key)
+        if seen is not None and now - seen[0] < STAT_SHARE_SECS:
+            return seen[1]
         try:
             st = os.stat(self._path)
+            stamp: Optional[Tuple[int, int]] = (st.st_mtime_ns, st.st_size)
         except OSError:
+            stamp = None
+        if len(_stat_seen) > 1024:
+            _stat_seen.clear()
+        _stat_seen[self._key] = (now, stamp)
+        return stamp
+
+    def get(self) -> Dict[str, Dict[str, Any]]:
+        stamp = self._stat()
+        if stamp is None:
             self._stamp = None
             self._cached = {}
             return self._cached
-        stamp = (st.st_mtime_ns, st.st_size)
         if stamp != self._stamp:
             self._cached = _load(self._path)
             self._stamp = stamp
