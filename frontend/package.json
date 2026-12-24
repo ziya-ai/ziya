@@ -43,7 +43,7 @@
     "topojson-client": "^3.1.0",
     "uuid": "^13.0.0",
     "vega": "^6.2.0",
-    "vega-embed": "^7.1.0",
+    "vega-embed": "^7.5.0",
     "vega-lite": "^6.4.0",
     "wavedrom": "^3.6.2",
     "web-worker": "^1.5.0"
@@ -91,6 +91,7 @@
     "typescript": "^5.9.3"
   },
   "overrides": {
+    "vega-functions": "^6.2.1",
     "@typescript-eslint/eslint-plugin": "^8.71.0",
     "@typescript-eslint/parser": "^8.71.0",
     "nth-check": ">=2.0.1",
