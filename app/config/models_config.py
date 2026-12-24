@@ -3243,7 +3243,7 @@ _VALID_MODEL_CONFIG_KEYS = frozenset({
     "supports_assistant_prefill", "supports_context_caching",
     "supports_extended_context", "supports_function_calling",
     "supports_max_input_tokens", "supports_multimodal", "supports_streaming",
-    "supports_thinking", "supports_vision", "temperature",
+    "supports_thinking", "supports_tool_search", "supports_vision", "temperature",
     "thinking_budget", "thinking_display_options", "thinking_effort_default", "thinking_level",
     "tier", "timeout_multiplier", "token_limit", "top_k", "top_p",
     "unsupported_parameters", "wrapper_class",

@@ -110,8 +110,11 @@ def test_bedrock_fable_5_2_is_the_fable_5_1_shape():
     assert set(cfg["available_regions"]) == {"us-east-1", "us-west-2"}
     assert cfg["family"] == "claude"
     assert cfg.get("tier") is None
-    # Same envelope as 5.1 apart from the id.
-    strip = lambda d: {k: v for k, v in d.items() if k != "model_id"}
+    # Same envelope as 5.1 apart from the id, and the tool-search opt-in,
+    # which was verified live on 5.2 only (2026-11-14, design/mcp-on-demand.md).
+    assert cfg["supports_tool_search"] is True
+    strip = lambda d: {k: v for k, v in d.items()
+                       if k not in ("model_id", "supports_tool_search")}
     assert strip(cfg) == strip(bedrock["fable5.1"])
 
 
