@@ -24,7 +24,8 @@ describe('child conversations can be folded from the sidebar', () => {
     const fn = slice('function flattenVisibleNodes(', '\nconst VIRTUAL_ROW_HEIGHT');
     expect(fn).toContain('summarizeChildren(node, childFolding.ctx)');
     // Every parent is folded unless the session's choices say otherwise.
-    expect(fn).toContain('effectiveChildFold(childFolding.folds, node.id)');
+    // ... and, while a filter is on, open unless the user folded it.
+    expect(fn).toContain('effectiveChildFold(childFolding.folds, node.id, childFolding.unfolded)');
     expect(fn).not.toContain('childFolding.folds[node.id]');
     expect(fn).toContain('splitChildren(node, childFold, childFolding.ctx)');
     expect(fn).toContain('hiddenChildren: summarizeNodes(split.hidden, childFolding.ctx)');
@@ -40,9 +41,11 @@ describe('child conversations can be folded from the sidebar', () => {
     // and in the memo's dependencies.
     const flat = slice('const flatNodes = useMemo', ');');
     expect(flat).toContain('flattenVisibleNodes(treeDataRef.current, expandedSet, 0, undefined,');
-    expect(flat).toMatch(/\{\s*folds: childFolds, ctx: childFoldCtx\b[^}]*\}/);
+    // A filtered list has its own folds and is unfolded by default.
+    expect(flat).toMatch(/\{\s*folds: filtersOn \? filteredChildFolds : childFolds, ctx: childFoldCtx\b[^}]*\bunfolded: filtersOn\s*\}/);
     const deps = slice('const flatNodes = useMemo', ']);');
-    expect(deps).toMatch(/\[treeData, expandedSet, childFolds, childFoldCtx\b[^\]]*$/);
+    expect(deps).toMatch(/\[treeData, expandedSet, childFolds, filteredChildFolds, filtersOn, childFoldCtx\b[^\]]*$/);
+    expect(src).toContain('const filtersOn = recencyActive || flagsActive;');
     const ctx = slice('const childFoldCtx = useMemo', 'const flatNodes = useMemo');
     expect(ctx).toContain('streamingConversations.forEach');
     expect(ctx).toContain('runningTaskConversations.forEach');
@@ -56,9 +59,17 @@ describe('child conversations can be folded from the sidebar', () => {
   });
 
   it('nothing sets a fold except the user-facing handlers', () => {
-    expect(src.match(/setChildFolds\(/g)?.length).toBe(2);
-    expect(src).toContain('setChildFolds(prev => withChildFold(prev, nodeId, fold))');
-    expect(src).toContain('setChildFolds(prev => expandAllDescendants(prev, treeDataRef.current, nodeId))');
+    // Both handlers write to the folds of the view on screen: the filtered
+    // view's while a filter is on, the plain ones otherwise.
+    const pick = 'const setFolds = filtersOnRef.current ? setFilteredChildFolds : setChildFolds;';
+    expect(src.split(pick).length - 1).toBe(2);
+    expect(src).toContain('setFolds(prev => withChildFold(prev, nodeId, fold))');
+    expect(src).toContain('setFolds(prev => expandAllDescendants(prev, treeDataRef.current, nodeId))');
+    expect(src.match(/setChildFolds\(/g)).toBeNull();
+    // The only direct write to the filtered folds drops them when the last
+    // filter is cleared.
+    expect(src.match(/setFilteredChildFolds\(/g)?.length).toBe(1);
+    expect(src).toContain('if (!filtersOn) setFilteredChildFolds(prev => (Object.keys(prev).length ? {} : prev));');
   });
 
   it('the row gets its summary, fold and handlers', () => {

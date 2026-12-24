@@ -1253,7 +1253,9 @@ function flattenVisibleNodes(
   visited?: Set<string>,
   // Folded child conversations.  Omitted: every child is listed.
   // expandedChains: handoff chains whose folded middle the user opened.
-  childFolding?: { folds: ChildFolds; ctx: ChildFoldContext; expandedChains?: ReadonlySet<string> },
+  // unfolded: a parent the user has not touched is open (a filter is on).
+  childFolding?: { folds: ChildFolds; ctx: ChildFoldContext; expandedChains?: ReadonlySet<string>;
+    unfolded?: boolean },
 ): FlatNode[] {
   if (depth > 20) return []; // Prevent stack overflow from circular references
   const seen = visited || new Set<string>();
@@ -1301,7 +1303,8 @@ function flattenVisibleNodes(
     if (chainFolds?.hidden.has(node.id)) continue;
     const childSummary = !isFolder && hasChildren && childFolding
       ? summarizeChildren(node, childFolding.ctx) : null;
-    const childFold = childSummary && childFolding ? effectiveChildFold(childFolding.folds, node.id) : undefined;
+    const childFold = childSummary && childFolding
+      ? effectiveChildFold(childFolding.folds, node.id, childFolding.unfolded) : undefined;
     result.push({
       id: node.id,
       name: node.name,
@@ -1693,6 +1696,17 @@ const MUIChatHistory = () => {
   const flagsActive = flagFilterActive(flagFilter);
   // One per chip in the strip: time, pinned, colour, label.
   const filterCount = (recencyActive ? 1 : 0) + flagFilterKinds(flagFilter);
+  // While a filter is on, what survives it is listed unfolded, and the
+  // folds the user sets there are kept apart from the unfiltered ones: a
+  // parent collapsed before the filter must not hide a match under it.
+  // They are dropped when the last filter is cleared.
+  const filtersOn = recencyActive || flagsActive;
+  const filtersOnRef = useRef(filtersOn);
+  filtersOnRef.current = filtersOn;
+  const [filteredChildFolds, setFilteredChildFolds] = useState<ChildFolds>({});
+  useEffect(() => {
+    if (!filtersOn) setFilteredChildFolds(prev => (Object.keys(prev).length ? {} : prev));
+  }, [filtersOn]);
   const clearAllFilters = useCallback(() => {
     setRecencyWindow('all');
     setRecencyCustom(null);
@@ -4155,15 +4169,17 @@ const MUIChatHistory = () => {
   }, [currentConversationId, streamingConversations, runningTaskConversations, pausedIds]);
   const flatNodes = useMemo(
     () => flattenVisibleNodes(treeDataRef.current, expandedSet, 0, undefined,
-      { folds: childFolds, ctx: childFoldCtx, expandedChains }),
-    [treeData, expandedSet, childFolds, childFoldCtx, expandedChains]);
+      { folds: filtersOn ? filteredChildFolds : childFolds, ctx: childFoldCtx, expandedChains, unfolded: filtersOn }),
+    [treeData, expandedSet, childFolds, filteredChildFolds, filtersOn, childFoldCtx, expandedChains]);
   const flatNodesRef = useRef(flatNodes);
   flatNodesRef.current = flatNodes;
   const handleSetChildFold = useCallback((nodeId: string, fold: ChildFoldChoice | null) => {
-    setChildFolds(prev => withChildFold(prev, nodeId, fold));
+    const setFolds = filtersOnRef.current ? setFilteredChildFolds : setChildFolds;
+    setFolds(prev => withChildFold(prev, nodeId, fold));
   }, []);
   const handleExpandDescendants = useCallback((nodeId: string) => {
-    setChildFolds(prev => expandAllDescendants(prev, treeDataRef.current, nodeId));
+    const setFolds = filtersOnRef.current ? setFilteredChildFolds : setChildFolds;
+    setFolds(prev => expandAllDescendants(prev, treeDataRef.current, nodeId));
   }, []);
   const handleToggleChain = useCallback((rootId: string) => {
     setExpandedChains(prev => {

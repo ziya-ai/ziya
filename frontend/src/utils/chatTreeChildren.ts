@@ -68,11 +68,16 @@ export function forgetStoredChildFolds(): void {
 }
 
 /** The fold in force on a parent: undefined when the user opened it,
- *  'default' when the user has not touched it. */
-export function effectiveChildFold(folds: ChildFolds, nodeId: string): ChildFold | undefined {
+ *  'default' when the user has not touched it.  With `unfoldedByDefault`
+ *  (the sidebar while a filter is on: the filter has already removed the
+ *  children that do not match) an untouched parent is open instead. */
+export function effectiveChildFold(
+  folds: ChildFolds, nodeId: string, unfoldedByDefault = false,
+): ChildFold | undefined {
   const choice = folds[nodeId];
   if (choice === 'open') return undefined;
-  return choice ?? 'default';
+  if (choice) return choice;
+  return unfoldedByDefault ? undefined : 'default';
 }
 
 /** `folds` with one parent's choice set, or cleared (back to the default

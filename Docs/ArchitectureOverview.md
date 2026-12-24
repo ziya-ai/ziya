@@ -514,8 +514,12 @@ spawned children, forks, branches and handoff continuations. The user can
 fold a parent's children from the count button on its row or the row's ⋮
 menu. `utils/chatTreeChildren.ts` holds the rules and is pure; it runs in
 `flattenVisibleNodes`, on the output of the tree memo, so the cached tree
-and its hashes are untouched. Folds are stored per parent in localStorage
-(`ZIYA_CHAT_CHILD_FOLDS`) and are only ever set by the user. A folded
+and its hashes are untouched. Every parent starts folded; the user's
+choices are held for the page session and not stored. While a sidebar
+filter is on (time window, pinned, colour or label) a parent starts open
+instead, since the filter has already removed the children that do not
+match, and the folds set in that view are kept apart and dropped when the
+last filter is cleared. A folded
 parent gets a synthetic row counting its hidden children by state; the
 child holding the open conversation, and any task-plan folder, is never
 hidden. The row ends with the newest activity among the hidden children at
