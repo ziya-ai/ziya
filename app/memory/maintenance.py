@@ -241,6 +241,10 @@ def _auto_link_by_embedding(store, memory) -> List[Tuple[str, str, str]]:
         if isinstance(provider, NoopProvider):
             return []
 
+        from app.utils.embedding_state import embeddings_warm
+        from app.storage.memory import read_only_memories
+        if not embeddings_warm(lambda: [m.id for m in read_only_memories(store)]):
+            return []  # vector file still being backfilled
         cache = get_embedding_cache()
         vec = cache.get(memory.id)
         if vec is None:
@@ -320,6 +324,10 @@ def _enrich_related_tags(store, memory) -> List[str]:
         if isinstance(provider, NoopProvider):
             return []
 
+        from app.utils.embedding_state import embeddings_warm
+        from app.storage.memory import read_only_memories
+        if not embeddings_warm(lambda: [m.id for m in read_only_memories(store)]):
+            return []  # vector file still being backfilled
         cache = get_embedding_cache()
         vec = cache.get(memory.id)
         if vec is None:

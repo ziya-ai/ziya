@@ -264,6 +264,25 @@ def _scaled(titan_value: float) -> float:
         return titan_value
 
 
+# Rows written before the model was recorded are all Titan's.
+_LEGACY_MODEL = "amazon.titan-embed-text-v2:0"
+
+
+def _model_name() -> str:
+    """The embedding model whose cosine scale current scores are on."""
+    try:
+        from app.utils.embedding_state import embedding_model_name
+        return embedding_model_name()
+    except Exception:
+        return _LEGACY_MODEL
+
+
+def _daily_key(kind: str, model: str) -> str:
+    """Titan keeps the bare kind (existing days stay readable); any other
+    model gets its own entry, since ``sum_cos`` is on that model's scale."""
+    return kind if model == _LEGACY_MODEL else f"{kind}@{model}"
+
+
 def _daily_file():
     return _stats_file().with_name("feedback_daily.json")
 
@@ -289,7 +308,8 @@ def _record_daily_aggregate(rows: List[Dict[str, Any]], ts: int) -> None:
                 doc = {}
             per_kind = doc.setdefault(day, {})
             for r in rows:
-                kind = r.get("kind", "memory")
+                kind = _daily_key(r.get("kind", "memory"),
+                                  r.get("model") or _LEGACY_MODEL)
                 cos = float(r.get("best_cos", 0.0) or 0.0)
                 agg = per_kind.setdefault(kind, {"n": 0, "sum_cos": 0.0,
                                                  **{f"used@{t:.2f}": 0 for t in DAILY_THRESHOLDS}})
@@ -345,8 +365,15 @@ def feedback_stats_summary() -> Dict[str, Any]:
     below the threshold the signal is dead; if p50 sits above it the
     signal is noise.
     """
-    rows = load_feedback_stats()
+    all_rows = load_feedback_stats()
     threshold = _resolve_use_threshold()
+    # Scores from different embedding models are on different scales, so
+    # the headline percentiles cover the active model's rows only.
+    model = _model_name()
+    by_model: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for r in all_rows:
+        by_model[r.get("model") or _LEGACY_MODEL].append(r)
+    rows = by_model.get(model, [])
 
     def _block(rs: List[Dict[str, Any]]) -> Dict[str, Any]:
         cos = sorted(float(r.get("best_cos", 0.0)) for r in rs)
@@ -363,8 +390,10 @@ def feedback_stats_summary() -> Dict[str, Any]:
     kinds = sorted({r.get("kind", "memory") for r in rows})
     return {
         "threshold": threshold,
+        "model": model,
         **_block(rows),
         "by_kind": {k: _block([r for r in rows if r.get("kind", "memory") == k]) for k in kinds},
+        "by_model": {m: _block(rs) for m, rs in sorted(by_model.items())},
         "daily": load_feedback_daily(),
     }
 
@@ -481,6 +510,7 @@ def _apply_feedback_sync(
         used = best >= use_threshold
         stats_rows.append({"memory_id": mid, "best_cos": round(best, 4), "used": used,
                            "kind": "memory", "threshold": use_threshold,
+                           "model": _model_name(),
                            "n_windows": len(window_vecs)})
         if used:
             used_ids.add(mid)
@@ -570,10 +600,12 @@ def _score_open_proposals(window_vecs: List[np.ndarray],
         if stats_rows is not None:
             stats_rows.append({"memory_id": pid, "best_cos": round(best, 4), "used": used,
                                "kind": "proposal", "threshold": use_threshold,
+                               "model": _model_name(),
                                "n_windows": len(window_vecs)})
         if used:
             store.record_signal(pid, name="response_match",
-                                value={"score": round(best, 3)})
+                                value={"score": round(best, 3),
+                                       "model": _model_name()})
             signaled += 1
             logger.debug(f"Feedback: proposal {pid} matched (cos={best:.3f})")
     return signaled

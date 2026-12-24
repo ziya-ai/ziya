@@ -1524,7 +1524,10 @@ def deduplicate(
             get_embedding_provider, get_embedding_cache, NoopProvider
         )
         provider = get_embedding_provider()
-        if not isinstance(provider, NoopProvider):
+        # Skipped while the vector file is still being backfilled: a twin
+        # with no vector yet would not be found.
+        from app.utils.embedding_state import embeddings_warm
+        if not isinstance(provider, NoopProvider) and embeddings_warm():
             cache = get_embedding_cache()
             from app.services.embedding_service import similarity_threshold
             paraphrase_at = similarity_threshold(0.88)

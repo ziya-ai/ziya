@@ -318,6 +318,11 @@ def _select_core_memories_by_relevance(memories: list, query_vecs: list) -> tupl
     if not eligible or not query_vecs:
         return [], len(memories)
     cache = get_embedding_cache()
+    # A half-built vector file (provider switch, first start) would rank
+    # only the memories embedded so far.
+    from app.utils.embedding_state import embeddings_warm
+    if not embeddings_warm(list(eligible)):
+        return [], len(memories)
     best: dict = {}
     for qv in query_vecs:
         for mid, score in cache.search(qv, top_k=CORE_RELEVANCE_CANDIDATES,

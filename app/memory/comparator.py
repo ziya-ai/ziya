@@ -122,7 +122,10 @@ def find_similar_memories(
             NoopProvider, embed_and_cache
         )
         provider = get_embedding_provider()
-        if not isinstance(provider, NoopProvider):
+        # Keyword scoring while the vector file is still being backfilled.
+        from app.utils.embedding_state import embeddings_warm
+        if (not isinstance(provider, NoopProvider)
+                and embeddings_warm([m.get("id") for m in existing])):
             # Embed the candidate
             vec = provider.embed_text(candidate.get("content", ""))
             if vec is not None:
