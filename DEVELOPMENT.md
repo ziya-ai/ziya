@@ -28,6 +28,19 @@ PYTHONPATH=$(pwd) ZIYA_LOG_LEVEL=DEBUG NODE_ENV=development poetry run python ap
 poetry run pytest
 ```
 
+#### To run mutation checks on uncommitted changes
+```bash
+make mutcheck            # or scripts/run_mutation_checks.sh
+```
+Copies the tree to `/tmp/mutcheck/tree`, maps which tests execute or read each
+source file (one suite run, about 10 minutes on 6 shards), mutates the lines
+changed since `HEAD`, and runs each mutant against the tests that execute it.
+`report` lists the survivors: a changed line no test notices when it is broken.
+Read them; some cannot change behaviour. Nothing in the working tree is
+touched. The map belongs to the copy it was made from: make a new copy and map
+after the tree changes. `--arms exec,text` also runs the tests that only read
+the file as text, separately.
+
 #### To run Difflib regression tests
 ```bash
 python tests/run_diff_tests.pl --multi
