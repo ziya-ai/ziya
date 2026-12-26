@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..models.task_card import Block, Artifact
+from ..utils.run_time import now_ms
 
 logger = logging.getLogger(__name__)
 
@@ -1998,7 +1999,7 @@ async def execute_task_block(
         tokens=tokens_used,
         tool_calls=tool_call_count,
         duration_ms=elapsed_ms,
-        created_at=time.time(),
+        created_at=now_ms(),
         self_assessment=self_assessment,
         failed=assessment_failed,
         signature=assessment_signature,
