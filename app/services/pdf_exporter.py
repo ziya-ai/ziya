@@ -239,7 +239,13 @@ _SELF_CONTAINED_HTML_JS = r"""
       '<title>' + title.replace(/[<>&]/g, (c) => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])) + '</title>' +
       '<style>:root{color-scheme:light}html,body{color-scheme:light;background:#ffffff}</style>' +
       '<style>' + cssChunks.join('\n') + '</style>' +
-      '</head><body class="ziya-html-export">' +
+      // The inlined app CSS pins body to one viewport (overflow:hidden;
+      // position:fixed).  The page was rendered under body.ziya-print-mode,
+      // which releases that, so the saved body carries the class too; the
+      // rule below keeps the file scrollable whatever the app CSS says.
+      '<style>html,body{height:auto!important;overflow:visible!important;' +
+      'position:static!important}</style>' +
+      '</head><body class="ziya-html-export ziya-print-mode">' +
       body + footerHtml +
       '</body></html>';
     return doc;

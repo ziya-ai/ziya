@@ -295,3 +295,62 @@ class TestSerializerSecurityStructure:
     def test_export_method_exists_on_session(self):
         from app.services.pdf_exporter import ConversationRenderSession
         assert hasattr(ConversationRenderSession, "extract_export_html")
+
+
+class TestExportedFileScrolls:
+    """The saved file must scroll.
+
+    Reported 2026-12-25: an export opened in Chrome showed one viewport and
+    could not be scrolled.  The serializer inlines the app stylesheet, whose
+    `body` rule pins the document (overflow:hidden; position:fixed); the
+    release is gated on body.ziya-print-mode, and the saved body did not
+    carry that class."""
+
+    # The app-shell rules as index.css has them, and a conversation taller
+    # than the viewport.
+    _PAGE = (
+        "<html><head><style>"
+        "body, html { height: 100%; }"
+        "body { margin: 0; overflow: hidden; position: fixed; width: 100%; }"
+        "body.ziya-print-mode { overflow: visible; position: static; height: auto; }"
+        "</style></head><body class='ziya-print-mode'>"
+        "<div id='print-render-root'><div style='height:6000px'>tall</div>"
+        "<p id='last'>end</p></div></body></html>"
+    )
+
+    def test_saved_body_keeps_the_class_the_page_was_rendered_under(self):
+        from app.services.pdf_exporter import _SELF_CONTAINED_HTML_JS as js
+        body = re.search(r'<body class="([^"]*)">', js)
+        assert body, "serializer no longer writes a body tag"
+        assert {"ziya-html-export", "ziya-print-mode"} <= set(body.group(1).split())
+
+    def test_index_css_still_pins_the_app_body(self):
+        # Control: the rule the export must undo is still there to undo.
+        css = open(os.path.join(os.path.dirname(__file__), "..", "frontend", "src", "index.css")).read()
+        assert re.search(r"body\.ziya-print-mode\s*\{[^}]*position:\s*static", css)
+
+    def test_serialized_document_scrolls_in_chromium(self):
+        pytest.importorskip("playwright")
+        from playwright.sync_api import sync_playwright
+        from app.services.pdf_exporter import _SELF_CONTAINED_HTML_JS as js
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch()
+            except Exception as e:  # no browser binary installed
+                pytest.skip(f"chromium unavailable: {e}")
+            try:
+                page = browser.new_page(viewport={"width": 1000, "height": 700})
+                page.set_content(self._PAGE)
+                doc = page.evaluate(js, {"title": "t", "embedImages": False})
+                # Control: the pinning rule did travel into the saved file.
+                assert "position: fixed" in doc
+                page.set_content(doc)
+                got = page.evaluate(
+                    "() => { window.scrollTo(0, 4000); const b = getComputedStyle(document.body);"
+                    " return {y: window.scrollY, pos: b.position, ov: b.overflowY,"
+                    " h: document.documentElement.scrollHeight}; }")
+            finally:
+                browser.close()
+        assert got["pos"] == "static" and got["ov"] == "visible", got
+        assert got["h"] > 6000, got
+        assert got["y"] == 4000, got
