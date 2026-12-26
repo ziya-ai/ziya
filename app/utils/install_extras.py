@@ -29,8 +29,12 @@ which is the same set the ``ziya[data]`` / ``ziya[stats]`` extras name:
   --drag      pyobjc (macOS): the native drag helper that makes a diagram or
               table dragged out of the chat drop into Slack desktop as a
               PNG file (Docs/UserInterface.md).
+  --memory    onnxruntime, tokenizers and huggingface-hub: local memory
+              embeddings on endpoints other than Bedrock
+              (app/utils/local_embeddings.py).  Left out, with the reason
+              printed, on a host onnxruntime has no wheel for.
 
-All three are included by ``--all`` and the no-target default (``--drag`` only
+All of them are included by ``--all`` and the no-target default (``--drag`` only
 on macOS, where it has something to do); each is skipped when its modules are
 already importable, so the default run never needs the index just to re-check
 what is there.  The flags remain for installing one thing.
@@ -221,6 +225,7 @@ def _run_pip_and_script(args: List[str]) -> int:
         a in PYTHON_EXTRAS or a in SCRIPT_TARGETS for a in args)
     if wants_all:
         py_targets += [t for t in default_python_extras() if t not in py_targets]
+        _note_blocked_defaults()
     dry = "--dry-run" in args or "--plan" in args
     if not py_targets:
         rc = _run_script(args)
@@ -323,7 +328,30 @@ def default_python_extras() -> List[str]:
     """Python-level targets --all (and the no-target default) include on
     this platform.  The drag helper only has anything to do on macOS."""
     return [x.target for x in _REGISTRY
-            if x.kind == "pip" and x.default_in_all and x.supported()]
+            if x.kind == "pip" and x.default_in_all and x.supported()
+            and not blocked_reason(x.target)]
+
+
+def blocked_reason(target: str) -> Optional[str]:
+    """Why ``target`` cannot be installed on this host (no wheel for it), or
+    None.  pip would fail there, so the installer says why instead."""
+    x = _BY_TARGET.get(target)
+    if x is None:
+        return None
+    try:
+        return x.blocked()
+    except Exception:  # noqa: BLE001 -- a probe must not fail the install
+        return None
+
+
+def _note_blocked_defaults() -> None:
+    """A default run names the pip extras it left out because this host has
+    no wheel for them, so their absence afterwards is explained."""
+    for x in _REGISTRY:
+        if x.kind == "pip" and x.default_in_all and x.supported() and x.missing():
+            why = blocked_reason(x.target)
+            if why:
+                print(f"-- skipped {x.target} ({x.title}): {why}", flush=True)
 
 
 def _record_installed(targets: List[str]) -> None:
@@ -357,7 +385,11 @@ index_failure_hook: Optional[Callable[[str, List[str]], Optional[bool]]] = None
 
 
 def install_python_extras(targets: List[str], dry_run: bool = False) -> int:
-    """``pip install`` the packages for ``targets`` into this interpreter."""
+    """``pip install`` the packages for ``targets`` into this interpreter.
+
+    A target named explicitly that has no wheel for this host is not handed
+    to pip (it would fail with "no matching distribution"): the reason is
+    printed and the exit code is 1."""
     missing = []
     for t in targets:
         if not python_extra_installed(t):
@@ -367,9 +399,16 @@ def install_python_extras(targets: List[str], dry_run: bool = False) -> int:
         # One line, not one per target: on a machine with everything present
         # the whole run should read as "already installed", not as a log.
         print(f"ok already installed: {' '.join(have)}", flush=True)
+    refused = 0
+    for t in list(missing):
+        why = blocked_reason(t)
+        if why:
+            print(f"!! {t} cannot be installed here: {why}", flush=True)
+            missing.remove(t)
+            refused = 1
     targets = missing
     if not targets:
-        return 0
+        return refused
     pkgs = [p for t in targets for p in PYTHON_EXTRAS[t]]
     cmd = [sys.executable, "-m", "pip", "install", *pkgs]
     print(f"==> {' '.join(targets)}: {' '.join(cmd)}", flush=True)
@@ -381,7 +420,7 @@ def install_python_extras(targets: List[str], dry_run: bool = False) -> int:
         rc = subprocess.run(cmd).returncode
     if rc == 0:
         _record_installed(targets)
-    return rc
+    return rc or refused
 
 
 def _configured_index() -> Optional[str]:

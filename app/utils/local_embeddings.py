@@ -66,10 +66,15 @@ def bge_threshold(titan_value: float) -> float:
     return round(float(np.interp(float(titan_value), _KX, _KY)), 4)
 
 
+# Installed by `ziya-install-extras --memory` (extras_registry "memory",
+# whose probe_modules must equal this).
+DEPENDENCY_MODULES = ("onnxruntime", "tokenizers", "huggingface_hub")
+
+
 def missing_dependency() -> Optional[str]:
     """Name of the first runtime library that is not importable, else None."""
     import importlib.util
-    for mod in ("onnxruntime", "tokenizers", "huggingface_hub"):
+    for mod in DEPENDENCY_MODULES:
         if importlib.util.find_spec(mod) is None:
             return mod
     return None

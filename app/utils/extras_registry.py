@@ -167,6 +167,17 @@ REGISTRY: List[Extra] = [
         platforms=("darwin",),
     ),
     Extra(
+        key="memory", target="--memory", title="Local memory embeddings (onnxruntime)",
+        enables="Semantic memory search, dedup and cross-linking on endpoints other than Bedrock (a local bge-small-en-v1.5 model; Bedrock uses Titan and does not need it).",
+        kind="pip",
+        # Keep in step with [tool.poetry.extras] memory in pyproject.toml and
+        # with local_embeddings.DEPENDENCY_MODULES.  No version split by
+        # Python here: pip takes the newest onnxruntime that has a wheel.
+        pip_packages=("onnxruntime>=1.17", "tokenizers>=0.15,<2", "huggingface-hub>=0.20,<3"),
+        probe_modules=("onnxruntime", "tokenizers", "huggingface_hub"),
+        blocked_fn=lambda: onnxruntime_blocked_reason(),
+    ),
+    Extra(
         key="links", target="--links", title="ziya:// links outside the browser",
         enables="A ziya://chat or ziya://project link pasted into Slack, a document or another app opens in the Ziya tab (protocol_handler.py).",
         kind="handler",
@@ -186,6 +197,46 @@ REGISTRY: List[Extra] = [
 def _protocol_handler():
     from . import protocol_handler
     return protocol_handler
+
+
+def onnxruntime_blocked_reason(platform: Optional[str] = None, machine: Optional[str] = None,
+                               python: Optional[tuple] = None, mac_version: Optional[str] = None,
+                               libc: Optional[tuple] = None) -> Optional[str]:
+    """Why no onnxruntime wheel exists for this host, or None when one does.
+
+    onnxruntime publishes no sdist, so where there is no wheel pip cannot
+    install it at all.  From PyPI's file lists (checked 2026-12-25, 1.17.0
+    to 1.32.0): every Linux wheel is manylinux_2_27 or newer; cp314 wheels
+    start at 1.24, which has no Intel macOS wheel and needs macOS 14 on
+    Apple silicon.  The arguments exist for tests.
+    """
+    import platform as _platform
+    plat = sys.platform if platform is None else platform
+    mach = (_platform.machine() if machine is None else machine).lower()
+    py = tuple(sys.version_info[:2]) if python is None else tuple(python)
+    if plat.startswith("linux"):
+        name, ver = _platform.libc_ver() if libc is None else libc
+        try:
+            glibc = tuple(int(p) for p in ver.split(".")[:2])
+        except ValueError:
+            return None
+        if name == "glibc" and len(glibc) == 2 and glibc < (2, 27):
+            return (f"onnxruntime has no wheel for glibc {ver} (it needs 2.27 or newer) and "
+                    "no source distribution. Memory search stays keyword-only.")
+        return None
+    if plat == "darwin" and py >= (3, 14):
+        if mach == "x86_64":
+            return (f"onnxruntime has no wheel for Intel macOS on Python {py[0]}.{py[1]}. "
+                    "Memory search stays keyword-only; Python 3.13 has one.")
+        ver = _platform.mac_ver()[0] if mac_version is None else mac_version
+        try:
+            major = int(ver.split(".")[0])
+        except ValueError:
+            return None
+        if major < 14:
+            return (f"onnxruntime's Python {py[0]}.{py[1]} wheels need macOS 14 (this is "
+                    f"{ver}). Memory search stays keyword-only; Python 3.13 has one.")
+    return None
 
 BY_KEY: Dict[str, Extra] = {x.key: x for x in REGISTRY}
 BY_TARGET: Dict[str, Extra] = {x.target: x for x in REGISTRY}

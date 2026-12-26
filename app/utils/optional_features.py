@@ -387,6 +387,10 @@ def missing_feature_lines() -> List[str]:
         missing = x.missing()
         if not missing:
             continue
+        if x.kind == "pip" and x.blocked():
+            # No wheel for this host: the install command the banner would
+            # print cannot succeed, so the extra is not offered.
+            continue
         lines.append(f"  • {x.title} ({x.enables.rstrip('.')}): missing {missing}.")
         targets.append(x.target)
         if not x.default_in_all:

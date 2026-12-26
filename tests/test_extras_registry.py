@@ -197,9 +197,10 @@ def test_every_extra_is_in_the_default_run():
     assert all(x.default_in_all for x in er.REGISTRY), [x.key for x in er.REGISTRY if not x.default_in_all]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(sys, "platform", "darwin")
-        assert set(ie.default_python_extras()) == {"--data", "--stats", "--drag"}
+        mp.setattr(er.Extra, "blocked", lambda self: None)
+        assert set(ie.default_python_extras()) == {"--data", "--stats", "--drag", "--memory"}
         mp.setattr(sys, "platform", "linux")
-        assert set(ie.default_python_extras()) == {"--data", "--stats"}
+        assert set(ie.default_python_extras()) == {"--data", "--stats", "--memory"}
 
 
 # -- carry-over from the previous version's venv (per-version venv layouts) ----

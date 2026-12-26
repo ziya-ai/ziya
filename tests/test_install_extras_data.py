@@ -94,7 +94,8 @@ def test_default_run_installs_every_python_extra_then_runs_the_script(calls, mon
     (cmd,) = calls["pip"]
     names = {p.split(">")[0] for p in cmd[4:]}
     assert {"duckdb", "sqlglot", "pyarrow", "scipy", "statsmodels",
-            "pyobjc-framework-Cocoa"} == names
+            "pyobjc-framework-Cocoa", "onnxruntime", "tokenizers",
+            "huggingface-hub"} == names
     # The script still gets its own argv (no target == its --all default).
     assert calls["script"] == [argv]
 

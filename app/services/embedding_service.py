@@ -491,10 +491,14 @@ def _resolve_local_provider() -> EmbeddingProvider:
     from app.utils import local_embeddings as le
     missing = le.missing_dependency()
     if missing:
+        from app.utils.extras_registry import BY_KEY
+        extra = BY_KEY["memory"]
+        blocked = extra.blocked()
         logger.warning(
             f"Embedding provider: disabled (keyword search only) — local embeddings "
-            f"need the '{missing}' package, which is not installed on this platform "
-            f"(onnxruntime publishes no wheel for Intel macOS on Python 3.14).")
+            f"need the '{missing}' package. "
+            + (f"It cannot be installed here: {blocked}" if blocked
+               else f"Install it with: {extra.command()}"))
         return NoopProvider()
     try:
         provider = le.LocalBgeProvider.load(download=False)

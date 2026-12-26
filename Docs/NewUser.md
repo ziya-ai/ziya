@@ -42,10 +42,14 @@ needs sudo). On Linux it runs the official TeX Live installer into `~/texlive`
 — no sudo — and tells you the one `PATH` line to add. Restart Ziya
 afterwards. The startup banner lists whichever of these is still missing.
 
-Three smaller extras pip-install into Ziya's own interpreter and are part of
+Four smaller extras pip-install into Ziya's own interpreter and are part of
 the default run: `--data` (DuckDB, for the `analyze` tool), `--stats`
-(statsmodels) and, on macOS, `--drag` (the native drag helper). Use a flag to
-install just one. When everything is already present the installer prints a
+(statsmodels), `--memory` (onnxruntime, for semantic memory search on
+endpoints other than Bedrock) and, on macOS, `--drag` (the native drag
+helper). Use a flag to install just one. `--memory` is left out, with the
+reason printed, where onnxruntime publishes no wheel: glibc older than 2.27
+(Amazon Linux 2), Intel macOS on Python 3.14, and macOS 13 on Python 3.14.
+Memory search is keyword-only there. When everything is already present the installer prints a
 single "already installed" line.
 
 **Upgrades.** Ziya remembers which extras you installed
