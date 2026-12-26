@@ -28,6 +28,7 @@ from app.mcp.permissions import get_permissions_manager
 from app.agents.agent import estimate_token_count
 from app.config.models_config import MODEL_CONFIGS
 from app.mcp.registry_manager import get_registry_manager
+from app.utils.mcp_config_redact import redact_server_config
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 from app.config.env_registry import ziya_env
@@ -517,7 +518,10 @@ def get_mcp_status(conversation_id: Optional[str] = None):
             "config_search_paths": config_info["search_paths"],
             "config_error": config_info.get("config_error"),
             "config_findings": config_info.get("config_findings", []),
-            "server_configs": server_configs,
+            # Redacted: the response is readable by any page that reaches
+            # the server, and mcp_config.json entries carry API keys and tokens.
+            "server_configs": {name: redact_server_config(cfg)
+                               for name, cfg in server_configs.items()},
             "server_sources": (mcp_manager.get_server_sources()
                                if hasattr(mcp_manager, "get_server_sources")
                                else {}),
