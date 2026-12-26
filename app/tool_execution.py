@@ -184,6 +184,16 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
 
     executor = ctx.executor  # StreamingToolExecutor instance
 
+    # The caller strips a leading "mcp_" from the name the model called.  A
+    # builtin whose own name carries that prefix (mcp_server_status) must
+    # keep it, or it is looked up under a name no tool has and the call falls
+    # through to the MCP manager as an external tool.
+    if ctx.actual_tool_name != ctx.tool_name:
+        from app.mcp.enhanced_tools import DirectMCPTool as _Direct
+        if any(isinstance(_t, _Direct) and _t.name == ctx.tool_name
+               for _t in (ctx.all_tools or [])):
+            ctx.actual_tool_name = ctx.tool_name
+
     # --- Notify frontend ---
     yield {
         'type': 'processing_state',
@@ -674,6 +684,15 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
                 ctx.mcp_manager.call_tool(ctx.actual_tool_name, ctx.args, server_name=target_server_name),
                 TOOL_EXEC_TIMEOUT, ctx,
             )
+            if result is None:
+                # call_tool's "not found".  Rendered as the text "None" it
+                # reads as a tool that ran and returned nothing.
+                result = {
+                    "error": True,
+                    "message": f"Tool '{ctx.actual_tool_name}' was not found: no builtin "
+                               f"has that name and no connected MCP server offers it.",
+                    "code": -32601,
+                }
 
         # --- Signature verification ---
         is_verified = False
