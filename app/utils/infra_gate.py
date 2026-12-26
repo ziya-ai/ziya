@@ -43,11 +43,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from app.utils.fault_kinds import AUTHENTICATION, CONNECTION, THROTTLING, TRANSIENT
+
 # Fault kinds that are a property of the session rather than the request.
 # One occurrence is proof the whole fan-out is dead, so these gate on the
 # FIRST fault with no quorum requirement.
 IMMEDIATE_GATE_KINDS: frozenset = frozenset({
-    "authentication_error",
+    AUTHENTICATION,
 })
 
 # Fault kinds that are a property of a single request.  These gate only
@@ -60,9 +62,9 @@ IMMEDIATE_GATE_KINDS: frozenset = frozenset({
 # single occurrence.  Treating it as immediate would abort healthy
 # fan-outs on one flaky connection.
 PROPORTIONAL_GATE_KINDS: frozenset = frozenset({
-    "throttling_error",
-    "transient_service_error",
-    "connection_error",
+    THROTTLING,
+    TRANSIENT,
+    CONNECTION,
 })
 
 # Fraction of a fan-out that must fault before a proportional kind gates.

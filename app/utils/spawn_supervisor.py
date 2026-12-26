@@ -84,8 +84,10 @@ WAKE_DELAYS = (60.0, 300.0, 900.0, 900.0)
 # restart is counted.  The same shape as app/utils/memory_pause.py.  Before
 # this a twenty-minute credential lapse spent every node's three restarts
 # and the root's five wakes, and closed the tree (reported 2026-11-30).
-INFRA_PROBE_S = 300.0
-INFRA_PROBE_MAX_S = 3600.0
+# The schedule is app/utils/fault_kinds.py's, shared with memory pause.
+from app.utils import fault_kinds as _fault_kinds  # noqa: E402
+INFRA_PROBE_S = float(_fault_kinds.PROBE_BASE_S)
+INFRA_PROBE_MAX_S = float(_fault_kinds.PROBE_MAX_S)
 # A tree in which a turn died of an outage is "in outage" for this long after
 # the last such death.  Within it, a turn that died with no error text (cut
 # off in mid-stream, which is how a closed connection most often leaves a
@@ -571,7 +573,7 @@ def classify(outcome: Dict[str, Any]) -> Tuple[str, str]:
 
 def probe_wait_s(probes: int) -> float:
     """Seconds between a node's turn dying of an outage and the next probe."""
-    return min(INFRA_PROBE_S * (2 ** max(0, probes)), INFRA_PROBE_MAX_S)
+    return float(_fault_kinds.probe_wait_s(probes))
 
 
 def outage_active(root: Optional[_Root], now: float) -> bool:

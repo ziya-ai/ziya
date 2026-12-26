@@ -59,7 +59,10 @@ class TaskInfraError(TaskExecutorError):
     def __init__(self, message: str, infra_kind: str = "",
                  block_id: str = ""):
         super().__init__(message)
-        self.infra_kind = infra_kind
+        # The task system's name for the fault, whichever vocabulary the
+        # caller had it in (app/utils/fault_kinds.py).
+        from ..utils.fault_kinds import canonical_kind
+        self.infra_kind = canonical_kind(infra_kind)
         self.block_id = block_id
 
 

@@ -61,13 +61,16 @@ def is_paused() -> bool:
 # Automatic recovery.  The wait before the next real attempt doubles with
 # each consecutive failure so a long outage is probed a few times an hour,
 # not on every turn.
-PROBE_BASE_S = 300
-PROBE_MAX_S = 3600
+# The schedule is app/utils/fault_kinds.py's, shared with the spawn
+# supervisor.
+from app.utils import fault_kinds as _fault_kinds  # noqa: E402
+PROBE_BASE_S = _fault_kinds.PROBE_BASE_S
+PROBE_MAX_S = _fault_kinds.PROBE_MAX_S
 
 
 def probe_wait_s(rec: Optional[Dict[str, Any]]) -> int:
     n = int((rec or {}).get("repeat_count", 0) or 0)
-    return min(PROBE_BASE_S * (2 ** n), PROBE_MAX_S)
+    return _fault_kinds.probe_wait_s(n)
 
 
 def probe_due(rec: Optional[Dict[str, Any]] = None,

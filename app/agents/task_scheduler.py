@@ -457,10 +457,11 @@ def _enumerate_scheduled_cards() -> List[_ScheduledCard]:
 # Hold reasons that say the environment failed, not the work.  A hold a
 # person caused (user_abort, an unanswered Ask, an unsigned escalation)
 # is theirs to continue.
-RESUMABLE_HOLDS = frozenset({
-    "authentication_error", "server_restart",
-    "transient_service_error", "throttling_error",
-})
+# The outage kinds of app/utils/fault_kinds.py.  ``connection_error`` was
+# missing from the list this replaced, so no run held on a dropped network
+# was continued.
+from ..utils.fault_kinds import OUTAGE_KINDS, canonical_kind  # noqa: E402
+RESUMABLE_HOLDS = OUTAGE_KINDS
 # A fire is continued at most this many times.
 MAX_AUTO_RESUMES = 3
 # Seconds to wait after a hold before continuation 1, 2 and 3.  The first
@@ -507,7 +508,7 @@ def _judge_held(run: Any) -> Optional[Tuple[int, int]]:
     """``(attempt, held at ms)`` when ``run`` is a scheduled fire that may
     be continued once its wait is over; None when it never is."""
     if (run.status != "held" or run.launch_context != "headless"
-            or run.held_reason not in RESUMABLE_HOLDS
+            or canonical_kind(run.held_reason) not in RESUMABLE_HOLDS
             or not (_never_started(run) or _part_way(run))):
         return None
     attempt = int(run.attempt or 1)

@@ -284,7 +284,8 @@ async def drive_run(launch: RunLaunch) -> None:
         # with the run still recorded as "running" and nothing behind it.
         # Every call site in the task system converts it to TaskInfraError;
         # this is the backstop for one that does not.
-        kind = getattr(e, "infra_kind", "")
+        from ..utils.fault_kinds import canonical_kind
+        kind = canonical_kind(getattr(e, "infra_kind", ""))
         if not kind:
             raise
         run_storage.mark_held(run_id, reason=kind, block_id="", error=str(e))

@@ -192,7 +192,7 @@ def test_these_holds_are_left_for_a_person(env, case):
     assert storage.get(run.id).status == "held"
 
 
-INFRASTRUCTURE_HOLDS = ("authentication_error", "server_restart",
+INFRASTRUCTURE_HOLDS = ("authentication_error", "server_restart", "connection_error",
                         "throttling_error", "transient_service_error")
 
 
