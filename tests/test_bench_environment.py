@@ -5,6 +5,7 @@ categories are bench items nobody can place, and their toggles persist.
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 
@@ -19,13 +20,21 @@ PID = "proj1"
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIYA_HOME", str(tmp_path))
+    # set_builtin_category_enabled writes os.environ itself.  delenv on a
+    # variable that is not set records nothing to undo, so a toggle made
+    # here stayed set for every later test in the process (fileio off:
+    # file_search and the file tools were not offered).  Setting each one
+    # first makes monkeypatch restore its absence at teardown.
     for cat in bt.BUILTIN_TOOL_CATEGORIES:
-        monkeypatch.delenv(f"ZIYA_ENABLE_{cat.upper()}", raising=False)
+        name = f"ZIYA_ENABLE_{cat.upper()}"
+        monkeypatch.setenv(name, os.environ.get(name, ""))
+        monkeypatch.delenv(name)
     bt.invalidate_category_cache()
     # collect_items passes the skills it already loaded as a second argument.
     monkeypatch.setattr(svc, "_skill_items", lambda pid, skills=None: [])
     monkeypatch.setattr(svc, "_mcp_items", lambda: [])
     yield
+    monkeypatch.undo()                     # before the cache is refilled
     bt.invalidate_category_cache()
 
 
