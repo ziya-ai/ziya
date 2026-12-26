@@ -8,7 +8,6 @@
 
 api/__tests__/interactiveLoadDeadline.test.ts::project also bounds an HTTP error whose body stalls
 api/__tests__/unansweredRequestDeadlines.test.ts::startup info abandons an unanswered request and asks again
-apis/__tests__/continuationProtocol.test.ts::applyContinuationRewind with drop_tail sendPayload hands the whole event to it, and the server sends the field
 components/__tests__/MemoryBrowser.domBudget.test.tsx::a large store mounts one page of cards, not one card per memory
 components/__tests__/handoffChainRows.test.ts::handoff chains in the sidebar: wiring the expanded set reaches the flatten and re-runs it
 components/__tests__/handoffLoadDeadline.test.tsx::unlocks the editor and shows a headers timeout without exposing the previous draft; reopening retries

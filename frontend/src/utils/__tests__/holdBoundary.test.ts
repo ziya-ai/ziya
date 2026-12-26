@@ -184,7 +184,8 @@ describe('seams', () => {
   });
 
   it('the executor names the segment on waiting and done events', () => {
-    const py = fs.readFileSync(path.resolve(SRC, '..', '..', 'app', 'streaming_tool_executor.py'), 'utf8');
+    // The turn loop's outcome phase (design/stream-loop-decomposition.md).
+    const py = fs.readFileSync(path.resolve(SRC, '..', '..', 'app', 'agents', 'turn_loop', 'outcome.py'), 'utf8');
     expect(py.match(/'segment_id': _dw_segment/g)?.length).toBe(2);
   });
 });

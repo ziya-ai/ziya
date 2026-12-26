@@ -89,7 +89,9 @@ describe('applyContinuationRewind with drop_tail', () => {
         const api = fs.readFileSync(path.join(src, 'apis', 'chatApi.ts'), 'utf8');
         expect(api).toContain('applyContinuationRewind(currentContent, jsonData)');
         const app = path.resolve(src, '..', '..', 'app');
-        for (const emitter of ['message_stop_handler.py', 'streaming_tool_executor.py']) {
+        // The turn loop moved out of streaming_tool_executor.py (design/stream-loop-decomposition.md);
+        // its stream-error phase is what rewinds a cut-off continuation.
+        for (const emitter of ['message_stop_handler.py', 'agents/turn_loop/stream_error.py']) {
             const py = fs.readFileSync(path.join(app, emitter), 'utf8');
             const at = py.indexOf("'type': 'continuation_rewind'");
             expect(at).toBeGreaterThan(-1);
