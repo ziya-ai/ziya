@@ -205,6 +205,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
     const renderCount = useRef(0);
     const [streamedContentMap, setStreamedContentMap] = useState(() => new Map<string, string>());
     const [reasoningContentMap, setReasoningContentMap] = useState(() => new Map<string, ThinkingBlockData[]>());
+    // Read by the flight-recorder gauge below.
+    const reasoningContentMapRef = useRef(reasoningContentMap);
+    reasoningContentMapRef.current = reasoningContentMap;
     const [isTopToBottom, setIsTopToBottom] = useState<boolean>(() => {
         try { return JSON.parse(localStorage.getItem('ZIYA_TOP_DOWN_MODE') || 'true'); } catch { return true; }
     });
@@ -5979,6 +5982,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         conversationsRef.current,
         (streamingConversationsRef.current as any)?.size ?? 0,
         streamedContentMapRef.current,
+        reasoningContentMapRef.current,
     )), []);
 
     // Flight-recorder counters: streams starting and ending in this tab.

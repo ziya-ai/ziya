@@ -7,7 +7,7 @@ import { message } from 'antd';
 import { performEmergencyRecovery } from './emergencyRecovery';
 import { scopedName, whenInstanceKnown } from './instanceIdentity';
 import { shouldPreserveExistingMessages } from './syncMerge';
-import { bumpFlightCounter } from './flightRecorder';
+import { bumpFlightCounter, registerFlightGauge } from './flightRecorder';
 import { writeShellSnapshot, ShellSnapshotOutcome } from './shellCacheSnapshot';
 import { openShellChannel, ShellChannel, ShellChange } from './shellCacheChannel';
 
@@ -159,6 +159,10 @@ class ConversationDB implements DB {
         this.shellChannel?.post({ all: true });
     }
     private dropShellCache(): void { this.shellCache = null; this.shellCacheTs = 0; this.shellCacheDirtyIds.clear(); }
+    /** Shell-cache size, for the flight recorder's `idb` gauge. */
+    shellCacheStats(): { shells: number; dirty: number } {
+        return { shells: this.shellCache?.size ?? 0, dirty: this.shellCacheDirtyIds.size };
+    }
     private markShellDirty(id: string): void {
         this.shellCacheDirtyIds.add(id);
         this.shellChannel?.post({ ids: [id] });
@@ -2298,3 +2302,8 @@ class ConversationDB implements DB {
 }
 
 export const db = new ConversationDB();
+
+// Flight-recorder gauge: shells held by the cache beside those in React
+// state.  Each is a shallow clone, so its strings and nested objects are
+// shared with state and only the top-level objects are extra.
+registerFlightGauge('idb', () => db.shellCacheStats());

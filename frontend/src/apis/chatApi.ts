@@ -26,6 +26,7 @@ import { announceTurnFailed, isTransientTurnError } from '../utils/turnAutoResum
 import { attachViaMux, muxCarriesViewedTurn, trackDedicatedStream } from '../utils/chatTurnMux';
 import { fetchApplyTimed } from '../utils/applyTiming';
 import { bumpFlightCounter } from '../utils/flightRecorder';
+import { trackLiveTurn } from '../utils/turnFlightGauge';
 import { announceReferencesChanged } from './referencesApi';
 import { isModelMemoryError, renderModelMemoryErrorBanner } from '../utils/modelMemoryErrorBanner';
 import { recoveryMessageContent, stashRecovery, takeRecovery } from '../utils/contextRecovery';
@@ -1145,6 +1146,13 @@ export const sendPayload = async (
     }
     document.addEventListener('abortStream', abortListener as unknown as EventListener);
     (window as any)[`abortListener_${conversationId}`] = abortListener;
+
+    // Flight-recorder gauge `turns` (utils/turnFlightGauge.ts): what this
+    // call holds while it is suspended, which no other gauge counts.
+    const untrackLiveTurn = trackLiveTurn(messages, reattach, {
+        contentChars: () => currentContent.length,
+        toolInputs: () => toolInputsMap,
+    });
 
     try {
         // Filter out empty messages
@@ -3385,6 +3393,7 @@ export const sendPayload = async (
         setIsStreaming(false);
         throw error;
     } finally {
+        untrackLiveTurn();
         if (eventSource && typeof eventSource.close === 'function') eventSource.close();
         document.removeEventListener('abortStream', abortListener as unknown as EventListener);
         // Also drop the window-level reference set when the listener was

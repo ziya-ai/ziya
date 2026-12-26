@@ -14,6 +14,13 @@
  * `full` leaves the shells out.  `blankFull` counts the ones in `full` that
  * hold one or two messages with no text: a shell that lost its marker,
  * which every write filter then treats as a complete conversation.
+ *
+ * The rest is what the text figures do not read (death report of
+ * 2026-12-25: 3.6 GB of heap, 0.2 GB of message and stream text).
+ * `metaKB` is every field but the messages, of every conversation, shells
+ * included (`handoffKB` is the handoff documents within it); `msgExtraKB`
+ * is what messages hold besides `content` (`partsKB`, `attachKB` within
+ * it); `thinkTurns` / `thinkKB` are the thinking blocks kept per turn.
  */
 import type { GaugeValues } from './flightRecorder';
 
@@ -45,14 +52,43 @@ function longestLine(text: string): number {
     }
 }
 
+/**
+ * Characters in the strings of a value, down to `depth` levels.  Lengths
+ * only: nothing is copied or serialised.
+ */
+export function stringChars(v: unknown, depth: number = 8): number {
+    if (typeof v === 'string') return v.length;
+    if (v === null || typeof v !== 'object' || depth <= 0) return 0;
+    let n = 0;
+    if (Array.isArray(v)) {
+        for (const x of v) n += stringChars(x, depth - 1);
+        return n;
+    }
+    const o = v as Record<string, unknown>;
+    for (const k in o) n += stringChars(o[k], depth - 1);
+    return n;
+}
+
 export function chatGaugeValues(
     conversations: readonly any[],
     streamingCount: number,
     streamedContent: ReadonlyMap<string, string>,
+    // Thinking blocks by turn (ChatContext's reasoningContentMap).
+    reasoning?: ReadonlyMap<string, unknown>,
 ): GaugeValues {
     let loaded = 0, full = 0, blankFull = 0, msgs = 0, chars = 0;
     let largest = '';
+    let metaChars = 0, metaMax = 0, handoffChars = 0;
+    let extraChars = 0, partsChars = 0, attachChars = 0;
     for (const c of conversations) {
+        if (c && typeof c === 'object') {
+            // A shell keeps the whole record except its message bodies.
+            let meta = 0;
+            for (const k in c) if (k !== 'messages') meta += stringChars(c[k]);
+            metaChars += meta;
+            if (meta > metaMax) metaMax = meta;
+            handoffChars += stringChars(c.handoff) + stringChars(c.handoffDraft);
+        }
         const m = c?.messages;
         if (!Array.isArray(m) || m.length === 0) continue;
         loaded++;
@@ -62,6 +98,11 @@ export function chatGaugeValues(
         }
         msgs += m.length;
         for (const x of m) {
+            if (x && typeof x === 'object') {
+                extraChars += stringChars(x) - (typeof x.content === 'string' ? x.content.length : 0);
+                partsChars += stringChars(x.parts);
+                attachChars += stringChars(x.images) + stringChars(x.documents);
+            }
             if (typeof x?.content !== 'string') continue;
             chars += x.content.length;
             if (x.content.length > largest.length) largest = x.content;
@@ -77,6 +118,8 @@ export function chatGaugeValues(
     // What the largest turn in flight is made of: images, or tool text
     // (death report of 2026-12-08 could not tell which).
     const scan = streamMax >= IMAGE_SCAN_MIN_CHARS;
+    let thinkChars = 0;
+    reasoning?.forEach(v => { thinkChars += stringChars(v); });
     return {
         convs: conversations.length, loaded, msgs,
         textKB: kb(chars),
@@ -91,5 +134,13 @@ export function chatGaugeValues(
         streamMaxImgs: scan ? occurrences(largestStream, INLINE_IMAGE) : 0,
         streamMaxTools: scan ? occurrences(largestStream, TOOL_FENCE) : 0,
         streamMaxLineKB: scan ? kb(longestLine(largestStream)) : 0,
+        metaKB: kb(metaChars),
+        metaMaxKB: kb(metaMax),
+        handoffKB: kb(handoffChars),
+        msgExtraKB: kb(extraChars),
+        partsKB: kb(partsChars),
+        attachKB: kb(attachChars),
+        thinkTurns: reasoning?.size ?? 0,
+        thinkKB: kb(thinkChars),
     };
 }
