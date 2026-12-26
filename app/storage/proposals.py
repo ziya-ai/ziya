@@ -87,9 +87,14 @@ class ProposalsStore:
         # the fcntl lock in _exclusive(); this one is kept because flock is
         # per open file description, not per thread.
         self._lock = RLock()
-        # Cached projection of the event log — invalidated on each append.
+        # The projection of the event log, the decrypted text it was built
+        # from, and the file stamp both belong to (see _load).  An append by
+        # this store extends all three without reading the file; a write by
+        # anyone else changes the stamp, and the next look reads the file.
         self._cache: Optional[Dict[str, Dict[str, Any]]] = None
-        self._cache_mtime: float = 0.0
+        self._corroborators: Dict[str, set] = {}
+        self._plaintext: Optional[bytes] = None
+        self._cache_stamp: Optional[tuple] = None
 
     @property
     def _path(self) -> Path:
@@ -131,9 +136,8 @@ class ProposalsStore:
                     self._fd = None
                 self._store._lock.release()
                 raise
-            # Another process may have written while we waited; drop the
-            # projection cache so this section reads the file, not memory.
-            self._store._cache = None
+            # Another process may have written while we waited: its rename
+            # changed the file's stamp, which _append checks under the lock.
             return self
 
         def __exit__(self, *exc):
@@ -147,29 +151,45 @@ class ProposalsStore:
 
     # -- Low-level read/write (envelope-aware) ------------------------------
 
-    def _read_lines(self) -> List[Dict[str, Any]]:
+    def _read_plaintext(self) -> bytes:
+        """The decrypted log; b"" when there is none or it cannot be read."""
         if not self._path.exists():
-            return []
+            return b""
         try:
             raw = self._path.read_bytes()
             if not raw:
-                return []
+                return b""
             from app.utils.encryption import is_encrypted, get_encryptor
             if is_encrypted(raw):
                 raw = get_encryptor().decrypt(raw)
-            text = raw.decode("utf-8")
-            return [json.loads(line) for line in text.splitlines() if line.strip()]
+            return raw
+        except Exception as e:
+            logger.error(f"ProposalsStore: error reading {self._path}: {e}")
+            return b""
+
+    @staticmethod
+    def _parse(plaintext: bytes) -> List[Dict[str, Any]]:
+        text = plaintext.decode("utf-8")
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    def _read_lines(self) -> List[Dict[str, Any]]:
+        try:
+            return self._parse(self._read_plaintext())
         except Exception as e:
             logger.error(f"ProposalsStore: error reading {self._path}: {e}")
             return []
 
-    def _write_lines(self, events: Iterable[Dict[str, Any]]) -> None:
+    def _write_lines(self, events: Iterable[Dict[str, Any]]) -> bool:
+        plaintext = ("\n".join(json.dumps(e, ensure_ascii=False) for e in events)
+                     + "\n").encode("utf-8")
+        return self._write_plaintext(plaintext)
+
+    def _write_plaintext(self, plaintext: bytes) -> bool:
+        """Replace the log with ``plaintext``; False when writes are refused."""
         from app.utils.paths import memory_writes_allowed
         if not memory_writes_allowed():
             self._cache = None
-            return
-        plaintext = ("\n".join(json.dumps(e, ensure_ascii=False) for e in events)
-                     + "\n").encode("utf-8")
+            return False
         temp = self._path.with_suffix(".jsonl.tmp")
         try:
             from app.utils.encryption import get_encryptor
@@ -182,14 +202,18 @@ class ProposalsStore:
             if temp.exists():
                 temp.unlink()
             raise
+        return True
 
     def _append(self, event: Dict[str, Any]) -> None:
-        """Read existing events, append one, rewrite.
+        """Append one event: rewrite the log with one more line.
 
-        Read-modify-write is required because the file is encrypted as
-        a single envelope.  Cost is bounded — proposal volume is small
-        (single-digits per conversation, 100s lifetime) and writes are
-        infrequent compared to reads.  The whole sequence runs under the
+        The file is one encrypted envelope, so it is rewritten whole.  It
+        is not read back: while its stamp is the one this store last wrote
+        or read, the kept text and projection are current, and the event
+        is added to both.  Reading and parsing all of it twice per append
+        (2.5 MB, 1,421 events on 2026-12-25) put tens of thousands of
+        dicts into the oldest generation each time, bringing on full
+        garbage collections.  The whole sequence runs under the
         cross-process lock (see _exclusive): without it, concurrent Ziya
         servers lose each other's appends.
         """
@@ -201,10 +225,21 @@ class ProposalsStore:
             self._cache = None
             return
         with self._exclusive(self):
-            existing = self._read_lines()
-            existing.append(event)
-            self._write_lines(existing)
-            self._cache = None  # Invalidate
+            stamp = self._stamp()
+            if self._cache is None or self._plaintext is None or stamp != self._cache_stamp:
+                self._load(self._read_plaintext(), stamp)
+            line = json.dumps(event, ensure_ascii=False).encode("utf-8")
+            text = self._plaintext or b""
+            if text and not text.endswith(b"\n"):
+                text += b"\n"
+            text += line + b"\n"
+            if not self._write_plaintext(text):
+                return
+            # The event as the file now holds it, so the kept projection
+            # is the one a reader of the file builds.
+            self._project_into([json.loads(line)], self._cache, self._corroborators)
+            self._plaintext = text
+            self._cache_stamp = self._stamp()
 
     # -- Projection ---------------------------------------------------------
 
@@ -216,11 +251,16 @@ class ProposalsStore:
         (``promoted``/``archived``) remain in the projection so callers
         can still inspect them — filter on status when querying.
         """
-        state: Dict[str, Dict[str, Any]] = {}
-        # Distinct foreign conversations that have corroborated each id.
-        # Kept separately from the display list ``corroborated_by`` (which
-        # is capped) so the count cannot be re-inflated once the cap trims.
-        corroborators: Dict[str, set] = {}
+        return ProposalsStore._project_into(events, {}, {})
+
+    @staticmethod
+    def _project_into(events: List[Dict[str, Any]], state: Dict[str, Dict[str, Any]],
+                      corroborators: Dict[str, set]) -> Dict[str, Dict[str, Any]]:
+        """Apply ``events`` to ``state`` in place and return it.
+        ``corroborators``: the distinct foreign conversations that have
+        corroborated each id, kept apart from the capped display list
+        ``corroborated_by`` so the count cannot be re-inflated once the
+        cap trims."""
         for ev in events:
             kind = ev.get("kind")
             pid = ev.get("id")
@@ -272,16 +312,34 @@ class ProposalsStore:
                 })
         return state
 
-    def _projection(self) -> Dict[str, Dict[str, Any]]:
+    def _stamp(self) -> Optional[tuple]:
+        """The log file's (mtime_ns, size, inode); None when there is none.
+        Every writer replaces the file by rename, so any write changes it."""
         try:
-            mtime = self._path.stat().st_mtime if self._path.exists() else 0.0
+            st = self._path.stat()
         except OSError:
-            mtime = 0.0
-        if self._cache is not None and mtime == self._cache_mtime:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _load(self, plaintext: bytes, stamp: Optional[tuple]) -> None:
+        try:
+            events = self._parse(plaintext)
+        except Exception as e:
+            logger.error(f"ProposalsStore: error reading {self._path}: {e}")
+            events = []
+        corroborators: Dict[str, set] = {}
+        self._cache = self._project_into(events, {}, corroborators)
+        self._corroborators = corroborators
+        self._plaintext = plaintext
+        self._cache_stamp = stamp
+
+    def _projection(self) -> Dict[str, Dict[str, Any]]:
+        # Stamped before the read: a file replaced in between is read again
+        # at the next look, never taken as current.
+        stamp = self._stamp()
+        if self._cache is not None and stamp == self._cache_stamp:
             return self._cache
-        events = self._read_lines()
-        self._cache = self._project(events)
-        self._cache_mtime = mtime
+        self._load(self._read_plaintext(), stamp)
         return self._cache
 
     # -- Public API ---------------------------------------------------------
