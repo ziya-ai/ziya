@@ -2890,8 +2890,10 @@ class ShellServer:
     # Built-in credential path fragments for the curl @file check.
     # Deployment-specific ones come from ShellConfigProvider
     # .get_additional_sensitive_paths() and are merged in __init__.
+    # '/.ziya/keys/' and 'ale_key': the key-encryption key, which unwraps
+    # everything in the keyring ('ale_key' also covers a relocated ZIYA_HOME).
     _BASE_SENSITIVE_FRAGMENTS = (
-        '/.aws/', '/.ssh/', '/.ziya/keyring',
+        '/.aws/', '/.ssh/', '/.ziya/keyring', '/.ziya/keys/', 'ale_key',
         'credentials', 'id_rsa', 'id_ed25519', '.pem',
     )
 
