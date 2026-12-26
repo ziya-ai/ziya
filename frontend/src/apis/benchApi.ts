@@ -37,8 +37,12 @@ export interface BenchView {
     items: BenchViewItem[];
     dropped: Array<{ key: string; layer: string; reason: string }>;
     /** What installed packages need that is not configured here; ``installable``
-     *  means a registry can supply it. */
-    missing?: Array<{ kind: string; name: string; groups: string[][]; installable: boolean }>;
+     *  means a registry can supply it.  ``config`` is how the package starts
+     *  the server and ``blockers`` what that command cannot find here. */
+    missing?: Array<{ kind: string; name: string; groups: string[][]; installable: boolean;
+                      note?: string | null;
+                      config?: { command: string; args: string[]; env: Record<string, string> } | null;
+                      blockers?: string[] }>;
     lenses: Layer[];
     deltas: Record<Layer, number>;
     weight: { always: number; ondemand: number; environment: number };

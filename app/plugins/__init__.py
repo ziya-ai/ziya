@@ -537,9 +537,13 @@ def capability_requirements() -> List[Dict[str, Any]]:
 
     Each row is ``{"kind": "mcp", "name": str, "group": [package, ...],
     "installable": bool}``; ``installable`` says a registry can supply it.
+    A row may also carry ``note`` (one line shown beside the name) and
+    ``config`` (``{"command", "args", "env"}``: how the package starts the
+    server), which the Bench checks and offers to copy.
     The Bench subtracts what is already configured and shows the rest as
     "not installed here".  A failing provider is skipped.
     """
+    from app.utils.launch_preflight import launch_config
     out: List[Dict[str, Any]] = []
     for provider in _capability_metadata_providers:
         fn = getattr(provider, "requirements", None)
@@ -553,9 +557,16 @@ def capability_requirements() -> List[Dict[str, Any]]:
         for row in rows:
             if not isinstance(row, dict) or not row.get("name"):
                 continue
-            out.append({"kind": str(row.get("kind") or "mcp"), "name": str(row["name"]),
-                        "group": [str(s) for s in (row.get("group") or []) if s],
-                        "installable": bool(row.get("installable", False))})
+            item = {"kind": str(row.get("kind") or "mcp"), "name": str(row["name"]),
+                    "group": [str(s) for s in (row.get("group") or []) if s],
+                    "installable": bool(row.get("installable", False))}
+            note = row.get("note")
+            if isinstance(note, str) and note.strip():
+                item["note"] = note.strip()
+            config = launch_config(row.get("config"))
+            if config:
+                item["config"] = config
+            out.append(item)
     return out
 
 

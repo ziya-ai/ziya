@@ -9,7 +9,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BenchPanel, BenchPanelModel, GROUP_PREF_KEY } from '../BenchPanel';
-import { MissingCapability, NotInstalledHere, missingByPackage, missingCountByRoot } from '../NotInstalledHere';
+import { MissingCapability, NotInstalledHere, configSnippet, missingByPackage, missingLabel } from '../NotInstalledHere';
 import { mk } from '../benchTestUtils';
 import type { BenchItemView } from '../../../hooks/useBench';
 
@@ -25,7 +25,6 @@ describe('grouping', () => {
             ['Big', ['shared-mcp']],
             ['Noc', ['quick-mcp', 'nova', 'shared-mcp']],
         ]);
-        expect(missingCountByRoot(missing())).toEqual({ Big: 1, Noc: 3 });
     });
 });
 
@@ -37,9 +36,17 @@ describe('NotInstalledHere', () => {
     it('names the package, the count and each server', () => {
         render(<NotInstalledHere missing={missing()} onFind={jest.fn()} />);
         const noc = screen.getByTestId('missing-pkg-Noc');
-        expect(noc).toHaveTextContent('Noc needs 3 servers not installed here:');
-        expect(screen.getByTestId('missing-pkg-Big')).toHaveTextContent('Big needs 1 server not installed here:');
-        expect(within(noc).getByTestId('missing-item-Noc|nova')).toHaveTextContent('nova (set up by the package)');
+        expect(noc).toHaveTextContent('Noc expects 3 MCP servers that are not configured in Ziya:');
+        expect(screen.getByTestId('missing-pkg-Big'))
+            .toHaveTextContent('Big expects 1 MCP server that is not configured in Ziya:');
+        expect(within(noc).getByTestId('missing-item-Noc|nova')).toHaveTextContent('nova (not in a registry)');
+    });
+    it('does not say the package set a server up, or leave "installed" without a noun', () => {
+        render(<NotInstalledHere missing={missing()} onFind={jest.fn()} />);
+        const strip = screen.getByTestId('bench-missing');
+        expect(strip).toHaveTextContent('MCP server');                      // the strip rendered
+        expect(strip).not.toHaveTextContent('set up by the package');
+        expect(strip).not.toHaveTextContent('not installed');
     });
     it('offers find only for what a registry can supply', () => {
         const onFind = jest.fn();
@@ -52,6 +59,53 @@ describe('NotInstalledHere', () => {
         render(<NotInstalledHere missing={missing()} />);
         expect(screen.getByTestId('missing-item-Noc|quick-mcp')).toHaveTextContent('quick-mcp');
         expect(screen.queryByTestId('missing-find-Noc|quick-mcp')).toBeNull();
+    });
+});
+
+describe('a server the package says how to start', () => {
+    const config = { command: '/pkg/bin/launch', args: ['koam'], env: { SRC: '/gone/src' } };
+    const rows = (): MissingCapability[] => [
+        { kind: 'mcp', name: 'koam', groups: [['Noc']], installable: false, config,
+          blockers: ['/gone/src does not exist'] },
+        { kind: 'mcp', name: 'ready', groups: [['Noc']], installable: false, config, blockers: [] },
+        { kind: 'mcp', name: 'noted', groups: [['Noc']], installable: false, note: 'run pkg-setup first',
+          config, blockers: ['/gone/src does not exist'] },
+        { kind: 'mcp', name: 'plain', groups: [['Noc']], installable: false },
+    ];
+    const writeText = jest.fn(async (_: string) => {});
+    beforeEach(() => {
+        // resetMocks clears the implementation before each test.
+        writeText.mockReset();
+        writeText.mockImplementation(async () => {});
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    });
+
+    it('says what follows the name: the note, else that it cannot start, else not in a registry', () => {
+        expect(rows().map(missingLabel)).toEqual(
+            [' (cannot start yet)', ' (not in a registry)', ' (run pkg-setup first)', ' (not in a registry)']);
+        expect(missingLabel({ kind: 'mcp', name: 'x', groups: [], installable: true })).toBe('');
+    });
+    it('shows the label, and names the missing path in the tooltip', () => {
+        render(<NotInstalledHere missing={rows()} />);
+        const koam = screen.getByTestId('missing-item-Noc|koam');
+        expect(koam).toHaveTextContent('koam (cannot start yet)');
+        expect(koam.getAttribute('title')).toContain('Cannot start yet: /gone/src does not exist');
+        expect(screen.getByTestId('missing-item-Noc|noted')).toHaveTextContent('noted (run pkg-setup first)');
+        expect(screen.getByTestId('missing-item-Noc|noted').getAttribute('title')).toContain('/gone/src does not exist');
+    });
+    it('offers copy only where there is a config', () => {
+        render(<NotInstalledHere missing={rows()} />);
+        expect(screen.getByTestId('missing-copy-Noc|koam')).toHaveTextContent('copy config');
+        expect(screen.queryByTestId('missing-copy-Noc|plain')).toBeNull();
+    });
+    it('copy puts the mcpServers entry on the clipboard and says so', async () => {
+        render(<NotInstalledHere missing={rows()} />);
+        await act(async () => { fireEvent.click(screen.getByTestId('missing-copy-Noc|koam')); });
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(writeText.mock.calls[0][0])).toEqual({ koam: config });
+        expect(configSnippet(rows()[0])).toBe(writeText.mock.calls[0][0]);
+        expect(screen.getByTestId('missing-copy-Noc|koam')).toHaveTextContent('copied');
+        expect(screen.getByTestId('missing-copy-Noc|ready')).toHaveTextContent('copy config');   // only that one
     });
 });
 
@@ -123,10 +177,15 @@ describe('in the panel', () => {
         expect(parseInt(row.style.minHeight, 10)).toBeGreaterThan(0);
         expect(screen.getByTestId('bench-panel').style.overflowY).toBe('auto');
     });
-    it('by package, the package row carries the count', () => {
+    // The count describes the package's agents, not the cards in a lane, so
+    // it is on the strip only: a package row says nothing about it.
+    it('by package, a package row carries no missing-server count; the strip does', () => {
         localStorage.setItem(GROUP_PREF_KEY, 'package');
         render(<BenchPanel bench={panelModel()} />);
-        expect(screen.getByTestId('group-missing-ondemand|Noc')).toHaveTextContent('3 not installed');
-        expect(screen.queryAllByTestId(/^group-missing-/)).toHaveLength(1);        // and no other row does
+        const row = screen.getByTestId('group-row-ondemand|Noc');                  // the row is drawn
+        expect(row).toHaveTextContent('Noc');
+        expect(row).not.toHaveTextContent('not installed');
+        expect(screen.queryAllByTestId(/^group-missing-/)).toHaveLength(0);
+        expect(screen.getByTestId('missing-pkg-Noc')).toHaveTextContent('expects 3 MCP servers');
     });
 });

@@ -27,8 +27,6 @@ export interface PackageLaneProps {
     onToggle: (id: string) => void;
     renderCard: (item: BenchItemView, reactKey: string) => React.ReactNode;
     onMove: (keys: string[], to: PlacementState, label: string) => void;
-    /** Per top-level package: how many things it needs that are not installed here. */
-    missingByRoot?: Record<string, number>;
     /** Items under each group path across every lane (packageTree.pathTotals). */
     totals?: Record<string, number>;
 }
@@ -39,7 +37,7 @@ const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}t`);
 const SHARED_NAMES_SHOWN = 3;
 
 const GroupRow: React.FC<PackageLaneProps & { node: GroupNode; root: string; depth: number }> = props => {
-    const { node, root, depth, lane, open, onToggle, renderCard, onMove, missingByRoot, totals } = props;
+    const { node, root, depth, lane, open, onToggle, renderCard, onMove, totals } = props;
     const id = `${lane.state}|${node.path}`;
     const isOpen = !!open[id];
     const all = nodeItems(node);
@@ -76,11 +74,6 @@ const GroupRow: React.FC<PackageLaneProps & { node: GroupNode; root: string; dep
                     )}
                     {tokens > 0 && (
                         <span data-testid={`group-tokens-${id}`} style={{ opacity: 0.6 }}> · {fmtK(tokens)}</span>
-                    )}
-                    {depth === 0 && (missingByRoot?.[node.label] ?? 0) > 0 && (
-                        <span data-testid={`group-missing-${id}`} style={{ color: '#d46b08' }}>
-                            {' '}· {missingByRoot![node.label]} not installed
-                        </span>
                     )}
                 </button>
                 <MoveMenu ref={menu} testId={`group-move-${id}`} label={`Move everything in ${node.label}`}

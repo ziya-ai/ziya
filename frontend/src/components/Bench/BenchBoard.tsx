@@ -42,8 +42,6 @@ export interface BenchBoardProps {
     onSelect?: (key: string | null) => void;
     /** 'package' files each lane's cards under where they came from. */
     groupBy?: GroupBy;
-    /** Shown on package rows: what each package needs that is not installed here. */
-    missingByRoot?: Record<string, number>;
 }
 
 const CARD_ESTIMATE_PX = 52;
@@ -86,7 +84,7 @@ function readOpenGroups(): Record<string, boolean> {
     } catch { return {}; }
 }
 
-export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = null, onSelect, groupBy = 'none', missingByRoot }) => {
+export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = null, onSelect, groupBy = 'none' }) => {
     const [notice, setNotice] = useState<string | null>(null);
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
     const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(readOpenGroups);
@@ -218,7 +216,7 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
                             {grouped && (
                                 <PackageLane lane={lane} cards={cards} open={openGroups}
                                              onToggle={toggleGroup} totals={totals}
-                                             renderCard={card} missingByRoot={missingByRoot}
+                                             renderCard={card}
                                              onMove={(keys, to, label) => void moveGroup(keys, to, label)} />
                             )}
                             {shown.map(item => card(item))}

@@ -20,7 +20,7 @@ import { LensStrip } from './LensStrip';
 import { SkillEditor } from './SkillEditor';
 import { WeightGauge } from './WeightGauge';
 import { WithinReachNotice } from './WithinReachNotice';
-import { NotInstalledHere, missingCountByRoot } from './NotInstalledHere';
+import { NotInstalledHere } from './NotInstalledHere';
 import type { MissingCapability } from './NotInstalledHere';
 import { PackagedAgents } from './PackagedAgents';
 import type { PackagedAgentsModel } from './PackagedAgents';
@@ -180,8 +180,7 @@ export const BenchPanel: React.FC<BenchPanelProps> = ({ bench, shellAttention, o
                 <div data-testid="bench-board-row" style={{ display: 'flex', gap: 12, flex: 1, minHeight: 180 }}>
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                         <BenchBoard bench={bench} selectedKey={selectedKey} onSelect={setSelectedKey}
-                                    groupBy={packaged ? groupBy : 'none'}
-                                    missingByRoot={missingCountByRoot(bench.missing ?? [])} />
+                                    groupBy={packaged ? groupBy : 'none'} />
                     </div>
                     {creating && bench.createSkill ? (
                         <aside data-testid="bench-detail" aria-label="New skill"

@@ -462,8 +462,16 @@ Registration in `register()`:
   needs: `[{"kind": "mcp", "name": "jira-mcp", "group": ["Platform Tools"],
   "installable": True}]`. The Bench subtracts the servers already configured
   (matched on name or `service_id`, ignoring punctuation) and lists the rest
-  under the bundle as "not installed here". Set `installable` when a registry
-  can supply the server; those rows get a find action.
+  under the board, by bundle, as "expects N MCP servers that are not
+  configured in Ziya". Set `installable` when a registry can supply the
+  server; those rows get a find action, and the others are marked "not in a
+  registry". A row may also carry `note` (one line shown beside the name in
+  place of that mark) and `config` (`{"command", "args", "env"}`: how the
+  bundle starts the server). Ziya does not run a `config`. It checks that the
+  command is on PATH or at its path and that the absolute paths among its
+  arguments and environment values exist, marks the row "cannot start yet"
+  with what is missing, and offers the entry to copy into `mcp_config.json`.
+  Leave out a server that cannot run outside the client it was written for.
 
 ---
 

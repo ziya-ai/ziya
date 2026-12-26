@@ -398,12 +398,16 @@ def _norm_name(name: Any) -> str:
 def missing_capabilities() -> List[Dict[str, Any]]:
     """MCP servers an installed package needs that are not configured here.
 
-    ``[{"kind": "mcp", "name", "groups": [[package, ...]], "installable"}]``,
+    ``[{"kind": "mcp", "name", "groups": [[package, ...]], "installable",
+    "note", "config", "blockers"}]``,
     one row per server however many packages want it.  A configured server
     matches on its name or its ``service_id``.  Returns nothing when the
     server list cannot be read: "everything is missing" would be a false
-    alarm.
+    alarm.  ``config`` is how a package starts the server, when it says;
+    ``blockers`` is what that command cannot find on this machine
+    (app/utils/launch_preflight.py).
     """
+    from app.utils.launch_preflight import launch_blockers
     try:
         from app.plugins import capability_requirements
         wanted = capability_requirements()
@@ -428,10 +432,15 @@ def missing_capabilities() -> List[Dict[str, Any]]:
         ident = _norm_name(w["name"])
         if w["kind"] != "mcp" or ident in have:
             continue
-        row = rows.setdefault(ident, {"kind": "mcp", "name": w["name"], "groups": [], "installable": False})
+        row = rows.setdefault(ident, {"kind": "mcp", "name": w["name"], "groups": [], "installable": False,
+                                      "note": None, "config": None, "blockers": []})
         if w["group"] and w["group"] not in row["groups"]:
             row["groups"].append(w["group"])
         row["installable"] = row["installable"] or w["installable"]
+        row["note"] = row["note"] or w.get("note")
+        if row["config"] is None and w.get("config"):
+            row["config"] = w["config"]
+            row["blockers"] = launch_blockers(w["config"])
     return list(rows.values())
 
 

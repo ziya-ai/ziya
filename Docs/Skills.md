@@ -80,12 +80,20 @@ instead of On hand. The Bench says so once per server, with **Keep all on
 hand** to pin them back for every project. Anything you have placed yourself
 is left where you put it.
 
-When a package needs an MCP server that is not configured here, the Bench
-lists it under the board ("*Package* needs 2 servers not installed here"),
-and the package's row shows the count in *by package* view. **find ▸** opens
-the Find view searching for that server; install it from the registry there.
-A server marked "set up by the package" is one the package's own agents
-define, so there is nothing to install from the Bench.
+When a package's agents name an MCP server that Ziya does not have, the Bench
+says so under the board ("*Package* expects 2 MCP servers that are not
+configured in Ziya"). This is about the package's agents, and any of its
+skills that call those servers; it does not change where the package's cards
+sit or what you can move. **find ▸** opens the Find view searching for that
+server; install it from the registry there. A server marked "not in a
+registry" is one the package defines for another client in its agents' own
+config. Ziya does not start it; to use it here, add it to `mcp_config.json`.
+When the package says how it starts the server, **copy config** puts that
+entry on the clipboard: paste it under `mcpServers` in `mcp_config.json`, then
+use **MCP servers** > Reload Config. A server marked "cannot start yet" names,
+in its tooltip, a command or path its entry points at that is not on this
+machine (usually the package's own setup has not been run). That check reads
+paths only; it cannot see a missing Python module or missing credentials.
 
 In the Find view each source is asked separately: a column per source appears
 as soon as you stop typing and is filled when that source answers, so the MCP
