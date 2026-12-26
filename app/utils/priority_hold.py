@@ -438,6 +438,42 @@ def other_work(conversation_id: Optional[str]) -> int:
     return count
 
 
+def _gate_bound_ids() -> List[str]:
+    """Running turns that will reach the gate: every running turn except
+    one parked waiting for its diffs to be applied, which makes no model
+    call until a person acts."""
+    from app.agents import chat_turn_relay
+    return chat_turn_relay.restart_blocking_conversation_ids()
+
+
+def still_running() -> int:
+    """How much other work has not reached the gate yet: turns and Task
+    Card runs that are finishing the response or tool call they had in
+    flight when the hold was taken.  0 when no hold is in force.  With
+    ``status()['waiting']`` this says how far the hold has taken effect."""
+    owners = _holders()
+    if not owners:
+        return 0
+    waiting = waiting_ids()
+    count = 0
+    try:
+        count += sum(1 for cid in _gate_bound_ids()
+                     if cid not in waiting and not _belongs_any(cid, owners, None))
+    except Exception as exc:  # noqa: BLE001 -- a count, not a decision
+        logger.debug(f"⏸ PRIORITY: running turn count failed: {exc!r}")
+    try:
+        from app.agents import live_runs
+        for run_id in live_runs.live_run_ids():
+            if run_id in waiting:
+                continue
+            launcher = live_runs.run_meta(run_id).get("conversation_id")
+            if not _belongs_any(None, owners, launcher):
+                count += 1
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"⏸ PRIORITY: running run count failed: {exc!r}")
+    return count
+
+
 def status(conversation_id: Optional[str] = None) -> Dict[str, Any]:
     """The hold as the composer shows it.  With ``conversation_id``: whether
     that conversation has it (``mine``), would wait (``held``), and how
@@ -451,6 +487,8 @@ def status(conversation_id: Optional[str] = None) -> Dict[str, Any]:
         "active": owner is not None, "owner": owner, "owners": list(owners),
         "label": label if owner else "", "since": since if owner else None,
         "waiting": waiting if owner else [],
+        # Other work still finishing what it had in flight (still_running).
+        "running": still_running() if owner else 0,
         "idleReleaseSeconds": IDLE_RELEASE_SECONDS,
     }
     if conversation_id:

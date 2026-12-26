@@ -54,6 +54,27 @@ test('offers to hold other work when other work is running, and claims', async (
     expect(screen.getByRole('button', { name: 'Release' })).toBeInTheDocument();
 });
 
+test('the owner sees how much other work is still finishing before it waits', async () => {
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c1', owners: ['c1'], mine: true, waiting: ['a', 'b'], running: 3 })));
+    render(<PriorityHoldControl conversationId="c1" />);
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent(
+        'Other work is held while you work here · 2 waiting · 3 still finishing');
+    (fetch as jest.Mock).mockResolvedValue(reply(status({
+        active: true, owner: 'c1', owners: ['c1'], mine: true, waiting: ['a', 'b', 'c'], running: 0 })));
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await flush();
+    expect(screen.getByRole('status')).toHaveTextContent('3 waiting · nothing else is running');
+    expect(screen.getByRole('status')).not.toHaveTextContent('still finishing');
+});
+
+test('parsePriority reads running and ignores a malformed one', () => {
+    expect(parsePriority(status({ active: true, running: 4 }), 'c1')?.running).toBe(4);
+    expect(parsePriority(status({ active: true, running: 'x' }), 'c1')?.running).toBe(0);
+    expect(parsePriority(status({ active: true }), 'c1')?.running).toBe(0);
+});
+
 test('a conversation held by another one says who has priority and can release or take it', async () => {
     (fetch as jest.Mock).mockResolvedValue(reply(status({
         active: true, owner: 'c9', label: 'Outage', held: true, waiting: ['c1'] })));
@@ -142,7 +163,7 @@ test('an answer for another conversation is not shown', () => {
     expect(parsePriority(status({ conversation: 'other', active: true }), 'c1')).toBeNull();
     expect(parsePriority(null, 'c1')).toBeNull();
     expect(parsePriority(status({ active: true, mine: true, waiting: ['a'] }), 'c1')).toEqual({
-        active: true, label: '', mine: true, held: false, holders: 1, waiting: 1, others: 0 });
+        active: true, label: '', mine: true, held: false, holders: 1, waiting: 1, running: 0, others: 0 });
     expect(parsePriority(status({ active: true, owners: ['c9', 'c1'], mine: true }), 'c1')?.holders).toBe(2);
 });
 

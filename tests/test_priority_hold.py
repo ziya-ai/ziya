@@ -253,6 +253,35 @@ def test_status_counts_the_other_work_a_hold_would_stop(monkeypatch):
     assert "others" not in ph.status()
 
 
+async def test_status_says_how_much_other_work_has_not_reached_the_gate_yet(monkeypatch):
+    # Reported 2026-12-25: "N waiting" grew slowly and nothing said how much
+    # was still finishing a response before the hold had taken full effect.
+    from app.agents import live_runs
+    sp._spawned_parent[KID] = OWNER
+    monkeypatch.setattr(ph, "_gate_bound_ids", lambda: [OWNER, KID, OTHER, "conv-third"])
+    monkeypatch.setattr(live_runs, "live_run_ids", lambda: ["run-mine", "run-other"])
+    monkeypatch.setattr(live_runs, "run_meta", lambda rid: {
+        "run-mine": {"conversation_id": OWNER}, "run-other": {"conversation_id": OTHER}}[rid])
+    assert ph.status()["running"] == 0                # no hold: nothing is draining
+    ph.claim(OWNER)
+    # Two foreign turns and the foreign run; not the owner, its child or its run.
+    assert ph.status(OWNER)["running"] == 3 and ph.still_running() == 3
+    waiter = asyncio.ensure_future(_collect(OTHER))
+    await _until(lambda: ph.status()["waiting"] == [OTHER])
+    assert ph.status()["running"] == 2                # at the gate: waiting, not running
+    ph.release()
+    await waiter
+    assert ph.status()["running"] == 0
+
+
+def test_a_turn_parked_for_apply_is_not_counted_as_still_running(monkeypatch):
+    from app.agents import chat_turn_relay as relay
+    monkeypatch.setattr(relay, "restart_blocking_conversation_ids", lambda: [OTHER])
+    monkeypatch.setattr(relay, "active_conversation_ids", lambda: [OTHER, "conv-parked"])
+    ph.claim(OWNER)
+    assert ph.still_running() == 1
+
+
 def test_the_title_shown_to_held_conversations_comes_from_the_record(monkeypatch):
     from app.utils import chat_post
     records = {OWNER: ("project-1", {"title": "Outage in us-west"})}

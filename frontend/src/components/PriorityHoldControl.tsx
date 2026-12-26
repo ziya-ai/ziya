@@ -13,6 +13,8 @@ export interface PriorityStatus {
     /** How many conversations have priority (1 unless it is shared). */
     holders: number;
     waiting: number;
+    /** Other turns and runs still finishing a response or tool call before they wait. */
+    running: number;
     others: number;
 }
 
@@ -35,6 +37,7 @@ export function parsePriority(body: any, conversationId: string): PriorityStatus
         held: body.held === true,
         holders: Array.isArray(body.owners) ? body.owners.length : (body.active ? 1 : 0),
         waiting: Array.isArray(body.waiting) ? body.waiting.length : 0,
+        running: Number.isInteger(body.running) && body.running > 0 ? body.running : 0,
         others: Number.isInteger(body.others) && body.others > 0 ? body.others : 0,
     };
 }
@@ -132,7 +135,10 @@ export default function PriorityHoldControl({ conversationId }: Props) {
                     {status.mine
                         ? <>⏸ Other work is held while you work here
                             {extra > 0 && <> · shared with {extra} other {extra === 1 ? 'conversation' : 'conversations'}</>}
-                            {status.waiting > 0 && <> · {status.waiting} waiting</>}</>
+                            {status.waiting > 0 && <> · {status.waiting} waiting</>}
+                            {status.running > 0
+                                ? <span title="Turns and runs that are finishing the response or tool call they had in flight; each waits at its next model call"> · {status.running} still finishing</span>
+                                : <> · nothing else is running</>}</>
                         : status.held
                             ? <>⏸ {who} · this conversation waits at its next model call</>
                             : <>⏸ {who} · this conversation is part of its work</>}
