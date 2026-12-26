@@ -857,6 +857,18 @@ async def execute_task_block(
     # decomposed task run cheaper/faster than the top-level conversation
     # (or, for scoped power users, on a specific model). model_id_override
     # wins over model_name if both are set; either wins over model_tier.
+    # A scheduled run routed to the cheapest live provider
+    # (app/utils/schedule_routing.py): a task that names no provider or
+    # exact model of its own runs there, on its tier or that provider's
+    # default model.
+    if not (scope_model_endpoint or scope_model_name or scope_model_id_override):
+        from app.utils.schedule_routing import default_model, routed_endpoint
+        _routed = routed_endpoint()
+        if _routed:
+            scope_model_endpoint = _routed
+            if not scope_model_tier:
+                scope_model_name = default_model(_routed)
+            decisions.append(f"schedule routing: endpoint = {_routed!r}")
     _model_override = scope_model_id_override or scope_model_name or scope_model_tier
     if _model_override:
         decisions.append(f"scope: model override = {_model_override!r}")

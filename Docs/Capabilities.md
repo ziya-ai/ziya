@@ -1515,6 +1515,40 @@ gets five seconds to unwind and is then abandoned, so a provider retry ladder
 that swallows the cancellation cannot keep the run alive for hours. The same
 bound applies to a block's `time_budget_secs`.
 
+**Scheduled runs go to the cheapest provider a running server uses.** When
+several Ziya servers share one Ziya home with different providers (one on
+Bedrock, one on Google), only one of them fires schedules, and a card that
+names only model sizes used to run on whichever provider that server had.
+Now every server records its provider in `~/.ziya/servers/` every 15 seconds,
+and at fire time a card that names no provider or exact model
+(`model_endpoint`, `model_name` or `model_id_override` on any block, the
+schedule, the card or the project's task scope) is priced on each provider a
+server used in the last 90 seconds. Each task is priced on its tier's model on
+that provider (or the provider's default model), with the active rate plan, at
+a typical call's token mix; the cheapest provider this server has credentials
+for runs the whole card. A provider any of the tasks cannot be priced on is
+never chosen, and with none priced the firing server's own provider is used.
+The credential checks before the run and before each fan-out lane test the
+chosen provider. The choice and the prices compared are kept in
+`schedule_state.json` under `last_provider_choice`, each task's decisions say
+`schedule routing: endpoint = …`, and the scheduler logs it. Runs you launch
+yourself are unaffected.
+
+**A turn that keeps repeating one call is ended.** When the same tool call
+(the same tool with exactly the same arguments) returns a result it has already
+returned in this turn, the repeat taught the model nothing. After 3 such
+repeats the model is told so in the tool result; after 6 it is told to stop,
+write down what blocks it and finish; after 10 the turn ends with *Stopped this
+turn* and `stream_end` reason `repeated_calls`. A Task Card task ended this way
+is recorded as failed with signature `repeated_calls`, and it gets no
+output-contract correction turn. Applies to chat turns too. A repeat that
+returns something new (a test rerun after an edit, a status that changed) is
+not counted, durations in the output are ignored when comparing, and the waiting
+tools `job_wait` and `shadow_wait` are exempt. This bounds what the iteration
+cap (`ZIYA_MAX_TOOL_ITERATIONS`, 1000) and a model's large context window do
+not: one scheduled task once alternated a query rewrite with the identical test
+command 375 times in a single turn.
+
 Fan-outs also check the credential *before* each lane starts, not only when a
 model call fails. The check is cheap and per endpoint: for Bedrock it is the
 active auth provider's own validity check (an enterprise plugin's notion of

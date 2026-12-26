@@ -92,7 +92,17 @@ def current_endpoint() -> Optional[str]:
     test, a tool-only card) would otherwise run an STS probe on every lane
     and hold the run on a credential it was never going to use.  Unknown
     endpoint means "cannot verify", and that never blocks.
+
+    A scheduled run routed to another provider (app/utils/schedule_routing.py)
+    is checked against that provider, not the server's.
     """
+    try:
+        from app.utils.schedule_routing import routed_endpoint
+        routed = routed_endpoint()
+        if routed:
+            return routed
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from app.agents.models import ModelManager
         ep = (ModelManager.get_state() or {}).get("endpoint")

@@ -715,6 +715,22 @@ async def _fire_one(target: _ScheduledCard, resume_of: Any = None) -> str:
         _proj = None
     _deck = getattr(_proj.settings, "taskScope", None) if _proj else None
 
+    # Which provider: the cheapest one a live server is using, unless the
+    # card names one (app/utils/schedule_routing.py).  Off the loop: a
+    # candidate's credential check may make a network call.
+    from ..utils import schedule_routing as _routing
+    try:
+        _choice = await asyncio.to_thread(
+            _routing.choose_endpoint, target.body_root, own=_routing.own_endpoint(),
+            candidates=[s["endpoint"] for s in _routing.live_servers()],
+            extra_scopes=[_deck, card_scope, target.block.scope])
+    except Exception as e:  # noqa: BLE001 -- a failed choice keeps today's behaviour
+        logger.warning(f"⏰ Scheduler: provider choice failed, using this server's: {e}")
+        _choice = {"endpoint": _routing.own_endpoint(), "reason": "error", "costs": {}}
+    _route_to = (_choice.get("endpoint")
+                 if _choice.get("endpoint") and _choice["endpoint"] != _routing.own_endpoint()
+                 else None)
+
     try:
         from ..utils.permissions_snapshot import build_permissions_snapshot
         from ..models.task_card import merge_scopes
@@ -748,11 +764,14 @@ async def _fire_one(target: _ScheduledCard, resume_of: Any = None) -> str:
         rec["resumes_so_far"] = int(rec.get("resumes_so_far", 0)) + 1
         rec["last_resume_at"] = _now_ms()
     rec["run_ids"] = ([run.id] + list(rec.get("run_ids", [])))[:_RUN_HISTORY_CAP]
+    rec["last_provider_choice"] = {"run_id": run.id, "at": _now_ms(), **_choice}
     _write_state(target.project_id, state)
 
     logger.info(
         f"⏰ Scheduler fired card {target.card_name!r} "
-        f"(project={target.project_id}, run={run.id[:8]})"
+        f"(project={target.project_id}, run={run.id[:8]}, "
+        f"endpoint={_choice.get('endpoint')!r}: {_choice.get('reason')}, "
+        f"costs={_choice.get('costs')})"
     )
 
     # Hand the run to the shared driver.  ``execute`` is resolved at call
@@ -764,21 +783,24 @@ async def _fire_one(target: _ScheduledCard, resume_of: Any = None) -> str:
         from . import block_executor
         return await block_executor.execute_block(block, ctx)
 
-    start_run(RunLaunch(
-        run_id=run.id, root=target.body_root,
-        project_id=target.project_id, project_root=project_root,
-        card=card, run_storage=run_storage,
-        deck_scope=_deck,
-        project_path=getattr(_proj, "path", None),
-        # _resolve_body_root promotes the schedule's body to a synthetic
-        # root (or unwraps to a single child), so the schedule block itself
-        # is never re-visited by execute_block.  Seed its scope onto the
-        # stack so it still contributes to the effective-scope merge for
-        # everything the fire executes.
-        context_kwargs={"scope_stack": [target.block.scope],
-                        "root_card_label": target.card_name},
-        execute=_execute, label="Scheduled run",
-    ))
+    # The run's task copies the context here, so the route reaches every
+    # task and credential check of the run and nothing else.
+    with _routing.routing(_route_to):
+        start_run(RunLaunch(
+            run_id=run.id, root=target.body_root,
+            project_id=target.project_id, project_root=project_root,
+            card=card, run_storage=run_storage,
+            deck_scope=_deck,
+            project_path=getattr(_proj, "path", None),
+            # _resolve_body_root promotes the schedule's body to a synthetic
+            # root (or unwraps to a single child), so the schedule block itself
+            # is never re-visited by execute_block.  Seed its scope onto the
+            # stack so it still contributes to the effective-scope merge for
+            # everything the fire executes.
+            context_kwargs={"scope_stack": [target.block.scope],
+                            "root_card_label": target.card_name},
+            execute=_execute, label="Scheduled run",
+        ))
     return run.id
 
 
@@ -971,10 +993,18 @@ async def _scheduler_loop() -> None:
     """
     handle: Optional[_LockHandle] = None
     last_heartbeat = 0.0
+    last_presence = 0.0
     logger.info("⏰ Task scheduler loop starting")
     try:
         while True:
             try:
+                # Holder or observer: say which provider this server uses,
+                # so a fire can be routed to the cheapest live one
+                # (app/utils/schedule_routing.py).
+                if time.time() - last_presence >= _TICK_INTERVAL_S:
+                    from ..utils.schedule_routing import write_presence
+                    await asyncio.to_thread(write_presence)
+                    last_presence = time.time()
                 if handle is None:
                     handle = _acquire_lock()
                     if handle is None:
@@ -1013,6 +1043,8 @@ async def _scheduler_loop() -> None:
                 logger.warning(f"⏰ Scheduler tick error (continuing): {e}", exc_info=True)
             await asyncio.sleep(_TICK_INTERVAL_S)
     finally:
+        from ..utils.schedule_routing import remove_presence
+        remove_presence()
         # Release the lock so a peer process can take over without
         # waiting for the heartbeat-staleness threshold.  This runs
         # whether the loop exits via CancelledError, a fatal exception,
