@@ -44,6 +44,14 @@ REAL_ROOT = ".ziya/complandscape"
 REAL_PRIOR = os.path.join(REAL_ROOT, "40-reintegration")
 
 
+def _real_plan():
+    """The plan over the real prior run, which only the operator's tree holds
+    (.ziya is not in git)."""
+    if not os.path.isdir(REAL_PRIOR):
+        pytest.skip("no prior reintegration run under .ziya/complandscape")
+    return reint.plan_reintegration(REAL_ROOT, REAL_PRIOR)
+
+
 # --------------------------------------------------------------------------
 # fixtures
 # --------------------------------------------------------------------------
@@ -196,19 +204,19 @@ class TestCarryForward:
 
     def test_stage_b_is_never_carried(self):
         """A disposition weighs the gap against the grid, and the grid changed."""
-        plan = reint.plan_reintegration(REAL_ROOT, REAL_PRIOR)
+        plan = _real_plan()
         assert plan["items"], "plan produced no items"
         assert all(i["stage_b"] == "fresh" for i in plan["items"])
         assert plan["totals"]["stage_b_fresh"] == plan["totals"]["queue_entries"]
 
     def test_plan_records_the_commit_it_was_built_at(self):
         """The first run recorded no provenance at all across 43 keys."""
-        plan = reint.plan_reintegration(REAL_ROOT, REAL_PRIOR)
+        plan = _real_plan()
         assert "audited_at_commit" in plan
 
     def test_plan_carries_most_of_the_real_prior_run(self):
         """The point of the split: do not re-pay for the expensive half."""
-        plan = reint.plan_reintegration(REAL_ROOT, REAL_PRIOR)
+        plan = _real_plan()
         t = plan["totals"]
         assert t["stage_a_carry_forward"] > t["stage_a_fresh"], (
             f"carry-forward should dominate on an unchanged tree; got {t}")

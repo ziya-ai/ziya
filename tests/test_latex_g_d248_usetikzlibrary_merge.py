@@ -15,7 +15,7 @@ import pytest
 
 from app.services.latex_renderer import LatexRenderer, latex_renderer
 
-_SPEC = os.path.join(".ziya", "gfx-sweep", "specs", "tikz", "tikz-w4-10.json")
+_SPEC = os.path.join(os.path.dirname(__file__), "fixtures", "gfx_specs", "tikz", "tikz-w4-10.json")
 
 
 def test_requested_library_extracted():

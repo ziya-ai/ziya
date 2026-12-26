@@ -96,7 +96,8 @@ class TestConversationRawMode:
         assert "isRawMode" in conversation_tsx
 
     def test_raw_markdown_view_element(self, conversation_tsx):
-        assert "raw-markdown-view" in conversation_tsx
+        # The <pre className="raw-markdown-view"> lives in RawMarkdownView.tsx.
+        assert "<RawMarkdownView" in conversation_tsx
 
     def test_keyboard_shortcut_registered(self, conversation_tsx):
         # Should register Ctrl+Shift+U (code may use lowercase comparison)
@@ -110,7 +111,7 @@ class TestConversationRawMode:
     def test_conditional_rendering(self, conversation_tsx):
         """Both MarkdownRenderer and raw <pre> paths should exist."""
         assert "MarkdownRenderer" in conversation_tsx
-        assert "<pre className" in conversation_tsx or '<pre className' in conversation_tsx
+        assert "<RawMarkdownView" in conversation_tsx
 
 
 class TestStreamedContentRawMode:
@@ -123,11 +124,19 @@ class TestStreamedContentRawMode:
         assert "isRawMode" in streamed_content_tsx
 
     def test_raw_markdown_view_element(self, streamed_content_tsx):
-        assert "raw-markdown-view" in streamed_content_tsx
+        # The <pre className="raw-markdown-view"> lives in RawMarkdownView.tsx.
+        assert "<RawMarkdownView" in streamed_content_tsx
 
     def test_conditional_rendering(self, streamed_content_tsx):
         assert "MarkdownRenderer" in streamed_content_tsx
-        assert "<pre className" in streamed_content_tsx or '<pre className' in streamed_content_tsx
+        assert "<RawMarkdownView" in streamed_content_tsx
+
+
+def test_raw_markdown_view_renders_a_pre_with_the_class():
+    p = os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "src",
+                     "components", "RawMarkdownView.tsx")
+    src = open(p, encoding="utf-8").read()
+    assert '<pre className="raw-markdown-view"' in src
 
 
 # ---------------------------------------------------------------------------

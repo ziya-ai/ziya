@@ -51,7 +51,8 @@ HOME_SEAMS = [
     ("app/memory/lifecycle.py current_activity_count", "memory/activity_counter.json", "caller-scoped get_ziya_home"),
     ("app/memory/feedback.py _stats_file", "memory/feedback_stats.jsonl", "caller-scoped get_ziya_home"),
     ("app/memory/maintenance.py _get_cleanup_state_file", "memory/.cleanup_state.json", "caller-scoped get_ziya_home"),
-    ("app/memory/organize_history.py _history_file", "memory/organize_history.json", "caller-scoped get_ziya_home"),
+    ("app/memory/organize_history.py _history_file", "memory/organize_history.json", "caller-scoped get_memory_dir"),
+    ("app/utils/memory_pause.py _path", "memory/paused.json", "caller-scoped get_ziya_home"),
     ("app/utils/memory_clock.py _path", "memory/domain_clocks.json",
      "_default_path set to sandbox (current arm only; absent in baseline)"),
     ("app/agents/system_jobs.py _state_path (module-level get_ziya_home import)", "system_jobs.json",
@@ -72,7 +73,7 @@ REDIRECT_MODULES = (
     "app.utils.memory_clock", "app.utils.memory_collections",
     "app.services.embedding_service", "app.agents.system_jobs",
     "app.utils.tool_audit_log", "app.mcp.tools.memory_tools",
-    "app.models.memory", "app.mcp.encoding_scanner",
+    "app.models.memory", "app.mcp.encoding_scanner", "app.utils.memory_pause",
 )
 
 
@@ -279,6 +280,25 @@ class Sandbox:
         for name, mod in list(sys.modules.items()):
             if mod is not None and _redirected(name) and getattr(mod, "get_ziya_home", None) is orig:
                 self._set(mod, "get_ziya_home", get_ziya_home)
+
+        # get_memory_dir builds on paths.get_ziya_home, whose caller is then
+        # app.utils.paths (not redirected), so it is redirected by ITS caller.
+        # Without this organize_history (a3c7d913 moved it to get_memory_dir)
+        # wrote the real ~/.ziya/memory and the guard ended the replay.
+        orig_mem = paths.get_memory_dir
+        sb_mem = self.memory_dir
+
+        def get_memory_dir():  # noqa: D401 - replaces app.utils.paths.get_memory_dir
+            f = sys._getframe(1)
+            if _redirected(f.f_globals.get("__name__", "")):
+                sb_mem.mkdir(parents=True, exist_ok=True)
+                return sb_mem
+            return orig_mem()
+
+        self._set(paths, "get_memory_dir", get_memory_dir)
+        for name, mod in list(sys.modules.items()):
+            if mod is not None and _redirected(name) and getattr(mod, "get_memory_dir", None) is orig_mem:
+                self._set(mod, "get_memory_dir", get_memory_dir)
 
         # Explicit singletons -> sandbox instances.
         from app.storage.memory import MemoryStorage

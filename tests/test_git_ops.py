@@ -443,7 +443,8 @@ def test_stash_push_never_takes_untracked_files(repo):
 
 # ``fetch`` left this list 2026-10-02: it is an op now (remote-tracking refs
 # only, never prunes; tests/test_git_ops_stash_fetch_clone.py).
-@pytest.mark.parametrize("op", ["pull", "restore", "rebase", "stash_drop", "stash_clear",
+# ``stash_drop`` left it too: an op now, approved by the user on every call.
+@pytest.mark.parametrize("op", ["pull", "restore", "rebase", "stash_clear",
                                 "reset", "clean", "merge", "worktree", "rm", "mv"])
 def test_worktree_clobbering_ops_do_not_exist(repo, op):
     out = run(op, repo)
@@ -582,4 +583,6 @@ def test_no_op_invocation_can_carry_an_overwrite_flag():
     src = inspect.getsource(g)
     for flag in ('"--force"', '"-f"', '"--discard-changes"', '"--merge"',
                  '"--include-untracked"', '"-u"', '"--all"', '"--hard"'):
-        assert flag not in src, f"git_ops passes {flag}"
+        # rev-list's --all selects refs to read; nothing is overwritten.
+        hits = [l for l in src.splitlines() if flag in l and not (flag == '"--all"' and 'rev-list' in l)]
+        assert not hits, f"git_ops passes {flag}: {hits}"

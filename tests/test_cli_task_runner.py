@@ -156,6 +156,9 @@ class TestCmdTask:
         # Task-card surface (checked first in cmd_task).
         args.list_cards = kwargs.get("list_cards", False)
         args.card = kwargs.get("card", None)
+        # Read by cmd_task since --output-format was added; a Mock here is
+        # "unknown output format".
+        args.output_format = kwargs.get("output_format", None)
         args.no_stream = kwargs.get("no_stream", False)
         args.profile = kwargs.get("profile", None)
         args.debug = False
@@ -325,9 +328,11 @@ class TestTaskParserWiring:
 
     def test_task_in_main_py_routing(self):
         """main.py must route 'task' to CLI."""
+        # main.py routes every name in TOP_LEVEL_COMMANDS to the CLI.
         import app.main
-        source = open(app.main.__file__, encoding="utf-8").read()
-        assert "'task'" in source or '"task"' in source
+        from app.cli_commands import TOP_LEVEL_COMMANDS
+        assert "task" in TOP_LEVEL_COMMANDS
+        assert app.main.TOP_LEVEL_COMMANDS is TOP_LEVEL_COMMANDS
 
 
 # ============================================================================

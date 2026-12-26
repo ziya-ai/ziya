@@ -90,7 +90,8 @@ def test_the_route_serves_both_sizes_and_locks_down_what_it_serves():
 
 def test_the_route_is_registered_on_the_server():
     import app.server as server
-    paths = {r.path for r in server.app.routes}
+    from tests.route_paths import route_paths
+    paths = route_paths(server.app)
     assert "/api/chat-images/{conversation_id}/{image_id}" in paths
 
 

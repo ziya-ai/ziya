@@ -15,6 +15,10 @@ from app.agents.agent import RetryingChatBedrock, parse_output
 from app.agents.custom_message import ZiyaMessageChunk
 from app.utils.logging_utils import logger
 
+# Builds a real Bedrock Nova model and streams from it: needs credentials.
+# Without them the model is None and every test fails on .astream.
+pytestmark = pytest.mark.integration
+
 # Configure logging for tests
 logging.basicConfig(level=logging.INFO)
 

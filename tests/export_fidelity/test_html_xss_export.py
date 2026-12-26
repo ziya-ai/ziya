@@ -26,14 +26,18 @@ from tests.export_fidelity import render_harness as H
 
 def _playwright_available() -> bool:
     try:
-        import playwright.async_api  # noqa: F401
+        # The package alone is not enough: a clean install has no browser
+        # until `playwright install`, and launch() then raises.
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            p.chromium.launch().close()
         return True
-    except ImportError:
+    except Exception:  # noqa: BLE001 -- no package, or no browser
         return False
 
 
 pytestmark = pytest.mark.skipif(
-    not _playwright_available(), reason="Playwright not installed"
+    not _playwright_available(), reason="Playwright or its Chromium not installed"
 )
 
 

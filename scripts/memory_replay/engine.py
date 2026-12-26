@@ -493,6 +493,10 @@ class Engine:
         import app.agents.system_jobs as sj
         sj._reset_for_tests()
         sj._ensure_registered()
+        # Only the memory jobs are replayed.  job_dirs_gc (2026-12-23) lists
+        # the real projects tree and is not part of what a replay measures;
+        # run here it wrote the real home and the write guard ended the run.
+        sj._JOBS = [j for j in sj._JOBS if j.name != "job_dirs_gc"]
         self.sched = E.Scheduler({j.name: int(j.interval_s) * 1000 for j in sj._JOBS}, cfg.idle_gap_ms)
         start = 0
         if prog:

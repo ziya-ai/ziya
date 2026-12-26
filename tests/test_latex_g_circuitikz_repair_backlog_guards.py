@@ -37,7 +37,7 @@ from app.services.latex_profiles import get_profile
 from app.services.latex_renderer import LatexRenderer
 
 _SPEC_DIR = os.path.join(
-    os.path.dirname(__file__), "..", ".ziya", "gfx-sweep", "specs", "circuitikz"
+    os.path.dirname(__file__), "fixtures", "gfx_specs", "circuitikz"
 )
 
 _BLOCK_ALIASES = ("amp", "adc", "dac", "dsp")

@@ -1,5 +1,6 @@
 """Fast unit tests for the doc-aesthetics metric functions (no browser)."""
 import numpy as np
+import pytest
 
 from tests.export_fidelity import doc_aesthetics as da
 
@@ -277,7 +278,7 @@ def test_runt_last_page_metric():
 # ---------------------------------------------------------------------------
 
 def _rotated_figure_pdf(rot_size=5.0, upright=True) -> bytes:
-    from fpdf import FPDF
+    FPDF = pytest.importorskip("fpdf").FPDF
     pdf = FPDF(unit="pt", format=(595, 842))
     pdf.add_page()
     # a figure: >= 40 stroked rects spanning 100..400pt vertically

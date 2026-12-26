@@ -34,6 +34,10 @@ os.environ.setdefault("ZIYA_ALLOWED_HOSTS", "testserver")
 
 _ENV_GUARD_IGNORE_PREFIXES = ("PYTEST_",)
 
+# Scratch scripts, not tests: tests/temp/test_all_tool_formats.py errors at
+# setup on a clean checkout.
+collect_ignore = ["temp"]
+
 
 @pytest.fixture(autouse=True)
 def _restore_environ():

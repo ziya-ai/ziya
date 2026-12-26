@@ -37,9 +37,11 @@ def _enable_ast(tmp_path, monkeypatch):
 def _run_init_synchronously():
     """Call start_ast_initialization and join the background thread."""
     from app.utils.context_enhancer import initialize_ast_if_enabled
+    before = set(threading.enumerate())
     initialize_ast_if_enabled()
-    # Wait for any daemon threads spawned by the call
-    for t in threading.enumerate():
+    # Wait for the daemon threads this call spawned (not every daemon thread
+    # in the process: earlier tests leave long-lived ones).
+    for t in set(threading.enumerate()) - before:
         if t.name != threading.current_thread().name and t.daemon:
             t.join(timeout=10)
 

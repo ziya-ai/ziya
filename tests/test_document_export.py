@@ -737,7 +737,7 @@ def test_no_float_without_figure_gap(monkeypatch):
 def _two_page_pdf(p1_lines: int, p2_first: str) -> bytes:
     """A4 PDF: page 1 has ``p1_lines`` text lines from the top margin, page 2
     starts with ``p2_first``.  Built with fpdf2 (core Helvetica)."""
-    from fpdf import FPDF
+    FPDF = pytest.importorskip("fpdf").FPDF
     pdf = FPDF(unit="pt", format="A4")
     pdf.set_auto_page_break(False)
     pdf.set_font("Helvetica", size=11)

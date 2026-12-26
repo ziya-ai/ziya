@@ -20,7 +20,7 @@ from pathlib import Path
 from app.services.latex_renderer import LatexRenderer
 from app.utils.circuitikz_lint import autofix as circuitikz_autofix
 
-_SPEC_DIR = Path(__file__).resolve().parents[1] / ".ziya" / "gfx-sweep" / "specs" / "circuitikz"
+_SPEC_DIR = Path(__file__).resolve().parent / "fixtures" / "gfx_specs" / "circuitikz"
 
 
 def _load(spec_id: str) -> str:

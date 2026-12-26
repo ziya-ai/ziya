@@ -171,6 +171,8 @@ def test_missing_runtime_library_degrades_to_keyword(fresh, monkeypatch):
 
 def test_tampered_file_is_refused(monkeypatch, tmp_path):
     bad = tmp_path / "model.onnx"; bad.write_bytes(b"not the model")
+    # huggingface-hub is the optional `memory` extra.
+    pytest.importorskip("huggingface_hub")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda *a, **k: str(bad))
     monkeypatch.setattr(le, "_verified", set())
     with pytest.raises(ValueError, match="SHA-256"):

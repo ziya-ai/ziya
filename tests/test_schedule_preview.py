@@ -141,5 +141,6 @@ def test_preview_endpoint_caps_the_count(client):
 def test_preview_route_is_not_swallowed_by_the_card_routes(client):
     """It lives on the scheduler router: under /schedules/{card_id} a POST
     to "preview" would be read as registering a card named preview."""
-    paths = {getattr(r, "path", "") for r in client.app.routes}
+    from tests.route_paths import route_paths
+    paths = route_paths(client.app)
     assert "/api/v1/scheduler/preview" in paths

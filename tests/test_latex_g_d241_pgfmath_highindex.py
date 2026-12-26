@@ -12,7 +12,7 @@ import pytest
 
 from app.services.latex_renderer import latex_renderer
 
-_SPEC = os.path.join(".ziya", "gfx-sweep", "specs", "tikz", "tikz-w2-14.json")
+_SPEC = os.path.join(os.path.dirname(__file__), "fixtures", "gfx_specs", "tikz", "tikz-w2-14.json")
 
 
 def test_w2_14_renders_both_themes():

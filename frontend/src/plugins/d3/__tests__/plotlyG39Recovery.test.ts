@@ -14,7 +14,8 @@
  *
  * These tests therefore pass on the CURRENT tree by design; their value is to
  * FAIL if any of those recovery passes regress. They drive the ACTUAL failing
- * spec definitions captured under .ziya/gfx-sweep/specs/plotly through the real
+ * spec definitions captured under .ziya/gfx-sweep/specs/plotly (copied to
+ * __tests__/__fixtures__/plotly, so a clean checkout has them) through the real
  * parse + preprocess + theme pipeline and pin the corrected outcome. The one
  * theme-torn case (D-042 w4-10: an invalid layout colour token that used to
  * fall back to library WHITE on the dark page) is asserted in BOTH themes:
@@ -33,7 +34,7 @@ import {
 } from '../plotlyPreprocessor';
 import { applyPlotlyTheme } from '../plotlyPlugin';
 
-const SPEC_DIR = path.resolve(__dirname, '../../../../../.ziya/gfx-sweep/specs/plotly');
+const SPEC_DIR = path.resolve(__dirname, '__fixtures__/plotly');
 
 function loadDefinition(id: string): string {
   const raw = fs.readFileSync(path.join(SPEC_DIR, `plotly-${id}.json`), 'utf8');

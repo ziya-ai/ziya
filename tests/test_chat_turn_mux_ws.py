@@ -344,10 +344,11 @@ def test_the_route_is_on_the_router_the_server_mounts():
     relay._reset_for_tests()
     app = FastAPI()
     app.include_router(mux_mod.router)
-    assert mux_mod.WS_PATH in {r.path for r in app.routes}
+    from tests.route_paths import route_paths
+    assert mux_mod.WS_PATH in route_paths(app)
     import app.server as server_mod
     assert server_mod.chat_turn_mux_router is mux_mod.router
-    assert mux_mod.WS_PATH in {getattr(r, "path", None) for r in server_mod.app.routes}
+    assert mux_mod.WS_PATH in route_paths(server_mod.app)
     with TestClient(app) as client:
         with client.websocket_connect(mux_mod.WS_PATH, headers={"origin": "http://localhost:6969"}) as ws:
             assert ws.receive_text().startswith(": mux ")

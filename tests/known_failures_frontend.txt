@@ -20,24 +20,4 @@ plugins/d3/__tests__/mermaidGanttLabelColon.test.ts::gantt task-label colon prep
 plugins/d3/__tests__/mermaidStateConcurrentDivider.test.ts::stateDiagram concurrent-region divider keeps a `--` inside a composite state
 plugins/d3/__tests__/mermaidStateConcurrentDivider.test.ts::stateDiagram concurrent-region divider keeps it inside a nested composite too
 plugins/d3/__tests__/mermaidWrapLayout.test.ts
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-01 (trailing commas) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-02 (markdown ```json fence) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-03 (unquoted object keys) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-04 (single-quoted strings) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-05 (smart/curly quotes) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-14 (var= wrapper + // and /* */ comments + trailing ;) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-15 (python repr: single quotes + None/True/False/nan) parses to a spec with a non-empty data[]
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-230 tolerant parse (recovery, both themes / theme-blind) w4-15 folds python literals to gaps (None/nan -> null/NaN), keeps bools
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-231a string titles (w2-01, w4-12) w2-01 layout.title string -> object {text}
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-231a string titles (w2-01, w4-12) w4-12 v1 titlefont folded into title.font at layout AND axis; titlefont removed
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-231b nesting-depth off by one (w4-11) promotes title/xaxis/yaxis/showlegend into layout and demotes color/size into marker
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-232 invalid colour tokens (w4-10) — asserted in BOTH themes DARK (was broken: white slab): invalid layout tokens resolve to the DARK theme surface
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-232 invalid colour tokens (w4-10) — asserted in BOTH themes LIGHT (still correct): the SAME tokens resolve to the LIGHT surface — a per-theme resolution, not a constant swap
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-232 invalid colour tokens (w4-10) — asserted in BOTH themes trace-level design-system tokens are stripped so plotly assigns a palette colour
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-234 four-arg rgb alpha (w4-08, theme-blind) rewrites fillcolor rgb(r,g,b,a) to rgba(...) so the fill is translucent, not opaque
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-235 missing x back-fill (w4-13, theme-blind) the second trace inherits the first trace x so both series overlay the same categories
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-238 explicit-size clamp (w2-10, w2-11, theme-blind geometry) w2-10 (4000x260) width clamps to the viewport, height preserved
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-238 explicit-size clamp (w2-10, w2-11, theme-blind geometry) w2-11 (240x2600) height clamps to the viewport, width preserved
-plugins/d3/__tests__/plotlyG39Recovery.test.ts::D-242 category axis date-coercion (w1-03, theme-blind) heatmap y ['00-06','06-12',…] is forced type:'category' so it is not read as years
-utils/__tests__/holdBoundary.test.ts::seams the executor names the segment on waiting and done events
 utils/__tests__/titlePlaceholderMerge.test.ts::ChatContext wiring shell recovery derives the title for a first human message

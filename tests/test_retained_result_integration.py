@@ -72,6 +72,9 @@ async def test_executor_private_result_and_display_carry_receipt(tmp_path, monke
         calls.append((text, scope))
         return dict(RECEIPT, total_chars=len(text))
     mod.retain = retain
+    async def run_on_store_pool(fn, /, *args, **kwargs):
+        return fn(*args, **kwargs)
+    mod.run_on_store_pool = run_on_store_pool
     monkeypatch.setitem(sys.modules, mod.__name__, mod)
     manager = MagicMock()
     manager._exceeds_turn_ceiling.return_value = False

@@ -25,7 +25,7 @@ import os
 
 from app.utils.chemfig_lint import separate_adjacent_chemfig
 
-_SPEC_DIR = os.path.join(".ziya", "gfx-sweep", "specs", "chemfig")
+_SPEC_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "gfx_specs", "chemfig")
 
 
 def _load(spec_id: str) -> str:

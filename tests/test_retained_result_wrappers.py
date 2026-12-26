@@ -36,6 +36,9 @@ def capture(tmp_path, monkeypatch):
         calls.append((text, scope))
         return {'handle': HANDLE, 'total_chars': len(text), 'sha256': 'd' * 64}
     mod.retain = retain
+    async def run_on_store_pool(fn, /, *args, **kwargs):
+        return fn(*args, **kwargs)
+    mod.run_on_store_pool = run_on_store_pool
     monkeypatch.setitem(sys.modules, mod.__name__, mod)
     return calls
 

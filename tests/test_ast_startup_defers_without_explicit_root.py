@@ -13,8 +13,9 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _no_leftover_threads():
+    before = set(threading.enumerate())
     yield
-    for t in threading.enumerate():
+    for t in set(threading.enumerate()) - before:
         if t.daemon and t is not threading.current_thread():
             t.join(timeout=5)
 
@@ -30,8 +31,11 @@ def _run(monkeypatch, tmp_path, explicit):
     with mock.patch.object(context_enhancer, "initialize_ast_capabilities",
                            return_value={"files_processed": 1}) as init, \
          mock.patch.object(context_enhancer, "_broadcast_ast_complete"):
+        before = set(threading.enumerate())
         context_enhancer.initialize_ast_if_enabled()
-        for t in threading.enumerate():
+        # Only the threads this call started: joining every daemon thread in
+        # the process waited 10 s on each long-lived one an earlier test left.
+        for t in set(threading.enumerate()) - before:
             if t.daemon and t is not threading.current_thread():
                 t.join(timeout=10)
         return init.call_count
