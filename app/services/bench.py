@@ -576,9 +576,28 @@ def conversation_known(project_id: str, conversation_id: Optional[str]) -> bool:
     return bool(conversation_id) and _chat_storage(project_id).get(conversation_id) is not None
 
 
-def load_layers(project_id: str, conversation_id: Optional[str]) -> Dict[str, Dict[str, Optional[str]]]:
+# "The caller did not read the chat record": distinct from None, which means
+# it was read and there is no such conversation.
+UNREAD: Any = object()
+
+
+def conversation_record(project_id: str, conversation_id: Optional[str]):
+    """The chat record, read once, for a caller that needs several of its
+    fields (GET /bench read it three times: placements, loadedMcp and the
+    conversation lens).  None when there is no id or no record."""
+    if not conversation_id:
+        return None
+    return _chat_storage(project_id).get(conversation_id)
+
+
+def load_layers(project_id: str, conversation_id: Optional[str],
+                chat: Any = UNREAD) -> Dict[str, Dict[str, Optional[str]]]:
+    if chat is UNREAD:
+        conversation = _conversation_placements(project_id, conversation_id)
+    else:
+        conversation = dict(getattr(chat, "placements", None) or {}) if chat is not None else {}
     return {
-        "conversation": _conversation_placements(project_id, conversation_id),
+        "conversation": conversation,
         "project": dict(_project_store(project_id).get("placements", {}) or {}),
         "user": dict(_user_store().get("placements", {}) or {}),
     }
@@ -605,10 +624,11 @@ def placement_meta(project_id: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
 # -- resolve ---------------------------------------------------------------
 
 def resolve_bench(project_id: str, conversation_id: Optional[str],
-                  items: Optional[List[BenchItem]] = None) -> ResolveResult:
+                  items: Optional[List[BenchItem]] = None, chat: Any = UNREAD) -> ResolveResult:
     """The one resolution both GET /bench and the prompt builder read."""
     items = collect_items(project_id) if items is None else items
-    return resolve_activation(load_layers(project_id, conversation_id), [i.spec for i in items])
+    return resolve_activation(load_layers(project_id, conversation_id, chat),
+                              [i.spec for i in items])
 
 
 def always_skill_names(project_id: str, conversation_id: Optional[str]) -> List[str]:

@@ -100,6 +100,13 @@ def _chat_storage(project_id: str):
     return ChatStorage(get_project_dir(project_id))
 
 
+def loaded_of(chat: Any) -> LoadedMap:
+    """``loadedMcp`` of a chat record the caller already holds; ``{}`` for
+    None.  For a caller that needs other fields of the record too, so the
+    record is read once (GET /bench)."""
+    return _coerce(getattr(chat, "loadedMcp", None)) if chat is not None else {}
+
+
 def read_record(project_id: Optional[str], conversation_id: Optional[str]) -> LoadedMap:
     """The chat record's ``loadedMcp``; ``{}`` when unknown or unreadable."""
     if not project_id or not conversation_id:
@@ -109,7 +116,7 @@ def read_record(project_id: Optional[str], conversation_id: Optional[str]) -> Lo
     except Exception as e:  # noqa: BLE001 -- the filter must never fail a turn
         logger.debug(f"loadedMcp read failed: {e}")
         return {}
-    return _coerce(getattr(chat, "loadedMcp", None)) if chat is not None else {}
+    return loaded_of(chat)
 
 
 def write_record(project_id: Optional[str], conversation_id: Optional[str],

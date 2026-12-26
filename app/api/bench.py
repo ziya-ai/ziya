@@ -76,7 +76,8 @@ class InstallRequest(BaseModel):
 
 
 def _view_model(project_id: str, items: List[bench_service.BenchItem], result, conversation_id: Optional[str],
-                placement_meta: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+                placement_meta: Optional[Dict[str, Dict[str, Any]]] = None,
+                chat: Any = bench_service.UNREAD) -> Dict[str, Any]:
     meta = {i.spec.key: i for i in items}
     placement_meta = placement_meta or {}
     out_items = []
@@ -84,8 +85,10 @@ def _view_model(project_id: str, items: List[bench_service.BenchItem], result, c
     deltas = {layer: 0 for layer in WRITABLE_LAYERS}
     from app.utils.capability_usage import last_used_map
     last_used = last_used_map()
-    from app.utils.mcp_ondemand import read_record
-    loaded_mcp = read_record(project_id, conversation_id)
+    from app.utils.mcp_ondemand import loaded_of, read_record
+    # ``chat`` is the record the caller already read; else read it here.
+    loaded_mcp = (read_record(project_id, conversation_id) if chat is bench_service.UNREAD
+                  else loaded_of(chat))
     for r in result.items:
         m = meta[r.key]
         d = r.model_dump()
@@ -116,7 +119,8 @@ def _view_model(project_id: str, items: List[bench_service.BenchItem], result, c
     # record of: the client opens on it whenever a conversation is open and
     # falls back to ``project`` when it is absent.  An unsaved new chat
     # would otherwise leave the user on a lens every placement 404s against.
-    known = bench_service.conversation_known(project_id, conversation_id)
+    known = (bench_service.conversation_known(project_id, conversation_id)
+             if chat is bench_service.UNREAD else chat is not None)
     lenses = [l for l in WRITABLE_LAYERS if l != "conversation" or known]
     return {
         "items": out_items,
@@ -143,8 +147,12 @@ def get_bench(project_id: str, conversation_id: Optional[str] = Query(None)) -> 
         items = bench_service.collect_items(project_id)
     except HTTPException:
         raise
-    result = bench_service.resolve_bench(project_id, conversation_id, items)
-    return _view_model(project_id, items, result, conversation_id, bench_service.placement_meta(project_id))
+    # One read of the chat record serves the placements, loadedMcp and the
+    # conversation lens; each used to decrypt and parse the whole record.
+    chat = bench_service.conversation_record(project_id, conversation_id)
+    result = bench_service.resolve_bench(project_id, conversation_id, items, chat=chat)
+    return _view_model(project_id, items, result, conversation_id,
+                       bench_service.placement_meta(project_id), chat=chat)
 
 
 @router.get("/detail")
