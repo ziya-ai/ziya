@@ -2740,13 +2740,20 @@ export function ChatProvider({ children }: ChatProviderProps) {
                             // set, a condition that may not hold yet at this point in startup.
                             const recovered: Conversation[] = serverSummaries.map(s => {
                                 const displayMode = s.displayMode === 'raw' || s.displayMode === 'pretty' ? s.displayMode : undefined;
+                                // A summary carries no isActive (the server lists
+                                // only live chats) and no messages: it is a shell,
+                                // and is marked as one so opening it loads the body.
+                                // An empty conversation takes no marker (conversationShell.ts).
+                                const count = typeof (s as any).messageCount === 'number' ? (s as any).messageCount : 0;
+                                const shellMarkers = count > 0 ? { _isShell: true, _fullMessageCount: count } : {};
                                 return {
                                     ...s,
                                     projectId: startupPid,
                                     lastAccessedAt: s.lastAccessedAt ?? null,
-                                    isActive: s.isActive ?? false,
+                                    isActive: s.isActive !== false,
                                     messages: [],
                                     displayMode,
+                                    ...shellMarkers,
                                 };
                             });
                             setConversations(recovered);
