@@ -1822,9 +1822,9 @@ Rules of thumb:
     {
         'id': 'statistical_charts',
         'visibility': MODEL_DISCOVERABLE,
-        'catalog_description': 'Vega-Lite recipes for distribution & statistical charts: box, violin, ECDF, histogram, QQ, heatmap, error bars/CI',
+        'catalog_description': 'Statistical analysis as Vega-Lite distribution charts: box, violin, ECDF, histogram, QQ, heatmap, error bars/CI',
         'name': 'Statistical Charts (Vega-Lite)',
-        'description': 'Render distribution and statistical shapes in Vega-Lite: box plots, violins, ECDFs, histograms, QQ plots, heatmaps, and error bars / confidence intervals',
+        'description': 'Analyze a distribution and render it in Vega-Lite (figures you report come from analyze): box plots, violins, ECDFs, histograms, QQ plots, heatmaps, and error bars / confidence intervals',
         'keywords': ['distribution', 'spread', 'outlier', 'outliers', 'skew', 'skewed',
                      'quartile', 'percentile', 'iqr', 'box plot', 'boxplot', 'box-plot',
                      'violin', 'density', 'kde', 'ridgeline', 'ecdf', 'cdf',
@@ -1851,6 +1851,11 @@ Rules of thumb:
             'below aggregate it. Do not hand-transcribe rows or pre-compute\n'
             'quartiles/means in your head -- that is exactly what these charts\n'
             'exist to avoid.\n'
+            '\n'
+            'A FIGURE YOU STATE IN PROSE (a median, a p95, a CI bound, a count of\n'
+            'outliers) comes from analyze(sql=..., inputs={alias: dataset id or\n'
+            'path}) over the same dataset, not from reading it off the chart. The\n'
+            'chart shows the shape; analyze gives the number.\n'
             '\n'
             'WHICH SHAPE FOR WHICH QUESTION\n'
             '- one group, "the shape / is it skewed / modes" -> histogram or density\n'
