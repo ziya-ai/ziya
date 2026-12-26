@@ -22,6 +22,8 @@ import {
     bindSelection, boundSelection, carriedSelection, fetchSelection, getOverlay,
     rememberOverlayChecked, sameSet, saveSelection, selectionPaused, selectionVersion,
     setSelectionPaused, setSynced, shownFor, subscribeSelection, syncedSelection,
+    beginScopeEdit, editScopeNow, NO_SCOPES, ownFilesNow, saveScopeFiles, scopeSyncedNow,
+    setEditScope, setScopeInfo, setScopeSynced, startOverlay, takeTabRequest,
 } from '../utils/conversationSelection';
 
 export const SELECTION_SAVE_DELAY_MS = 800;
@@ -32,6 +34,15 @@ export const ConversationSelectionSync: React.FC = () => {
     const projectId = useProjectOptional()?.currentProject?.id ?? null;
     const cid = useActiveChatOptional()?.currentConversationId ?? null;
     const version = useSyncExternalStore(subscribeSelection, selectionVersion);
+    // What the checkboxes apply to: the conversation, or the list of its
+    // folder or of the project (design/context-scopes.md, step 5).
+    const scope = useSyncExternalStore(subscribeSelection, editScopeNow);
+    const lastCidRef = useRef<string | null>(null);
+    // A change not saved yet when the tree is about to show something else.
+    const pendingRef = useRef<(() => Promise<unknown>) | null>(null);
+    // The conversation's own files, when the tree was showing a folder or
+    // project list.
+    const leftOwnRef = useRef<string[] | null>(null);
 
     const checkedRef = useRef<string[]>([]);
     checkedRef.current = checkedKeys.map(String);
@@ -70,30 +81,75 @@ export const ConversationSelectionSync: React.FC = () => {
             bindSelection(null);
             return;
         }
+        // Folder and Project are chosen for the conversation on screen;
+        // another conversation starts at Conversation.
+        if (lastCidRef.current !== cid && scope !== 'conversation') {
+            setEditScope('conversation');
+            return;
+        }
+        lastCidRef.current = cid;
         let stale = false;
-        const carried = carriedSelection(checkedRef.current, [...systemRef.current, ...autoAddedRef.current]);
+        const carried = carriedSelection(leftOwnRef.current ?? checkedRef.current,
+            [...systemRef.current, ...autoAddedRef.current]);
+        leftOwnRef.current = null;
+        const flush = pendingRef.current;
+        pendingRef.current = null;
         bindSelection(null);
         void (async () => {
+            if (flush) await flush();
             const view = await fetchSelection(projectId, cid);
             if (stale) return;
+            setScopeInfo(view?.scopes ?? NO_SCOPES);
+            systemRef.current = (view?.record ?? []).filter(r => r.owner !== 'user').map(r => r.path);
+            if (scope !== 'conversation') {
+                if (!view || (scope === 'folder' && !view.scopes.folderId)) {
+                    setEditScope('conversation');
+                    return;
+                }
+                const list = scope === 'folder' ? view.scopes.folderOwn : view.scopes.project;
+                const given = new Set([...view.scopes.project, ...view.scopes.folder]);
+                const own = shownFor(view, carried).filter(p => !given.has(p));
+                beginScopeEdit(own, list);
+                if (!sameSet(list, checkedRef.current)) setCheckedKeys(list);
+                bindSelection(cid, own);
+                return;
+            }
             const overlay = getOverlay(cid);
             const next = overlay ? overlay.checked : shownFor(view, carried);
-            systemRef.current = (view?.record ?? []).filter(r => r.owner !== 'user').map(r => r.path);
             if (!sameSet(next, checkedRef.current)) setCheckedKeys(next);
             bindSelection(cid, overlay ? overlay.base : next);
+            if (!overlay && takeTabRequest()) startOverlay(cid, next);
         })();
         return () => {
             stale = true;
-            if (getOverlay(cid) && !selectionPaused()) rememberOverlayChecked(cid, checkedRef.current);
+            const cur = checkedRef.current;
+            if (boundSelection() === cid && !selectionPaused()) {
+                if (scope !== 'conversation') {
+                    const edited = scope as 'folder' | 'project';
+                    leftOwnRef.current = ownFilesNow();
+                    if (!sameSet(cur, scopeSyncedNow())) {
+                        pendingRef.current = () => saveScopeFiles(projectId, cid, edited, cur);
+                    }
+                } else if (getOverlay(cid)) {
+                    rememberOverlayChecked(cid, cur);
+                } else if (!sameSet(cur, syncedSelection())) {
+                    const removed = syncedSelection().filter(p => !cur.includes(p));
+                    pendingRef.current = () => saveSelection(projectId, cid, cur, removed);
+                }
+            }
             bindSelection(null);
         };
-    }, [projectId, cid, isEphemeralMode, setCheckedKeys]);
+    }, [projectId, cid, isEphemeralMode, setCheckedKeys, scope]);
 
     useEffect(() => {
         if (!projectId || !cid || boundSelection() !== cid || getOverlay(cid) || selectionPaused()) return;
+        // A folder's or the project's list is in the tree: not the
+        // conversation's selection.
+        if (editScopeNow() !== 'conversation') return;
         if (sameSet(checkedRef.current, syncedSelection())) return;
         const timer = window.setTimeout(() => {
-            if (boundSelection() !== cid || getOverlay(cid) || selectionPaused()) return;
+            if (boundSelection() !== cid || getOverlay(cid) || selectionPaused()
+                || editScopeNow() !== 'conversation') return;
             const cur = checkedRef.current;
             const before = syncedSelection();
             const removed = before.filter(p => !cur.includes(p));
@@ -106,6 +162,24 @@ export const ConversationSelectionSync: React.FC = () => {
         }, SELECTION_SAVE_DELAY_MS);
         return () => window.clearTimeout(timer);
     }, [checkedKeys, projectId, cid, version]);
+
+    // The list of the folder or project being edited.
+    useEffect(() => {
+        if (!projectId || !cid || scope === 'conversation' || boundSelection() !== cid || selectionPaused()) return;
+        if (sameSet(checkedRef.current, scopeSyncedNow())) return;
+        const edited = scope as 'folder' | 'project';
+        const timer = window.setTimeout(() => {
+            if (boundSelection() !== cid || editScopeNow() !== edited || selectionPaused()) return;
+            const cur = checkedRef.current;
+            const before = scopeSyncedNow();
+            setScopeSynced(cur);
+            void saveScopeFiles(projectId, cid, edited, cur).then(view => {
+                if (view) setScopeInfo(view.scopes);
+                else if (sameSet(scopeSyncedNow(), cur)) setScopeSynced(before);
+            });
+        }, SELECTION_SAVE_DELAY_MS);
+        return () => window.clearTimeout(timer);
+    }, [checkedKeys, projectId, cid, version, scope]);
 
     return null;
 };

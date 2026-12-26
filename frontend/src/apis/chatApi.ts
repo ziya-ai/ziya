@@ -36,8 +36,9 @@ import { authorizationErrorDetail, isAuthorizationDeniedError, renderAuthorizati
 import { isSilentEmptyStream, SILENT_EMPTY_STREAM_MESSAGE } from '../utils/silentEmptyStream';
 import { isServerErrorFrame } from '../utils/streamErrorFrame';
 import { appendGroupEnd, groupStartDisplay, memberHeader, opensGroup } from '../utils/toolGroupDisplay';
+import { isWaitTool, runningBody, RUNNING_SENTINEL } from '../utils/toolWaitTimer';
 import { elideInlineImages } from '../utils/elideInlineImages';
-import { requestSelection } from '../utils/conversationSelection';
+import { requestSelection, turnFiles } from '../utils/conversationSelection';
 import { isSendableMessage, contentWithDocuments, humansAfterEach } from '../utils/messageBody';
 import { lastTurnStamp } from '../utils/researchMode';
 import {
@@ -2830,6 +2831,13 @@ export const sendPayload = async (
                         toolStartDisplay = `\n\n<!-- TOOL_MARKER:${unwrappedData.tool_id} -->\n${fence}tool:${toolName}|${displayHeader}|${syntax}\n⏳ Running...\n${fence}\n\n`;
                     }
 
+                    // job_wait / shadow_wait: the placeholder also says when the
+                    // call began, for the header's elapsed timer
+                    // (utils/toolWaitTimer.ts).  started_at is the server's clock.
+                    if (isWaitTool(toolName)) {
+                        toolStartDisplay = toolStartDisplay.replace(
+                            RUNNING_SENTINEL, runningBody(toolName, unwrappedData.started_at));
+                    }
                     currentContent += toolStartDisplay;
                     flushStreamedContent();
                 }
@@ -3913,7 +3921,9 @@ async function getApiResponse(messages: any[], question: string, checkedItems: s
         modelOverrides: modelOverrides || {},
         preferredToolIds: preferredToolIds || [],
         conversation_id: conversationId,
-        files: checkedItems,
+        // The tree's checked files, unless it is showing a folder's or the
+        // project's list: then the conversation's own.
+        files: turnFiles(conversationId, checkedItems),
         project_root: currentProject?.path,
         ...(selection ? { selection } : {}),
         ...(modelPin ? { modelSelection: { model: modelPin.model } } : {}),

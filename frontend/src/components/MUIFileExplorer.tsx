@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import { useFolderContext } from '../context/FolderContext';
 import { AutoAddedFilesButton, RemoveAllFilesButton } from './AutoAddedFilesButton';
+import { FileScopeMenu, useScopeOrigins } from './FileScopeMenu';
 import { useTheme } from '../context/ThemeContext';
 import { fetchConfig } from '../apis/chatApi';
 import { useProject } from '../context/ProjectContext';
@@ -109,6 +110,9 @@ export const MUIFileExplorer = React.memo(() => {
     autoAddedFiles,
     loadExternalDir
   } = useFolderContext();
+  // Where a checked file comes from when it is not the conversation's own:
+  // tab, folder or project (design/context-scopes.md, step 5).
+  const scopeOrigins = useScopeOrigins();
 
   const { isDarkMode } = useTheme();
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -422,6 +426,18 @@ export const MUIFileExplorer = React.memo(() => {
           >
             {cleanLabel}
           </Typography>
+
+          {!isDir && isChecked && scopeOrigins[String(node.key)] && (
+            <span
+              data-testid={`scope-badge-${node.key}`}
+              style={{
+                marginLeft: 6, padding: '0 5px', fontSize: 10, lineHeight: '14px',
+                borderRadius: 8, flexShrink: 0,
+                border: `1px solid ${isDarkMode ? '#555' : '#bbb'}`,
+                color: isDarkMode ? '#aaa' : '#666',
+              }}
+            >{scopeOrigins[String(node.key)]}</span>
+          )}
 
           {/* Token count - only show if calculated */}
           {!isDir && (
@@ -1482,6 +1498,7 @@ export const MUIFileExplorer = React.memo(() => {
 
       <Box sx={{ mb: 1, flexShrink: 0 }}>
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          <FileScopeMenu />
           <AutoAddedFilesButton />
           <Button
             variant="outlined"

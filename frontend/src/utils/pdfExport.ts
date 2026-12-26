@@ -25,6 +25,8 @@
  * from /api/info.
  */
 
+import { TOOL_DOM_SELECTOR } from './stripToolBlocks';
+
 export interface PdfExportOptions {
   /** Title shown in the PDF header. */
   title?: string;
@@ -38,6 +40,8 @@ export interface PdfExportOptions {
   includeHuman?: boolean;
   /** Include collapsed sections (<details> blocks). When false, strips them. */
   includeCollapsed?: boolean;
+  /** Include tool calls and their output. When false, removes them. */
+  includeTools?: boolean;
 }
 
 interface ExportMetadata {
@@ -305,6 +309,7 @@ export async function exportConversationAsPdf(
     roundLimit = null,
     includeHuman = true,
     includeCollapsed = true,
+    includeTools = true,
   } = options;
 
   onProgress?.(5, 'Fetching export metadata…');
@@ -376,6 +381,11 @@ export async function exportConversationAsPdf(
           pre.remove();
         }
       });
+    }
+
+    // Remove tool calls and their output
+    if (!includeTools) {
+      clone.querySelectorAll(TOOL_DOM_SELECTOR).forEach(el => el.remove());
     }
 
     onProgress?.(50, 'Building print document…');

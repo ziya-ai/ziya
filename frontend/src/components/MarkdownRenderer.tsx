@@ -90,6 +90,8 @@ import { TerminalPane } from './TerminalPane';
 import { buildTerminalPaneModel, isTerminalTool } from '../utils/terminalPane';
 import { looksLikeBlockedCommand, blockedCommandMessage, looksLikeMcpError } from '../utils/blockedCommand';
 import { useShadowPresence, markShadowUsed } from '../utils/shadowPresence';
+import { parseWaitStart, RUNNING_SENTINEL } from '../utils/toolWaitTimer';
+import { ToolWaitElapsed } from './ToolWaitElapsed';
 import { useProject } from '../context/ProjectContext';
 import { useSendPayload } from '../hooks/useSendPayload';
 import { useStreamingContext } from '../context/StreamingContext';
@@ -548,6 +550,8 @@ interface ToolBlockProps {
     onOpenShellConfig?: () => void;
     verified?: boolean;  // Security verification status
     verificationError?: string;  // Verification error message if failed
+    /** Shown at the right of the header (the wait tools' elapsed timer). */
+    headerExtra?: React.ReactNode;
 }
 
 // Diff preview for tool-block bodies (file_write patch results).
@@ -696,7 +700,7 @@ const DIGEST_EXEMPT_TOOLS = new Set([
  * Dispatches show_document to DocumentBlock and the terminal tools (shell,
  * shadow_send / wait / read) to TerminalPane; every other tool is unchanged.
  */
-const ToolBlock: React.FC<ToolBlockProps> = (props) => {
+const ToolBlockBody: React.FC<ToolBlockProps> = (props) => {
     const [name, ...rest] = props.toolName.split('|');
     // A blocked command keeps the generic block (its security Alert), and a
     // shadow result that is not ok:true keeps the generic error rendering.
@@ -727,14 +731,33 @@ const ToolBlock: React.FC<ToolBlockProps> = (props) => {
         return <TerminalPane model={paneModel} isDarkMode={props.isDarkMode} verified={props.verified}
                              showLocalBadge={shadow.inPlay} />;
     }
+    // job_wait / shadow_wait in flight: the placeholder carries when the call
+    // began (utils/toolWaitTimer.ts).  The body stays the plain sentinel and
+    // the header shows the time waited so far.
+    const waitStart = parseWaitStart(name, props.content);
+    if (waitStart !== null) {
+        return <GenericToolBlock {...props} content={RUNNING_SENTINEL}
+                                 headerExtra={<ToolWaitElapsed startMs={waitStart} />} />;
+    }
     return <GenericToolBlock {...props} />;
 };
+
+/**
+ * Every tool block, whatever draws it, inside one element marked
+ * data-tool-block: the browser-print PDF export removes these when tool
+ * calls are excluded (utils/pdfExport.ts).  display: contents, so the
+ * wrapper has no box and the block lays out as before.
+ */
+const ToolBlock: React.FC<ToolBlockProps> = (props) => (
+    <div data-tool-block="" style={{ display: 'contents' }}><ToolBlockBody {...props} /></div>
+);
 export { ToolBlock };
 
 const GenericToolBlock: React.FC<ToolBlockProps> = ({
     toolName, content, isDarkMode, toolInput, onOpenShellConfig,
     verified: verifiedProp,
-    verificationError: verificationErrorProp
+    verificationError: verificationErrorProp,
+    headerExtra
 }) => {
     const [isExpanded, setIsExpanded] = useState(false);
     const { ansiToHtml, containsAnsi } = useMemo(() => require('../utils/ansiToHtml'), []);
@@ -1340,6 +1363,7 @@ const GenericToolBlock: React.FC<ToolBlockProps> = ({
                     <span>{verified === true && '🔐 '}{getToolSummary()}
                         {headerFilePath && <FileDragChip path={headerFilePath} isDarkMode={isDarkMode} />}</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {headerExtra}
                         {shouldShowCollapsed && (
                             <div style={{
                                 marginLeft: 'auto',

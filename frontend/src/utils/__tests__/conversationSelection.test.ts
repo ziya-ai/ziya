@@ -19,6 +19,8 @@ import {
     rememberOverlayChecked, requestSelection, resetSelectionStateForTests, sameSet,
     selectionVersion, setSelectionPaused, setSynced, shownFor, startOverlay,
     subscribeSelection, syncedSelection,
+    beginScopeEdit, currentScope, editScopeNow, NO_SCOPES, scopeOrigins, setEditScope,
+    setScopeInfo, takeTabRequest, requestTabAfterLoad, turnFiles,
 } from '../conversationSelection';
 
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
@@ -108,6 +110,8 @@ describe('what the tree shows on switching conversation', () => {
         selection,
         record: record.map(([p, owner]) => ({ path: p, owner })),
         shown: [...(selection ?? []), ...record.map(([p]) => p).filter(p => !(selection ?? []).includes(p))],
+        scopes: NO_SCOPES,
+        excluded: [] as string[],
     });
 
     it('a conversation with a stored selection shows its own files, not the tab\'s', () => {
@@ -135,7 +139,7 @@ describe('what the tree shows on switching conversation', () => {
 describe('wiring', () => {
     it('chatApi puts the selection on the turn, and not on a background turn', () => {
         const api = read('apis/chatApi.ts');
-        expect(api).toContain("import { requestSelection } from '../utils/conversationSelection';");
+        expect(api).toContain("import { requestSelection, turnFiles } from '../utils/conversationSelection';");
         expect(api).toMatch(/const selection = background \? null : requestSelection\(conversationId, checkedItems\);/);
         const payload = api.slice(api.indexOf('const payload = {'));
         expect(payload.slice(0, payload.indexOf('};'))).toContain('...(selection ? { selection } : {})');
@@ -151,9 +155,24 @@ describe('wiring', () => {
         expect(at).toBeLessThan(close);
     });
 
-    it('the context bar renders the overlay chip for the conversation on screen', () => {
-        const bar = read('components/ActiveContextBar.tsx');
-        expect(bar).toContain('<ContextOverlayChip conversationId={activeChat?.currentConversationId ?? null}');
+    it('the scope menu is in the file explorer, not the context bar', () => {
+        expect(read('components/ActiveContextBar.tsx')).not.toContain('ContextOverlayChip');
+        const explorer = read('components/MUIFileExplorer.tsx');
+        expect(explorer).toContain('<FileScopeMenu />');
+        expect(explorer).toContain('const scopeOrigins = useScopeOrigins();');
+        expect(explorer).toContain('scopeOrigins[String(node.key)]');
+    });
+
+    it('a turn sent while a folder or project list is in the tree carries the conversation\'s files', () => {
+        expect(read('apis/chatApi.ts')).toContain('files: turnFiles(conversationId, checkedItems),');
+    });
+
+    it('the sync loads and saves the list of the scope being edited', () => {
+        const sync = read('components/ConversationSelectionSync.tsx');
+        expect(sync).toContain('beginScopeEdit(own, list)');
+        expect(sync).toContain('saveScopeFiles(projectId, cid, edited, cur)');
+        // The conversation's own selection is not saved from a folder's list.
+        expect(sync).toContain("editScopeNow() !== 'conversation'");
     });
 
     it('the sync loads on conversation change and saves only what the user changed', () => {
@@ -164,5 +183,61 @@ describe('wiring', () => {
         // Bound only after the load, so a send during it is not taken as
         // this conversation's selection.
         expect(sync.indexOf('bindSelection(null)')).toBeLessThan(sync.indexOf('bindSelection(cid, '));
+    });
+});
+
+describe('scopes: Tab, Conversation, Folder, Project', () => {
+    const scopes = { project: ['base.py'], folder: ['f.md', 'up.md'], folderOwn: ['f.md'], folderId: 'g1', folderName: 'Handoff' };
+
+    it('the scope is Conversation unless the tab has changes of its own', () => {
+        bindSelection('A', ['a.py']);
+        expect(currentScope('A')).toBe('conversation');
+        startOverlay('A', ['a.py']);
+        expect(currentScope('A')).toBe('tab');
+        expect(currentScope('B')).toBe('conversation');
+    });
+
+    it('while a folder list is in the tree, a send carries the conversation\'s own files', () => {
+        bindSelection('A', ['mine.py', 'f.md']);
+        // Control: at Conversation the tree is what is sent.
+        expect(turnFiles('A', ['mine.py', 'f.md'])).toEqual(['mine.py', 'f.md']);
+        setEditScope('folder');
+        beginScopeEdit(['mine.py'], ['f.md']);
+        expect(editScopeNow()).toBe('folder');
+        expect(turnFiles('A', ['f.md', 'new-folder-file.md'])).toEqual(['mine.py']);
+        expect(requestSelection('A', ['f.md', 'new-folder-file.md'])).toEqual({
+            conversation_id: 'A', files: ['mine.py'], removed: [],
+        });
+        // Another conversation's send from this tab is untouched.
+        expect(turnFiles('B', ['x.py'])).toEqual(['x.py']);
+    });
+
+    it('badges: where a checked file comes from, at Conversation and Tab only', () => {
+        bindSelection('A', []);
+        setScopeInfo(scopes);
+        expect(scopeOrigins('A', ['base.py', 'f.md', 'up.md', 'mine.py'])).toEqual({
+            'base.py': 'project', 'f.md': 'folder', 'up.md': 'folder',
+        });
+        startOverlay('A', ['base.py']);
+        expect(scopeOrigins('A', ['base.py', 'scratch.md'])['scratch.md']).toBe('tab');
+        endOverlay('A');
+        setEditScope('project');
+        expect(scopeOrigins('A', ['base.py'])).toEqual({});
+        expect(scopeOrigins('B', ['base.py'])).toEqual({});
+    });
+
+    it('a new conversation in a folder with files starts from them, not from the tab', () => {
+        const v = { selection: null, record: [], shown: [], scopes, excluded: ['up.md'] };
+        expect(shownFor(v, ['tab.py'])).toEqual(['base.py', 'f.md']);
+        // Control: a folder with no files keeps the tab's.
+        const bare = { ...v, scopes: { ...scopes, folder: [], folderOwn: [] }, excluded: [] };
+        expect(shownFor(bare, ['tab.py'])).toEqual(['tab.py', 'base.py']);
+    });
+
+    it('Tab asked for from a folder list waits for the conversation\'s files', () => {
+        expect(takeTabRequest()).toBe(false);
+        requestTabAfterLoad();
+        expect(takeTabRequest()).toBe(true);
+        expect(takeTabRequest()).toBe(false);
     });
 });

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Modal, Radio, Button, message, Space, Typography, Divider, Progress, Switch, Segmented, InputNumber, Select } from 'antd';
-import { CopyOutlined, DownloadOutlined, GithubOutlined, CloudOutlined, FileTextOutlined, LinkOutlined, PictureOutlined, CheckCircleOutlined, FilePdfOutlined, MessageOutlined, FilterOutlined, EyeOutlined } from '@ant-design/icons';
+import { CopyOutlined, DownloadOutlined, GithubOutlined, CloudOutlined, FileTextOutlined, LinkOutlined, PictureOutlined, CheckCircleOutlined, FilePdfOutlined, MessageOutlined, FilterOutlined, EyeOutlined, ToolOutlined } from '@ant-design/icons';
 import { useActiveChat } from '../context/ActiveChatContext';
 import { useStreamedContentRef } from '../context/StreamedContentContext';
 import { useTheme } from '../context/ThemeContext';
@@ -19,6 +19,7 @@ import { hydrateConversationMessages } from '../utils/conversationHydration';
 import { useResolvedModelPin } from '../hooks/useResolvedModelPin';
 import type { Message } from '../utils/types';
 import { resolveThinkingMarkersInMessages } from '../utils/thinkingBlocks';
+import { stripToolBlocksFromMessages } from '../utils/stripToolBlocks';
 
 const { Text, Paragraph } = Typography;
 
@@ -58,6 +59,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
     const [roundLimit, setRoundLimit] = useState<number | null>(null); // null = all rounds
     const [includeHuman, setIncludeHuman] = useState(true);
     const [includeCollapsed, setIncludeCollapsed] = useState(true);
+    const [includeTools, setIncludeTools] = useState(true);
     const [availableTargets, setAvailableTargets] = useState<any[]>([
         {
             id: 'public',
@@ -124,6 +126,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
             setRoundLimit(null);
             setIncludeHuman(true);
             setIncludeCollapsed(true);
+            setIncludeTools(true);
         } else {
             loadExportTargets();
         }
@@ -147,10 +150,16 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
     // shape the exporter uses for legacy thinking fences, so the
     // includeCollapsed filter below (and the server's) governs them too.
     // A conversation loaded from IDB has no live blocks; its markers drop.
+    //
+    // With includeTools off, tool calls and their output are removed here
+    // too, so no route (markdown, HTML, PDF) is sent them.
     const exportMessages = React.useMemo(
-        () => resolveThinkingMarkersInMessages(currentMessages, streamedRef.current.reasoningContentMap),
+        () => {
+            const resolved = resolveThinkingMarkersInMessages(currentMessages, streamedRef.current.reasoningContentMap);
+            return includeTools ? resolved : stripToolBlocksFromMessages(resolved);
+        },
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [currentMessages, visible],
+        [currentMessages, visible, includeTools],
     );
 
     /**
@@ -243,6 +252,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                     roundLimit,
                     includeHuman,
                     includeCollapsed,
+                    includeTools,
                     onProgress,
                 });
                 message.info('Server PDF renderer unavailable; used the browser print dialog.');
@@ -562,7 +572,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
         setExportedContent(null);
         setPasteUrl(null);
         setHtmlExportMeta(null);
-    }, [exportMode, format, embedImages, target, roundLimit, includeHuman, includeCollapsed]);
+    }, [exportMode, format, embedImages, target, roundLimit, includeHuman, includeCollapsed, includeTools]);
 
     const renderOptions = () => (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -629,7 +639,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                 </div>
 
                 {/* Include collapsed content */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 10 }}>
                     <EyeOutlined style={{ fontSize: 14, color: '#8c8c8c' }} />
                     <div style={{ flex: 1 }}>
                         <Text style={{ fontSize: 13 }}>Include collapsed sections</Text>
@@ -640,6 +650,21 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                         </div>
                     </div>
                     <Switch size="small" checked={includeCollapsed} onChange={setIncludeCollapsed} />
+                </div>
+
+                {/* Include tool calls */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <ToolOutlined style={{ fontSize: 14, color: '#8c8c8c' }} />
+                    <div style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13 }}>Include tool calls</Text>
+                        <div style={{ fontSize: 11, color: '#8c8c8c' }}>
+                            {includeTools
+                                ? 'Tool calls and their output are exported'
+                                : 'Tool calls and their output are left out — prose, code and diffs only'}
+                        </div>
+                    </div>
+                    <Switch size="small" checked={includeTools} onChange={setIncludeTools}
+                            data-testid="export-include-tools" />
                 </div>
             </div>
 
@@ -849,6 +874,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                         {' '}with formatting, code blocks, diffs,
                         {embedImages ? ' embedded rendered visualizations,' : ' visualization source code,'}
                         {!includeCollapsed && ' excluding collapsed sections,'}
+                        {!includeTools && ' excluding tool calls,'}
                         {' '}and metadata footer.
                     </Paragraph>
                 </>

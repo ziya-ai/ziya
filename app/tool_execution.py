@@ -194,6 +194,9 @@ async def execute_single_tool(ctx: ToolExecContext) -> AsyncGenerator[Dict[str, 
         'type': 'tool_start',
         'tool_id': ctx.tool_id,
         'tool_name': ctx.tool_name,
+        # Wall clock, epoch seconds: a replayed frame (reload, rejoin) still
+        # says when the call began, so an elapsed timer does not restart.
+        'started_at': time.time(),
         'display_header': executor._get_tool_header(ctx.tool_name, ctx.args),
         'args': ctx.args,
         'syntax': executor._infer_syntax_hint(ctx.tool_name, ctx.args),

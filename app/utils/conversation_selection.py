@@ -100,9 +100,23 @@ def _apply_removed(chat: Dict[str, Any], removed: Iterable[str]) -> bool:
     return changed
 
 
-def store(chat: Dict[str, Any], files: Iterable[str], removed: Iterable[str] = ()) -> bool:
-    """Set the conversation's selection in ``chat``.  True when it changed."""
+def store(chat: Dict[str, Any], files: Iterable[str], removed: Iterable[str] = (),
+          scopes: Optional[Dict[str, Any]] = None) -> bool:
+    """Set the conversation's selection in ``chat``.  True when it changed.
+
+    ``scopes`` (``context_scopes.scopes_for``): files the conversation's
+    folder or the project gives it are not stored as its own; unchecking
+    one leaves it out of this conversation, checking it again brings it
+    back (app/utils/context_scopes.py).
+    """
+    files = _strs(list(files))
+    removed = _strs(list(removed))
     changed = _apply_removed(chat, removed)
+    if scopes:
+        from app.utils import context_scopes
+        changed = context_scopes.note_selection(chat, scopes, files, removed) or changed
+        given = set(context_scopes.scope_paths(scopes))
+        files = [p for p in files if p not in given]
     new = _clean(chat, files)
     if new != get_selection(chat):
         chat[FIELD] = new
@@ -110,14 +124,26 @@ def store(chat: Dict[str, Any], files: Iterable[str], removed: Iterable[str] = (
     return changed
 
 
-def view(chat: Dict[str, Any]) -> Dict[str, Any]:
+def view(chat: Dict[str, Any], scopes: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """``selection`` (None when never stored), ``record`` (the record's
-    files with owners) and ``shown``: what a file tree checks."""
+    files with owners), ``scopes`` (what the folder and the project give
+    it), ``excluded`` (those it leaves out) and ``shown``: what a file tree
+    checks."""
+    from app.utils import context_scopes
+    scopes = scopes or {"project": [], "folder": [], "folderOwn": [],
+                        "folderId": None, "folderName": None}
     selection = get_selection(chat)
     record = _record_owners(chat)
     shown = list(selection or [])
     shown += [r["path"] for r in record if r["path"] not in shown]
-    return {"selection": selection, "record": record, "shown": shown}
+    shown += [p for p in context_scopes.effective(chat, scopes) if p not in shown]
+    return {"selection": selection, "record": record, "shown": shown,
+            "scopes": scopes, "excluded": context_scopes.excluded(chat)}
+
+
+def _scopes(storage: Any, chat: Dict[str, Any]) -> Dict[str, Any]:
+    from app.utils import context_scopes
+    return context_scopes.scopes_for(storage, chat)
 
 
 def _save(storage: Any, chat_file: Any, chat: Dict[str, Any],
@@ -137,7 +163,7 @@ def read_selection(conversation_id: Optional[str],
     try:
         from app.utils.chat_context_files import _open_record
         opened = _open_record(conversation_id, project_root)
-        return None if opened is None else view(opened[2])
+        return None if opened is None else view(opened[2], _scopes(opened[0], opened[2]))
     except Exception as e:  # noqa: BLE001
         logger.debug(f"conversation_selection: read failed: {e}")
         return None
@@ -153,12 +179,29 @@ def write_selection(conversation_id: Optional[str], project_root: Optional[str],
             return None
         storage, chat_file, chat = opened
         before = record_fields(chat)
-        if store(chat, files, removed):
+        scopes = _scopes(storage, chat)
+        if store(chat, files, removed, scopes):
             _save(storage, chat_file, chat, before)
-        return view(chat)
+        return view(chat, scopes)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"conversation_selection: write failed: {e}")
         return None
+
+
+def write_scope_files(conversation_id: Optional[str], project_root: Optional[str],
+                      scope: str, files: Iterable[str]) -> Optional[Dict[str, Any]]:
+    """Replace the files of the conversation's folder (``scope="folder"``)
+    or of the project.  Returns the conversation's view; None when it has
+    no record.  Raises ValueError for a bad scope or an unfiled conversation."""
+    from app.utils import context_scopes
+    from app.utils.chat_context_files import _open_record
+    opened = _open_record(conversation_id, project_root)
+    if opened is None:
+        return None
+    storage, _chat_file, chat = opened
+    context_scopes.set_files(storage, scope, files,
+                             context_scopes.scopes_for(storage, chat)["folderId"])
+    return view(chat, _scopes(storage, chat))
 
 
 def turn_overlay_removed(conversation_id: Optional[str]) -> List[str]:
@@ -188,36 +231,45 @@ def resolve_turn_files(conversation_id: Optional[str], request_files: Any,
         storage, chat_file, chat = opened
         before = record_fields(chat)
         stored = get_selection(chat)
+        # What the conversation's folder and the project give it, resolved
+        # now (app/utils/context_scopes.py).  Added to whatever the turn is
+        # built from; read again after a store, which may change what this
+        # conversation leaves out.
+        from app.utils import context_scopes
+        scopes = context_scopes.scopes_for(storage, chat)
+
+        def with_scopes(base: List[str]) -> List[str]:
+            return base + [p for p in context_scopes.effective(chat, scopes) if p not in base]
 
         if unattended:
             if stored is not None:
-                return stored
+                return with_scopes(stored)
             if files:
-                return files
+                return with_scopes(files)
             from app.utils.chat_spawn import turn_files
-            return turn_files(conversation_id)       # what a window last sent
+            return with_scopes(turn_files(conversation_id))   # what a window last sent
 
         sel = cfg.get("selection")
         if isinstance(sel, dict) and sel.get("conversation_id") == conversation_id:
             overlay = sel.get("overlay") if isinstance(sel.get("overlay"), dict) else None
             changed = store(chat, _strs(sel.get("files")),
-                            [] if overlay else _strs(sel.get("removed")))
+                            [] if overlay else _strs(sel.get("removed")), scopes)
             if overlay and _strs(overlay.get("remove")):
                 _turn_overlay_removed[conversation_id] = _strs(overlay.get("remove"))
             if changed:
                 _save(storage, chat_file, chat, before)
-            return files                              # what that window shows
+            return with_scopes(files)                 # what that window shows
 
         if stored is not None:
             if files != stored:
                 logger.info(f"📎 SELECTION: {conversation_id[:8]} built from its own "
                             f"{len(stored)} selected file(s), not the sending window's {len(files)}")
-            return stored
-        if store(chat, files):                        # first turn: adopt
+            return with_scopes(stored)
+        if store(chat, files, (), scopes):            # first turn: adopt
             _save(storage, chat_file, chat, before)
             logger.info(f"📎 SELECTION: {conversation_id[:8]} adopted {len(files)} "
                         "file(s) from the sending window as its selection")
-        return files
+        return with_scopes(files)
     except Exception as e:  # noqa: BLE001 -- the turn goes ahead with what it carried
         logger.warning(f"conversation_selection: resolve failed (non-fatal): {e}")
         return files

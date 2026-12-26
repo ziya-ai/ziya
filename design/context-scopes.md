@@ -383,6 +383,48 @@ browser has been run.
   the tree; unchecking a file the budget set aside while the window is
   open (it stays visibly checked until the conversation is reopened).
 
+### Step 5: scopes in the file tree (2026-12-25)
+
+Replaces the "Interface" section above and the context-bar link of step 4.
+Server side built and tested (`app/utils/context_scopes.py`,
+`tests/test_context_scopes.py`); the route, the bulk-sync guard and the
+frontend are diffs in the conversation of that date and have not been run
+in a browser.
+
+- **One button in the Files tab's row: "Files for: Conversation ▾".** Four
+  scopes, named by noun (decided 2026-12-25, after "Try files in this
+  window only", "Use different files in this window", "This window's own
+  files" and an always-visible four-way selector were each rejected):
+  **Tab** (this browser tab only, not saved; step 4's overlay),
+  **Conversation** (default), **Folder**, **Project**. Each has one line of
+  explanation in the open menu.
+- **Folder and Project** edit a list: while one is selected the tree shows
+  that list and a check adds to it. Lists live in
+  `<project>/context_scopes.json`. A conversation gets the project's list
+  and those of its folder and every folder above it, resolved in
+  `resolve_turn_files` on every turn, whoever sends it. Folder editing
+  changes the nearest folder's list.
+- **At Conversation**, a checked folder or project file carries a badge
+  (`folder`, `project`; `tab` for a Tab-scope addition). Unchecking it
+  records it in `_scopeExcludedFiles` on that conversation; checking it
+  again clears that. Folder and project files are never stored in
+  `_selectedFiles`.
+- **A turn sent while a folder or project list is in the tree** carries the
+  conversation's own files, not the list.
+- **A conversation with no stored selection in a folder that has files**
+  starts from the folder's and project's files and does not take the
+  tab's. (The rule decided earlier was "created in a folder's context";
+  this is the form that can be detected.)
+- **Leaving Tab with changes** is by "Save tab files to conversation" or
+  "Discard tab changes" in the menu; the other scopes are disabled until
+  one is chosen.
+- Folder and project files are user files to the budget: never set aside.
+  There is no size limit on a list beyond 2,000 paths.
+- Not built: URLs and other non-file items at folder or project scope;
+  the peer and set-aside counts in the UI; removing a deleted folder's
+  list; a file the conversation writes while a folder list is in the tree
+  is checked by the backend sync and so joins that list.
+
 ## Tests
 
 - A child's record holds no file with owner `user` that the user did not

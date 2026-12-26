@@ -10,7 +10,6 @@ import { placementForLegacySkill } from '../utils/benchMigration';
 import type { Layer, PlacementState } from '../utils/activation';
 import { CloseOutlined } from '@ant-design/icons';
 import { ReferencesLine } from './ReferencesLine';
-import { ContextOverlayChip } from './ContextOverlayChip';
 
 /**
  * Always-on skill pills shown before the rest stack behind a "+N skills"
@@ -215,8 +214,6 @@ export const ActiveContextBar: React.FC = () => {
   const referencesLine = (
     <>
       <ReferencesLine projectId={projectId} conversationId={activeChat?.currentConversationId ?? null}
-        text={t.lineText} accent={t.accent} muted={t.chipBorder} />
-      <ContextOverlayChip conversationId={activeChat?.currentConversationId ?? null}
         text={t.lineText} accent={t.accent} muted={t.chipBorder} />
     </>
   );

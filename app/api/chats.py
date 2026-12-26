@@ -623,7 +623,8 @@ def bulk_sync_chats(project_id: str, data: ChatBulkSync):
                                 '_modelRemovedFiles', '_inheritedFiles',
                                 '_contextHandles', '_fileTouches', '_inheritedRank',
                                 '_selectedFiles', 'additionalFiles',
-                                '_modelAddedFiles', '_autoAddedFiles', '_autoTrackedFiles'):
+                                '_modelAddedFiles', '_autoAddedFiles', '_autoTrackedFiles',
+                                '_scopeExcludedFiles'):
                         if raw.get(_sk) is not None:
                             merged[_sk] = raw[_sk]
                         else:
@@ -929,6 +930,27 @@ def put_chat_selection(project_id: str, chat_id: str, data: SelectionUpdate):
     the user unchecked, which also leave the conversation's record."""
     from ..utils.conversation_selection import write_selection
     out = write_selection(chat_id, _project_root_for(project_id), data.files, data.removed)
+    if out is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return out
+
+
+class ScopeFilesUpdate(BaseModel):
+    scope: str
+    files: List[str] = []
+
+
+@router.put("/api/v1/projects/{project_id}/chats/{chat_id}/scope-files")
+def put_chat_scope_files(project_id: str, chat_id: str, data: ScopeFilesUpdate):
+    """Replace the files of the conversation's folder (``scope: "folder"``)
+    or of the project (``"project"``): every conversation under it gets
+    them on its next turn (app/utils/context_scopes.py).  Returns the
+    conversation's selection view."""
+    from ..utils.conversation_selection import write_scope_files
+    try:
+        out = write_scope_files(chat_id, _project_root_for(project_id), data.scope, data.files)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if out is None:
         raise HTTPException(status_code=404, detail="Chat not found")
     return out

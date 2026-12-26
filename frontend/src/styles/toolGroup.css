@@ -3,10 +3,16 @@
  * block sets margin: 16px 0 inline for standalone use; inside the container
  * that doubles up against the header and between rows, so tighten it.
  * !important is required to beat the inline style.
+ *
+ * A tool block sits inside a boxless [data-tool-block] wrapper
+ * (MarkdownRenderer's ToolBlock), so each rule also reaches through it.
  */
-.tool-group-body > :not(.tool-group-rail) {
+.tool-group-body > :not(.tool-group-rail),
+.tool-group-body > [data-tool-block] > * {
     margin-top: 6px !important;
     margin-bottom: 6px !important;
 }
-.tool-group-body > .tool-group-rail + * { margin-top: 0 !important; }
-.tool-group-body > :last-child { margin-bottom: 0 !important; }
+.tool-group-body > .tool-group-rail + *,
+.tool-group-body > .tool-group-rail + [data-tool-block] > * { margin-top: 0 !important; }
+.tool-group-body > :last-child,
+.tool-group-body > [data-tool-block]:last-child > * { margin-bottom: 0 !important; }
