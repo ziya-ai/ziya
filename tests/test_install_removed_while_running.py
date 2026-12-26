@@ -127,6 +127,24 @@ def test_orchestrator_tls_drop_still_retried():
 #    "No module named 'app.utils.provider_error_chunks'" after an upgrade,
 #    because that module was imported lazily in this branch) ─────────────
 
+def test_the_turn_loop_is_loaded_with_the_executor():
+    """The loop and its phases live in app/agents/turn_loop/ and import
+    provider_error_chunks (and more) themselves.  They must be loaded when
+    the executor is, not at the first turn: loaded lazily, a server whose
+    installation was replaced before its first turn could not run one.
+    Checked in a fresh interpreter, where nothing else has imported them."""
+    import os
+    import subprocess
+    code = ("import sys, app.streaming_tool_executor\n"
+            "want = ['loop', 'begin', 'iteration', 'stream', 'stream_error', 'stream_tool_call',"
+            " 'tools', 'accounting', 'outcome', 'recovery', 'end']\n"
+            "missing = [m for m in want if 'app.agents.turn_loop.' + m not in sys.modules]\n"
+            "print('MISSING', missing)\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), timeout=120)
+    assert "MISSING []" in out.stdout, (out.stdout[-300:], out.stderr[-600:])
+
+
 def test_provider_error_chunks_imported_at_module_level():
     import app.streaming_tool_executor as ste
     tree = ast.parse(inspect.getsource(ste))

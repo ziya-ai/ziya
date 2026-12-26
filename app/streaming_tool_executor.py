@@ -3865,3 +3865,12 @@ class StreamingToolExecutor:
         
         except (OSError, RuntimeError, asyncio.TimeoutError, ValueError) as e:
             logger.error(f"🔄 CONTINUATION: Error in continuation: {e}")
+
+
+# The turn loop and its phases (app/agents/turn_loop/) are loaded with this
+# module, not at the first turn: a server whose installation is replaced
+# before its first turn could otherwise not load them.  The import is here,
+# at the end, because those modules import names this module defines; the
+# plain ``import`` form also works when one of them is what started loading
+# this module.
+import app.agents.turn_loop.loop  # noqa: E402,F401
