@@ -184,7 +184,7 @@ export function useBench({ projectId, conversationId, legacy }: UseBenchArgs) {
     // the view is untouched; a publisher grant changes its siblings' details
     // too, so the whole detail cache is dropped rather than one entry.
     const setUpdatePolicy = useCallback(async (
-        server: string, policy: 'ask' | 'follow', scope: 'server' | 'publisher' = 'server',
+        server: string, policy: 'ask' | 'wording' | 'follow', scope: 'server' | 'publisher' = 'server',
     ): Promise<BenchItemDetail> => {
         if (!projectId) throw new Error('no project');
         const d = await setBenchUpdatePolicy(projectId, server, policy, scope);

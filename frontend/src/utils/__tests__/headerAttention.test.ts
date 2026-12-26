@@ -176,3 +176,39 @@ describe('wiring: App.tsx mounts the indicator on the Bench and Task Cards butto
         expect(closes.length).toBeGreaterThanOrEqual(3);
     });
 });
+
+describe('deriveMcpAttention: tool-definition updates', () => {
+    const accepted = { state: 'accepted', detail: 'fetch (parameter wording)', policy: 'wording' };
+
+    it('an update approved by policy is INFO, naming the server and what changed', () => {
+        const a = deriveMcpAttention({
+            ...mcpBase,
+            servers: { fetch: { connected: true, quarantined: false, definition_change: accepted },
+                       shell: { connected: true } },
+        });
+        expect(a.level).toBe('info');
+        expect(a.reasons).toHaveLength(1);
+        expect(a.reasons[0]).toMatch(/fetch/);
+        expect(a.reasons[0]).toMatch(/parameter wording/);
+        expect(a.reasons[0]).toMatch(/approved for you/);
+        expect(a.reasons[0]).not.toMatch(/shell/);
+    });
+
+    it('a held server says what changed and why it was held, and stays a WARNING', () => {
+        const a = deriveMcpAttention({
+            ...mcpBase,
+            servers: { fetch: { connected: true, quarantined: true, definition_change: {
+                state: 'held', detail: 'fetch (parameters)', reason: 'the update changes more than wording' } } },
+        });
+        expect(a.level).toBe('warning');
+        expect(a.reasons).toHaveLength(1);                       // not also reported as an approved update
+        expect(a.reasons[0]).toMatch(/fetch \(parameters\)/);
+        expect(a.reasons[0]).toMatch(/more than wording/);
+        expect(a.reasons[0]).toMatch(/Re-authorize/);
+    });
+
+    it('a held server without a recorded change keeps the plain message', () => {
+        const a = deriveMcpAttention({ ...mcpBase, servers: { fetch: { connected: true, quarantined: true } } });
+        expect(a.reasons[0]).toMatch(/Tool definitions changed for fetch/);
+    });
+});

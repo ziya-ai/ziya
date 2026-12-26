@@ -67,14 +67,37 @@ export function deriveMcpAttention(status: any): Attention {
         reasons.push(`${plural(advisory, 'warning', 'warnings')} in your MCP config`);
     }
 
-    const quarantined = Object.entries(status.servers || {})
-        .filter(([, s]: [string, any]) => s?.quarantined)
-        .map(([name]) => name);
-    if (quarantined.length > 0) {
-        level = maxLevel(level, 'warning');
+    // definition_change (app/mcp/manager.py get_server_status): what the last
+    // connect did about changed tool definitions.
+    const servers: [string, any][] = Object.entries(status.servers || {});
+    const approve = 'open the Bench, select the server\'s card and click Re-authorize to accept them';
+    const held = servers.filter(([, s]) => s?.quarantined);
+    const heldPlain: string[] = [];
+    for (const [name, s] of held) {
+        const note = s.definition_change;
+        if (note?.state === 'held' && note.detail) {
+            reasons.push(
+                `Tool definitions changed for ${name}: ${note.detail}.` +
+                (note.reason ? ` Held because ${note.reason}.` : '') + ` To accept them, ${approve}`,
+            );
+        } else {
+            heldPlain.push(name);
+        }
+    }
+    if (held.length > 0) level = maxLevel(level, 'warning');
+    if (heldPlain.length > 0) {
+        reasons.push(`Tool definitions changed for ${heldPlain.join(', ')} — ${approve}`);
+    }
+
+    // An update approved under the server's own setting: nothing is waiting
+    // on the user, but the definitions in use are not the ones they last saw.
+    const approved = servers.filter(([, s]) => !s?.quarantined && s?.definition_change?.state === 'accepted');
+    if (approved.length > 0) {
+        level = maxLevel(level, 'info');
         reasons.push(
-            `Tool definitions changed for ${quarantined.join(', ')} — ` +
-            'open the Bench, select the server\'s card and click Re-authorize to accept them',
+            approved.map(([name, s]) =>
+                `Tool definitions for ${name} were updated and approved for you (${s.definition_change.detail})`,
+            ).join('; '),
         );
     }
 

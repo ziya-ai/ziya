@@ -40,7 +40,7 @@ export interface CapabilityDetailProps {
     /** Lift the server's rug-pull quarantine; the verdict may be a refusal with an override offered. */
     onReauthorize?: (server: string, force?: boolean) => Promise<ReauthorizeResult>;
     /** What a later definition change does: ask (hold) or follow (accept if it scans clean). */
-    onUpdatePolicy?: (server: string, policy: 'ask' | 'follow', scope?: 'server' | 'publisher') => Promise<BenchItemDetail>;
+    onUpdatePolicy?: (server: string, policy: 'ask' | 'wording' | 'follow', scope?: 'server' | 'publisher') => Promise<BenchItemDetail>;
     /** Edit a custom skill's text, by the Skill.id the detail names. */
     onUpdateSkill?: (skillId: string, draft: SkillDraft) => Promise<void>;
     /** Delete a custom skill; the drawer closes on success. */
@@ -117,7 +117,7 @@ export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ item, onClos
     const gate = (d ? d.gate : (item.health?.gate as { state?: string; reason?: string } | null | undefined)) ?? null;
     const updates = d?.updates ?? null;
     const changes = updates?.changes;
-    const setPolicy = (policy: 'ask' | 'follow', scope: 'server' | 'publisher') =>
+    const setPolicy = (policy: 'ask' | 'wording' | 'follow', scope: 'server' | 'publisher') =>
         onUpdatePolicy?.(item.name, policy, scope)
             .then(setD, e => setNotice(`Could not change the update policy: ${String((e as Error)?.message ?? e)}`));
     // ``follow``: accept this change and stop asking about later ones.  The
@@ -235,6 +235,14 @@ export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ item, onClos
                                checked={updates.policy === 'ask'} onChange={() => void setPolicy('ask', 'server')} />
                         {' '}<b>Turn it off until I approve</b>
                         <div style={{ ...muted, margin: '0 0 4px 18px' }}>Its tools stop working after every update until you click Approve.</div>
+                    </label>
+                    <label style={{ display: 'block', cursor: 'pointer' }}>
+                        <input type="radio" name={`updates-${item.key}`} data-testid="update-policy-wording"
+                               checked={updates.policy === 'wording'} onChange={() => void setPolicy('wording', 'server')} />
+                        {' '}<b>Keep it working when only wording changes</b>
+                        <div style={{ ...muted, margin: '0 0 4px 18px' }}>
+                            Reworded descriptions are approved for you. A new tool, or a new or changed parameter, still turns it off.
+                        </div>
                     </label>
                     <label style={{ display: 'block', cursor: 'pointer' }}>
                         <input type="radio" name={`updates-${item.key}`} data-testid="update-policy-follow"

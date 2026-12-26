@@ -114,13 +114,20 @@ At connection time, each MCP server's tool definitions (names, descriptions, sch
 | Setting | What an update does |
 |---|---|
 | **Turn it off until I approve** (default) | The server is quarantined until you approve the new definitions. |
+| **Keep it working when only wording changes** | An update that only rewords descriptions is approved for you and recorded: no tool added or removed, and every parameter's name, type, default and constraints as approved. The new text, parameter descriptions included, is scanned, and a match quarantines the server. Any other update quarantines it. Set per server only. |
 | **Keep it working** | The update is approved for you and recorded. If a tool the update adds or changes matches an injection pattern, the server is quarantined as above. |
+
+The wording setting compares parameter shapes, which snapshots written before it existed do not hold. Such a snapshot is completed the next time the server connects unchanged; a server that is already held has to be approved once first.
+
+A description is text the model reads, so rewording is not harmless by nature: the wording setting relies on the injection scan for the new text, as *Keep it working* does, and differs from it in refusing new tools and new or changed parameters.
 
 *Keep it working* can be set for one server or, for a server installed from a registry, for every server installed from that registry (the `registry_provider` recorded in `mcp_config.json` at install time). That is provenance, not a verified identity: MCP has no signed publisher. A per-server choice is tied to the command that starts the server; if the entry is pointed at a different command, the server goes back to asking. The choices are stored in `~/.ziya/mcp_update_policy.json`.
 
 This is narrower than `"trusted": true`, which also disables the injection scan. Prefer it for servers that update often.
 
 Every quarantine, approval and automatic approval is written to `~/.ziya/audit/security_<date>.jsonl` as `mcp_definitions_quarantined`, `mcp_definitions_reauthorized` or `mcp_definitions_followed`.
+
+**How you are told:** the console prints one line per update, naming the tools it touched (`fetch (parameter wording)`), whether it was approved or held, and for a held one the reason and where to approve it. The Bench button shows the same: orange with the change and the reason while a server is held, blue for an hour after an update was approved for you.
 
 **Not counted as a change:** a connect on which the server listed no tools (a failed or timed-out `tools/list`) records nothing and quarantines nothing. A server installed under a name the manager has not seen starts with no baseline, even if an earlier server used that name.
 

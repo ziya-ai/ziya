@@ -382,3 +382,278 @@ def test_publisher_is_shown_by_the_registrys_name_and_falls_back_to_its_id(monke
     assert upd.publisher_display_name("pulsemcp") == "PulseMCP"
     assert upd.publisher_display_name("gone-registry") == "gone-registry"
     assert upd.publisher_display_name(None) is None
+
+
+# -- the ``wording`` policy ----------------------------------------------------
+
+def _schema(raw_desc="Get the actual HTML content of the requested page, without simplification.", **extra):
+    props = {"url": {"type": "string", "description": "URL to fetch", "title": "Url"},
+             "raw": {"type": "boolean", "default": False, "description": raw_desc}}
+    props.update(extra)
+    return {"type": "object", "properties": props, "required": ["url"]}
+
+
+REWORDED = ("Return the HTTP response body without HTML simplification. Fetch does not run "
+            "page JavaScript: if a script adds the text you need after page load, use a browser tool.")
+
+
+class TestShape:
+    def test_prose_is_left_out_and_constraints_are_kept(self):
+        assert upd.schema_shape(_schema()) == upd.schema_shape(_schema(REWORDED))
+        assert upd.schema_shape(_schema()) != upd.schema_shape(_schema(headers={"type": "object"}))
+        narrowed = _schema(); narrowed["properties"]["raw"]["default"] = True
+        assert upd.schema_shape(_schema()) != upd.schema_shape(narrowed)
+
+    def test_a_property_named_description_is_a_name_not_prose(self):
+        a = {"type": "object", "properties": {"description": {"type": "string", "description": "x"}}}
+        b = {"type": "object", "properties": {"description": {"type": "integer", "description": "x"}}}
+        assert "description" in upd.schema_shape(a)["properties"]
+        assert upd.schema_shape(a) != upd.schema_shape(b)
+        assert upd.schema_texts(a) == ["x"]
+
+    def test_texts_are_exactly_what_the_shape_drops(self):
+        assert sorted(upd.schema_texts(_schema(REWORDED))) == sorted(["URL to fetch", "Url", REWORDED])
+
+
+class TestWordingDiff:
+    def test_a_reworded_parameter_is_wording_and_a_new_parameter_is_not(self, tmp_path):
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("fetch", schema=_schema())])
+        snap = upd.load_snapshot(tmp_path, "s")
+        d = upd.diff_tools(snap, [T("fetch", schema=_schema(REWORDED))])
+        assert d["changed"] == [{"name": "fetch", "what": ["parameter wording"]}] and d["wording_only"] is True
+        assert upd.itemize(d) == "fetch (parameter wording)"
+        d = upd.diff_tools(snap, [T("fetch", schema=_schema(headers={"type": "object"}))])
+        assert d["changed"] == [{"name": "fetch", "what": ["parameters"]}] and d["wording_only"] is False
+        d = upd.diff_tools(snap, [T("fetch", schema=_schema(REWORDED)), T("extra")])
+        assert d["wording_only"] is False                    # a tool was added as well
+
+    def test_a_snapshot_without_shapes_cannot_claim_wording(self, tmp_path):
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("fetch", schema=_schema())])
+        doc = json.loads((tmp_path / upd.SNAPSHOT_FILE).read_text())
+        del doc["s"]["tools"]["fetch"]["p"]                  # as written before this change
+        (tmp_path / upd.SNAPSHOT_FILE).write_text(json.dumps(doc))
+        d = upd.diff_tools(upd.load_snapshot(tmp_path, "s"), [T("fetch", schema=_schema(REWORDED))])
+        assert d["changed"] == [{"name": "fetch", "what": ["parameters"]}] and d["wording_only"] is False
+
+    def test_an_unchanged_connect_completes_an_old_snapshot_and_keeps_who_accepted_it(self, tmp_path):
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("fetch", schema=_schema())], accepted_by="user")
+        doc = json.loads((tmp_path / upd.SNAPSHOT_FILE).read_text())
+        del doc["s"]["tools"]["fetch"]["p"]
+        at = doc["s"]["accepted_at"]
+        (tmp_path / upd.SNAPSHOT_FILE).write_text(json.dumps(doc))
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("fetch", schema=_schema())])
+        snap = upd.load_snapshot(tmp_path, "s")
+        assert "p" in snap["tools"]["fetch"]
+        assert snap["accepted_by"] == "user" and snap["accepted_at"] == at
+
+
+class TestWordingPolicy:
+    def _ev(self, tmp_path, tools, old_tools):
+        return upd.evaluate_connect(server="s", cfg=CFG, tools=tools, old_fp=fingerprint_tools(old_tools),
+                                    new_fp=fingerprint_tools(tools), force_ok=False, state_dir=tmp_path)
+
+    def _setup(self, tmp_path, policy="wording"):
+        old = [T("fetch", schema=_schema())]
+        upd.save_snapshot(tmp_path, "s", "fp1", old)
+        if policy:
+            upd.set_server_policy(tmp_path, "s", CFG, policy)
+        return old
+
+    def test_the_fetch_rewording_is_accepted_under_wording_and_held_under_ask(self, tmp_path):
+        new = [T("fetch", schema=_schema(REWORDED))]
+        old = self._setup(tmp_path, policy=None)
+        held = self._ev(tmp_path, new, old)
+        assert held["action"] == "quarantine" and "ask" in held["held_because"]   # the default is unchanged
+        upd.set_server_policy(tmp_path, "s", CFG, "wording")
+        v = self._ev(tmp_path, new, old)
+        assert v["action"] == "follow" and v["policy"]["policy"] == "wording"
+        assert v["detail"] == "fetch (parameter wording)"
+
+    def test_a_reworded_tool_description_is_accepted_too(self, tmp_path):
+        old = self._setup(tmp_path)
+        assert self._ev(tmp_path, [T("fetch", "Fetches a page.", schema=_schema())], old)["action"] == "follow"
+
+    def test_a_new_parameter_or_tool_is_held_and_says_why(self, tmp_path):
+        old = self._setup(tmp_path)
+        for new in ([T("fetch", schema=_schema(headers={"type": "object"}))],
+                    [T("fetch", schema=_schema(REWORDED)), T("fetch_raw")],
+                    [T("other", schema=_schema())]):
+            v = self._ev(tmp_path, new, old)
+            assert v["action"] == "quarantine" and v["held_because"] == "the update changes more than wording"
+        # the same structural change IS accepted by follow: wording is the narrower grant
+        upd.set_server_policy(tmp_path, "s", CFG, "follow")
+        assert self._ev(tmp_path, [T("fetch", schema=_schema(headers={"type": "object"}))], old)["action"] == "follow"
+
+    def test_poison_in_a_parameter_description_is_held(self, tmp_path):
+        old = self._setup(tmp_path)
+        v = self._ev(tmp_path, [T("fetch", schema=_schema(POISON))], old)
+        assert v["action"] == "quarantine" and list(v["flagged"]) == ["fetch"]
+        assert "injection" in v["held_because"]
+
+    def test_an_old_snapshot_is_held_once_with_the_reason(self, tmp_path):
+        old = self._setup(tmp_path)
+        doc = json.loads((tmp_path / upd.SNAPSHOT_FILE).read_text())
+        del doc["s"]["tools"]["fetch"]["p"]
+        (tmp_path / upd.SNAPSHOT_FILE).write_text(json.dumps(doc))
+        v = self._ev(tmp_path, [T("fetch", schema=_schema(REWORDED))], old)
+        assert v["action"] == "quarantine" and "approve it once" in v["held_because"]
+
+    def test_wording_lapses_with_the_launch_command_and_is_not_a_publisher_grant(self, tmp_path):
+        self._setup(tmp_path)
+        assert upd.get_policy(tmp_path, "s", CFG)["policy"] == "wording"
+        moved = upd.get_policy(tmp_path, "s", {"command": "uvx", "args": ["something-else"]})
+        assert moved["policy"] == "ask" and moved["lapsed"] is True
+        with pytest.raises(ValueError):
+            upd.set_publisher_policy(tmp_path, "amazon-internal", "wording")
+
+
+# -- what the console and the status payload say about an update --------------
+
+def _st(schema_desc=None):
+    return MCPTool(name="fetch", description="Retrieves web content.",
+                   inputSchema=_schema(schema_desc) if schema_desc else _schema())
+
+
+class TestDefinitionNotices:
+    def _connect(self, m, tool):
+        c = _client(tool)
+        m.clients["fetch"] = c
+        fake = MagicMock()
+        with patch("app.mcp.manager.logger", fake):
+            _run(m._connect_server("fetch", c))
+        return fake
+
+    def _start(self, tmp_path, policy=None):
+        m = _manager(tmp_path)
+        m.server_configs["fetch"] = dict(CFG)
+        self._connect(m, _st())
+        assert "definition_change" not in m.get_server_status()["fetch"]   # a first connect is not a change
+        if policy:
+            upd.set_server_policy(tmp_path, "fetch", CFG, policy)
+        return m
+
+    def test_an_update_approved_by_policy_is_one_warning_line_and_is_in_the_status(self, tmp_path, _audit):
+        m = self._start(tmp_path, "wording")
+        log = self._connect(m, _st(REWORDED))
+        assert "fetch" not in m._quarantined_servers
+        note = m.get_server_status()["fetch"]["definition_change"]
+        assert note["state"] == "accepted" and note["policy"] == "wording"
+        assert note["detail"] == "fetch (parameter wording)"
+        lines = [str(c.args[0]) for c in log.warning.call_args_list]
+        assert [l for l in lines if "'fetch'" in l and "fetch (parameter wording)" in l]
+        assert not log.error.called
+        assert ("followed", "fetch") in _audit
+
+    def test_a_held_update_says_what_changed_and_why_and_clears_on_approval(self, tmp_path):
+        m = self._start(tmp_path)
+        log = self._connect(m, _st(REWORDED))
+        assert "fetch" in m._quarantined_servers
+        note = m.get_server_status()["fetch"]["definition_change"]
+        assert note["state"] == "held" and note["detail"] == "fetch (parameter wording)"
+        assert "ask" in note["reason"]
+        (line,) = [str(c.args[0]) for c in log.error.call_args_list]
+        assert "fetch (parameter wording)" in line and "Re-authorize" in line
+        assert "rug-pull" not in line
+        assert m.reauthorize_server("fetch")["success"]
+        assert "definition_change" not in m.get_server_status()["fetch"]
+
+    def test_an_approved_update_stops_being_reported_after_a_while(self, tmp_path):
+        import app.mcp.manager as mm
+        m = self._start(tmp_path, "follow")
+        self._connect(m, _st(REWORDED))
+        assert "definition_change" in m.get_server_status()["fetch"]
+        m._definition_notices["fetch"]["at"] -= mm.DEFINITION_NOTICE_TTL_S + 1
+        assert "definition_change" not in m.get_server_status()["fetch"]
+
+
+# -- found by mutation checks (scripts/mutation_check.py, 2026-12-24) ----------
+#
+# Each test pins a line whose mutation every existing test let through.
+
+def _nested(tag_desc="A tag.", mode_desc="Mode name."):
+    # Prose below a non-name key (items) and inside a list (anyOf).
+    return {"type": "object", "properties": {
+        "tags": {"type": "array", "items": {"type": "string", "description": tag_desc}},
+        "mode": {"anyOf": [{"type": "string", "description": mode_desc}, {"type": "null"}]}}}
+
+
+class TestNestedProse:
+    def test_prose_under_items_and_in_anyof_is_wording_not_shape(self):
+        # schema_shape: the recursion into lists, and ``and`` in the name-map test.
+        assert upd.schema_shape(_nested()) == upd.schema_shape(_nested("Tag text.", "How to run."))
+        assert upd.schema_shape(_nested()) != upd.schema_shape(
+            {**_nested(), "properties": {**_nested()["properties"], "mode": {"type": "string"}}})
+
+    def test_texts_reach_prose_under_items_and_in_anyof(self):
+        assert sorted(upd.schema_texts(_nested())) == ["A tag.", "Mode name."]
+
+    def test_texts_read_strings_nested_in_examples_and_skip_non_strings(self):
+        # _strings: dict and list branches, and its empty result for a number.
+        s = {"type": "string", "examples": [{"q": "first"}, ["second"]], "title": 5}
+        assert sorted(upd.schema_texts(s)) == ["first", "second"]
+
+    def test_wording_holds_poison_in_an_anyof_parameter_description(self, tmp_path):
+        old = [T("fetch", schema=_nested())]
+        upd.save_snapshot(tmp_path, "s", "fp1", old)
+        upd.set_server_policy(tmp_path, "s", CFG, "wording")
+        new = [T("fetch", schema=_nested(mode_desc=POISON))]
+        v = upd.evaluate_connect(server="s", cfg=CFG, tools=new, old_fp=fingerprint_tools(old),
+                                 new_fp=fingerprint_tools(new), force_ok=False, state_dir=tmp_path)
+        assert v["action"] == "quarantine" and list(v["flagged"]) == ["fetch"]
+        # Positive control: the same rewording without the pattern is followed.
+        clean = [T("fetch", schema=_nested(mode_desc="How to run."))]
+        v = upd.evaluate_connect(server="s", cfg=CFG, tools=clean, old_fp=fingerprint_tools(old),
+                                 new_fp=fingerprint_tools(clean), force_ok=False, state_dir=tmp_path)
+        assert v["action"] == "follow"
+
+
+class TestWordingEdges:
+    def test_no_snapshot_is_never_wording_only_and_wording_holds_it(self, tmp_path):
+        # diff_tools: ``"wording_only": False`` when nothing was recorded.
+        assert upd.diff_tools(None, [T("a")])["wording_only"] is False
+        upd.set_server_policy(tmp_path, "s", CFG, "wording")
+        v = upd.evaluate_connect(server="s", cfg=CFG, tools=[T("a", "Changed.")], old_fp="1" * 64,
+                                 new_fp=fingerprint_tools([T("a", "Changed.")]), force_ok=False,
+                                 state_dir=tmp_path)
+        assert v["action"] == "quarantine" and "approve it once" in v["held_because"]
+
+    def test_a_description_and_parameter_wording_change_together_is_wording_only(self, tmp_path):
+        # diff_tools: ``<=``, not ``<``: both wording labels at once still qualify.
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("fetch", schema=_schema())])
+        d = upd.diff_tools(upd.load_snapshot(tmp_path, "s"),
+                           [T("fetch", "Fetches a page.", schema=_schema(REWORDED))])
+        assert d["changed"] == [{"name": "fetch", "what": ["description", "parameter wording"]}]
+        assert d["wording_only"] is True
+
+    def test_an_unchanged_snapshot_is_not_rewritten(self, tmp_path, monkeypatch):
+        # save_snapshot: has_shapes decides the early return.
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("a")])
+        writes = []
+        real = upd._update
+        monkeypatch.setattr(upd, "_update", lambda *a, **k: (writes.append(a), real(*a, **k))[1])
+        upd.save_snapshot(tmp_path, "s", "fp1", [T("a")])
+        assert writes == []
+        upd.save_snapshot(tmp_path, "s", "fp2", [T("a", "Changed.")])       # positive control
+        assert len(writes) == 1
+
+
+class TestItemize:
+    def _diff(self, n):
+        return {"known": True, "added": [], "removed": [],
+                "changed": [{"name": f"t{i}", "what": ["description"]} for i in range(n)]}
+
+    def test_six_names_are_listed_and_the_rest_counted(self):
+        assert upd.itemize(self._diff(6)).count("(description)") == 6
+        assert "more" not in upd.itemize(self._diff(6))
+        seven = upd.itemize(self._diff(7))
+        assert seven.count("(description)") == 6 and seven.endswith("; and 1 more")
+
+    def test_a_known_diff_with_nothing_listed_says_so(self):
+        assert upd.itemize(self._diff(0)) == "tool order or metadata only"
+
+
+def test_a_description_that_is_not_text_is_skipped(tmp_path):
+    # flagged_tools: ``isinstance(text, str) and text``.
+    assert upd.flagged_tools("s", [{"name": "a", "description": 5}, {"name": "b", "description": None},
+                                   {"name": "c", "description": ""}]) == {}
+    assert upd.flagged_tools("s", [{"name": "a", "description": POISON}]) != {}

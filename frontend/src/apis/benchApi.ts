@@ -165,8 +165,9 @@ export interface UpdateChanges {
 }
 /** app/utils/mcp_update_policy.py describe(). */
 export interface UpdateInfo {
-    /** ask = hold on every change; follow = accept a change that scans clean. */
-    policy: 'ask' | 'follow';
+    /** ask = hold on every change; wording = accept a change that only rewords
+     *  descriptions and scans clean; follow = accept a change that scans clean. */
+    policy: 'ask' | 'wording' | 'follow';
     via?: 'server' | 'publisher' | null;
     /** Registry provider the server was installed from; null for a hand-configured one. */
     publisher?: string | null;
@@ -181,7 +182,7 @@ export interface UpdateInfo {
 
 /** Set the update policy for one server, or (scope publisher) every server from its registry provider. */
 export async function setBenchUpdatePolicy(
-    projectId: string, server: string, policy: 'ask' | 'follow', scope: 'server' | 'publisher' = 'server',
+    projectId: string, server: string, policy: 'ask' | 'wording' | 'follow', scope: 'server' | 'publisher' = 'server',
 ): Promise<BenchItemDetail> {
     const r = await fetch(base(projectId) + '/update-policy', {
         method: 'PUT',

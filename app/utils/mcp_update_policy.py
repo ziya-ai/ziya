@@ -10,9 +10,13 @@ module owns the parts of that decision that are not connection handling:
   with a copy they loaded at startup;
 * a per-tool snapshot kept beside the baseline, so a change can be described
   ("2 added, 1 description changed") instead of shown as two hashes;
-* the update policy: ``ask`` (hold on every change, the default) or
+* the update policy: ``ask`` (hold on every change, the default),
+  ``wording`` (accept a change that only rewords descriptions: no tool added
+  or removed, every parameter's name, type and constraints as approved, and
+  the new text clean of injection patterns; anything else is held) or
   ``follow`` (accept a change without asking, provided nothing in it matches
-  an injection pattern), set per server or per registry provider;
+  an injection pattern).  ``ask`` and ``follow`` are set per server or per
+  registry provider, ``wording`` per server;
 * ``evaluate_connect``, the verdict the manager acts on.
 
 ``follow`` is narrower than ``"trusted": true`` in mcp_config.json: the
@@ -36,8 +40,18 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from app.utils.logging_utils import logger
 
 ASK = "ask"
+WORDING = "wording"
 FOLLOW = "follow"
-POLICIES = (ASK, FOLLOW)
+POLICIES = (ASK, WORDING, FOLLOW)
+
+# Schema keys that carry prose and no constraint.  Removing them leaves the
+# parameter shape: names, types, required, enums, bounds, defaults.
+_PROSE_KEYS = frozenset({"description", "title", "examples", "$comment"})
+# Schema keys whose value maps a NAME to a subschema, so a property that is
+# itself called "description" is a name there, not prose.
+_NAME_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+# What a ``what`` entry of diff_tools says when only prose changed.
+_WORDING_LABELS = frozenset({"description", "parameter wording"})
 
 SNAPSHOT_FILE = "mcp_tool_snapshots.json"
 POLICY_FILE = "mcp_update_policy.json"
@@ -115,7 +129,43 @@ def _h(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def schema_shape(schema: Any, _names: bool = False) -> Any:
+    """``schema`` without its prose: what a caller may send, not how it is described."""
+    if isinstance(schema, dict):
+        return {k: schema_shape(v, k in _NAME_MAPS and not _names)
+                for k, v in schema.items() if _names or k not in _PROSE_KEYS}
+    if isinstance(schema, list):
+        return [schema_shape(v) for v in schema]
+    return schema
+
+
+def schema_texts(schema: Any, _names: bool = False) -> List[str]:
+    """Every prose string in ``schema``: the text ``schema_shape`` leaves out."""
+    out: List[str] = []
+    if isinstance(schema, dict):
+        for k, v in schema.items():
+            if not _names and k in _PROSE_KEYS:
+                out.extend(s for s in _strings(v))
+            else:
+                out.extend(schema_texts(v, k in _NAME_MAPS and not _names))
+    elif isinstance(schema, list):
+        for v in schema:
+            out.extend(schema_texts(v))
+    return out
+
+
+def _strings(value: Any) -> List[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
 def snapshot_tools(tools: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """Per tool: ``d`` description, ``s`` whole schema, ``p`` schema shape (hashes)."""
     out: Dict[str, Dict[str, str]] = {}
     for t in tools:
         name = t.get("name")
@@ -123,6 +173,7 @@ def snapshot_tools(tools: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, str]]
             continue
         desc = t.get("description")
         out[name] = {"d": _h(desc), "s": _h(t.get("inputSchema")),
+                     "p": _h(schema_shape(t.get("inputSchema"))),
                      "description": (desc if isinstance(desc, str) else "")[:_DESCRIPTION_KEEP]}
     return out
 
@@ -136,13 +187,21 @@ def save_snapshot(state_dir: Path, server: str, fingerprint: str, tools: Iterabl
                   accepted_by: str = "first_connect", change: Optional[str] = None) -> None:
     """Record what was accepted.  ``accepted_by``: first_connect | user | policy.  Never raises."""
     tools = list(tools)
+
+    def has_shapes(rec: Any) -> bool:
+        # A snapshot written before shapes were recorded cannot say whether a
+        # later change is wording only; it is completed below, in place.
+        return all(isinstance(t, dict) and "p" in t for t in rec.get("tools", {}).values())
+
     prior = load_snapshot(state_dir, server)
-    if prior and prior.get("fingerprint") == fingerprint:
+    if prior and prior.get("fingerprint") == fingerprint and has_shapes(prior):
         return                                  # the common case: nothing to write
 
     def apply(doc: Dict[str, Any]) -> None:
         prev = doc.get(server) if isinstance(doc.get(server), dict) else {}
         if prev.get("fingerprint") == fingerprint and isinstance(prev.get("tools"), dict):
+            if not has_shapes(prev):            # same definitions: add shapes, keep who and when
+                prev["tools"] = snapshot_tools(tools)
             return                              # unchanged: keep who accepted it and when
         doc[server] = {"fingerprint": fingerprint, "tools": snapshot_tools(tools),
                        "accepted_at": time.time(), "accepted_by": accepted_by,
@@ -171,16 +230,26 @@ def diff_tools(snapshot: Optional[Dict[str, Any]], tools: Iterable[Dict[str, Any
     """
     now = snapshot_tools(tools)
     if not snapshot or not isinstance(snapshot.get("tools"), dict):
-        return {"known": False, "added": [], "removed": [], "changed": []}
+        return {"known": False, "added": [], "removed": [], "changed": [], "wording_only": False}
     was = snapshot["tools"]
     changed = []
     for name in sorted(set(was) & set(now)):
-        what = [label for key, label in (("d", "description"), ("s", "parameters"))
-                if was[name].get(key) != now[name][key]]
+        what = []
+        if was[name].get("d") != now[name]["d"]:
+            what.append("description")
+        if was[name].get("s") != now[name]["s"]:
+            # Same shape: only parameter descriptions were reworded.  A
+            # snapshot without a recorded shape cannot say, so it is the
+            # stronger claim.
+            same_shape = was[name].get("p") is not None and was[name]["p"] == now[name]["p"]
+            what.append("parameter wording" if same_shape else "parameters")
         if what:
             changed.append({"name": name, "what": what})
-    return {"known": True, "added": sorted(set(now) - set(was)),
-            "removed": sorted(set(was) - set(now)), "changed": changed}
+    added, removed = sorted(set(now) - set(was)), sorted(set(was) - set(now))
+    wording_only = bool(changed) and not added and not removed and all(
+        set(c["what"]) <= _WORDING_LABELS for c in changed)
+    return {"known": True, "added": added, "removed": removed, "changed": changed,
+            "wording_only": wording_only}
 
 
 def summarize(diff: Dict[str, Any]) -> str:
@@ -188,6 +257,19 @@ def summarize(diff: Dict[str, Any]) -> str:
         return "previous definitions were not recorded"
     parts = [f"{len(diff[k])} {k}" for k in ("added", "removed", "changed") if diff.get(k)]
     return ", ".join(parts) or "tool order or metadata only"
+
+
+def itemize(diff: Dict[str, Any], limit: int = 6) -> str:
+    """The tools a change touched, by name, for a one-line log or tooltip."""
+    if not diff.get("known"):
+        return summarize(diff)
+    items = ([f"{c['name']} ({', '.join(c['what'])})" for c in diff.get("changed", [])]
+             + [f"{n} (added)" for n in diff.get("added", [])]
+             + [f"{n} (removed)" for n in diff.get("removed", [])])
+    if not items:
+        return summarize(diff)
+    more = len(items) - limit
+    return "; ".join(items[:limit]) + (f"; and {more} more" if more > 0 else "")
 
 
 # -- policy ------------------------------------------------------------------
@@ -230,7 +312,7 @@ def get_policy(state_dir: Path, server: str, cfg: Optional[Dict[str, Any]]) -> D
             out["via"] = "server"               # an explicit "ask" overrides a publisher grant
             return out
         if rec.get("launch") == launch_identity(cfg):
-            out.update(policy=FOLLOW, via="server")
+            out.update(policy=rec["policy"], via="server")
             return out
         out["lapsed"] = True
     if publisher_follows:
@@ -251,6 +333,8 @@ def set_publisher_policy(state_dir: Path, publisher: str, policy: str) -> None:
         raise ValueError(f"unknown update policy: {policy!r}")
     if not publisher:
         raise ValueError("no publisher")
+    if policy == WORDING:
+        raise ValueError("'wording' is set per server, not per publisher")
 
     def apply(doc: Dict[str, Any]) -> None:
         pubs = doc.setdefault("publishers", {})
@@ -265,12 +349,14 @@ def set_publisher_policy(state_dir: Path, publisher: str, policy: str) -> None:
 # -- verdict -----------------------------------------------------------------
 
 def flagged_tools(server: str, tools: Iterable[Dict[str, Any]],
-                  only: Optional[Set[str]] = None) -> Dict[str, List[str]]:
+                  only: Optional[Set[str]] = None,
+                  schema_text: bool = False) -> Dict[str, List[str]]:
     """Tools whose description matches a blocking injection pattern.
 
     ``only`` limits the check to those names (the tools a change touched).
     Permission-disabled tools are skipped, as the connect-time scan skips
-    them: they never reach a prompt.
+    them: they never reach a prompt.  ``schema_text`` also scans the prose
+    inside the tool's parameter schema (parameter descriptions and titles).
     """
     from app.mcp.tool_guard import classify_warnings, scan_tool_description
     disabled: Set[str] = set()
@@ -288,7 +374,13 @@ def flagged_tools(server: str, tools: Iterable[Dict[str, Any]],
         name = t.get("name")
         if not isinstance(name, str) or name in disabled or (only is not None and name not in only):
             continue
-        blocking, _advisory = classify_warnings(scan_tool_description(name, t.get("description")))
+        texts = [t.get("description")]
+        if schema_text:
+            texts.extend(schema_texts(t.get("inputSchema")))
+        blocking: List[str] = []
+        for text in texts:
+            if isinstance(text, str) and text:
+                blocking.extend(classify_warnings(scan_tool_description(name, text))[0])
         if blocking:
             out[name] = blocking
     return out
@@ -306,8 +398,11 @@ def evaluate_connect(*, server: str, cfg: Optional[Dict[str, Any]], tools: List[
                   baseline left by an earlier failed listing, or a
                   fingerprint a human force-accepted
       unchanged   matches the baseline
-      follow      changed, accepted under the ``follow`` policy
-      quarantine  changed, hold for a human
+      follow      changed, accepted under the ``follow`` or ``wording`` policy
+                  (``verdict["policy"]["policy"]`` says which)
+      quarantine  changed, hold for a human; ``held_because`` says why
+
+    ``detail`` names the tools the change touched.
     """
     cfg = cfg or {}
     if not tools:
@@ -321,14 +416,28 @@ def evaluate_connect(*, server: str, cfg: Optional[Dict[str, Any]], tools: List[
     diff = diff_tools(load_snapshot(state_dir, server), tools)
     policy = get_policy(state_dir, server, cfg)
     verdict: Dict[str, Any] = {"action": "quarantine", "diff": diff, "summary": summarize(diff),
-                               "policy": policy, "flagged": {}}
-    if policy["policy"] != FOLLOW:
+                               "detail": itemize(diff), "policy": policy, "flagged": {},
+                               "held_because": "this server is set to ask before any update"}
+    chosen = policy["policy"]
+    if chosen not in (FOLLOW, WORDING):
+        return verdict
+    if chosen == WORDING and not diff["wording_only"]:
+        snap = load_snapshot(state_dir, server) or {}
+        unrecorded = not diff["known"] or any(
+            not isinstance(t, dict) or "p" not in t for t in (snap.get("tools") or {}).values())
+        verdict["held_because"] = (
+            "the approved definitions were recorded before parameter shapes were kept, "
+            "so this update cannot be shown to be wording only; approve it once"
+            if unrecorded else "the update changes more than wording")
         return verdict
     touched = ({c["name"] for c in diff["changed"]} | set(diff["added"])) if diff["known"] else None
-    flagged = flagged_tools(server, tools, touched)
+    # ``wording`` accepts on the strength of the text alone, so it reads all
+    # of it: parameter descriptions as well as the tool's own.
+    flagged = flagged_tools(server, tools, touched, schema_text=(chosen == WORDING))
     if flagged:
         verdict["flagged"] = flagged
         verdict["summary"] += f"; {len(flagged)} changed tool(s) match an injection pattern"
+        verdict["held_because"] = "the new text matches a prompt-injection pattern"
         return verdict
     verdict["action"] = "follow"
     return verdict

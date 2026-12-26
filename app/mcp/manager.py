@@ -19,6 +19,10 @@ from app.mcp.dynamic_tools import get_dynamic_loader
 from app.mcp.tool_guard import scan_tool_description, detect_shadowing, fingerprint_tools, check_fingerprint_change, classify_warnings
 from app.utils import mcp_update_policy as _upd
 import time
+
+# How long get_server_status reports an update that was approved under a
+# server's setting.  A held update is reported for as long as it is held.
+DEFINITION_NOTICE_TTL_S = 3600
 from app.context import get_project_root_or_none, get_conversation_id_or_none
 
 # Default timeout (seconds) for individual MCP tool executions when no
@@ -230,6 +234,10 @@ class MCPManager:
         # server_name -> True while quarantined pending re-authorization.
         # Quarantined servers' tools are excluded from get_all_tools()/call_tool().
         self._quarantined_servers: set = set()
+        # server_name -> what this process last did about a definition change:
+        # {state: held | accepted, detail, summary, reason, policy, at}.
+        # Read by get_server_status for the Bench button.
+        self._definition_notices: Dict[str, Dict[str, Any]] = {}
 
         self.tool_timeout: float = float(os.environ.get("ZIYA_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT))
 
@@ -1778,16 +1786,17 @@ class MCPManager:
                 )
                 _action = _verdict["action"]
                 if _action == "quarantine":
-                    warning = check_fingerprint_change(server_name, old_fp, new_fp)
                     logger.error(
-                        f"🚫 SECURITY: {warning} — quarantining '{server_name}' "
-                        f"tools pending re-authorization. If you expected this "
-                        f"change (e.g. the server was upgraded), open the MCP "
-                        f"Servers panel (plug icon, top right of the web UI) and "
-                        f"click Re-authorize on '{server_name}'; otherwise leave "
-                        f"it quarantined and inspect the server."
+                        f"🚫 SECURITY: MCP server '{server_name}' updated its tool "
+                        f"definitions ({_verdict.get('detail') or _verdict['summary']}) "
+                        f"and is turned off until you approve the update: "
+                        f"{_verdict.get('held_because', 'its definitions changed')}. "
+                        f"Open the MCP Servers panel (plug icon, top right of the "
+                        f"web UI) and click Re-authorize on '{server_name}'; if you "
+                        f"did not expect an update, leave it off and inspect the server."
                     )
                     self._quarantined_servers.add(server_name)
+                    self._note_definition_change(server_name, "held", _verdict)
                     _upd.audit("quarantined", server_name, old_fp, new_fp, _verdict["summary"])
                     # Do NOT overwrite the stored baseline — keep the last
                     # known-good fingerprint so the discrepancy is preserved
@@ -1802,11 +1811,15 @@ class MCPManager:
                     )
                 else:
                     if _action == "follow":
+                        _setting = ("keep it working when only wording changes"
+                                    if _verdict["policy"]["policy"] == _upd.WORDING
+                                    else "keep it working")
                         logger.warning(
-                            f"MCP server '{server_name}' tool definitions changed "
-                            f"({_verdict['summary']}); accepted under its 'follow "
-                            f"updates' policy"
+                            f"MCP server '{server_name}' updated its tool definitions "
+                            f"({_verdict.get('detail') or _verdict['summary']}); "
+                            f"approved under its '{_setting}' setting"
                         )
+                        self._note_definition_change(server_name, "accepted", _verdict)
                         _upd.audit("followed", server_name, old_fp, new_fp, _verdict["summary"])
                     self._tool_fingerprints[server_name] = new_fp
                     if _disk_fp != new_fp:
@@ -3185,6 +3198,18 @@ class MCPManager:
             sources[name] = src
         return sources
 
+    def _note_definition_change(self, server_name: str, state: str, verdict: Dict[str, Any]) -> None:
+        """Remember what a connect did about changed definitions, for the status payload."""
+        notices = self.__dict__.setdefault("_definition_notices", {})
+        notices[server_name] = {
+            "state": state,
+            "summary": verdict.get("summary"),
+            "detail": verdict.get("detail") or verdict.get("summary"),
+            "reason": verdict.get("held_because") if state == "held" else None,
+            "policy": (verdict.get("policy") or {}).get("policy"),
+            "at": time.time(),
+        }
+
     def get_server_status(self) -> Dict[str, Dict[str, Any]]:
         """Get status of all MCP servers."""
         status = {}
@@ -3206,6 +3231,14 @@ class MCPManager:
                     "builtin": is_builtin,
                     "quarantined": server_name in self._quarantined_servers,
                 }
+                # A held update while it is held; an approved one for a while.
+                _note = getattr(self, "_definition_notices", {}).get(server_name)
+                if _note and (
+                    (_note["state"] == "held" and server_name in self._quarantined_servers)
+                    or (_note["state"] == "accepted"
+                        and time.time() - _note["at"] < DEFINITION_NOTICE_TTL_S)
+                ):
+                    status[server_name]["definition_change"] = _note
             else:
                 # Server is configured but not in clients (failed to start or never started)
                 status[server_name] = {
