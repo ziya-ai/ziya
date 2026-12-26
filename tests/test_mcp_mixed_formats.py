@@ -104,14 +104,21 @@ def test_streaming_fragments():
     
     # Process each fragment
     tool_info = None
+    shown = ""
     for fragment in fragments:
         cleaned_chunk, result = processor.process_chunk(fragment)
+        shown += cleaned_chunk
         if result:
             tool_info = result
     
     # Check if the tool was correctly parsed
     assert tool_info is not None, "Expected a tool info result"
     assert tool_info['name'] == "mcp_get_current_time", f"Expected name: mcp_get_current_time, Got: {tool_info['name']}"
+    # Nothing of the call is shown, and the text on both sides of it is.
+    assert "mcp_get_current" not in shown and "SENTINEL" not in shown and "arguments" not in shown, shown
+    assert "Let me check the current time for you:" in shown
+    assert shown.endswith("Now I'll analyze the result.")
+    assert not processor.tool_call_in_progress and not processor.suppress_output
     
     print("✅ Streaming fragments test PASSED!")
 

@@ -244,9 +244,12 @@ class EmbeddingCache:
             if idx is not None:
                 self._vectors[idx] = vector
             else:
+                # Stack first: a vector of another dimension raises here, and
+                # an id recorded before that had no row, so every later get()
+                # of it raised IndexError.
+                self._vectors = np.vstack([self._vectors, vector.reshape(1, -1)])
                 self._ids.append(memory_id)
                 self._id_to_idx[memory_id] = len(self._ids) - 1
-                self._vectors = np.vstack([self._vectors, vector.reshape(1, -1)])
             self._dirty = True
 
     def remove(self, memory_id: str):

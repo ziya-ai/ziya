@@ -160,10 +160,14 @@ def list_proposals():
     from app.storage.proposals import get_proposals_store
     from app.memory.lifecycle import (
         current_activity_count, ARCHIVAL_AGE_THRESHOLD, _evaluate_promotion,
+        _active_identifier_index,
     )
     from app.utils.memory_clock import build_context, effective_counter
     store = get_proposals_store()
     counter = current_activity_count()
+    # The sweep's conflict guard: an identifier an active memory already
+    # names does not take the identifier fast track.
+    active_identifiers = _active_identifier_index()
     try:
         from app.storage.memory import get_memory_storage
         _key_by_id, _coll = get_memory_storage()._provenance()
@@ -183,7 +187,7 @@ def list_proposals():
             "signals": [s.get("name") for s in (row.get("signals") or [])],
             "age": age,
             "expires_in": max(0, ARCHIVAL_AGE_THRESHOLD - age),
-            "would_promote": _evaluate_promotion(row, row_counter),
+            "would_promote": _evaluate_promotion(row, row_counter, active_identifiers),
         })
     return out
 

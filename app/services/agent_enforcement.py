@@ -171,7 +171,11 @@ def write_grants_for(defn: AgentDefinition) -> List[Dict[str, Any]]:
     install-extension and server-only floors in the write policy still
     apply.
     """
-    home = os.path.realpath(os.path.expanduser("~"))
+    # Both spellings of the home directory: a pattern is written with the
+    # one the user types (``~``, /home/me), which is not the resolved one
+    # when the home directory is reached through a symlink.
+    home = os.path.normpath(os.path.expanduser("~"))
+    homes = dict.fromkeys((home, os.path.realpath(home)))
     out: List[Dict[str, Any]] = []
     for pattern in defn.rules.write_allow:
         p = os.path.expanduser(str(pattern).strip())
@@ -183,9 +187,15 @@ def write_grants_for(defn: AgentDefinition) -> List[Dict[str, Any]]:
         if not os.path.isabs(p) or any(c in p for c in "*?[") or ".." in p.split(os.sep):
             continue
         norm = os.path.normpath(p)
-        for cand in dict.fromkeys((norm, os.path.realpath(norm))):
-            if is_dir and (cand == home or home.startswith(cand.rstrip(os.sep) + os.sep)):
-                continue
+        cands = list(dict.fromkeys((norm, os.path.realpath(norm))))
+        # Refused as a whole when either spelling of the directory is, or
+        # holds, either spelling of the home directory.  Comparing each
+        # spelling with the resolved home only let ``~/**`` through as
+        # /home/me when /home/me is a symlink.
+        if is_dir and any(h == c or h.startswith(c.rstrip(os.sep) + os.sep)
+                          for c in cands for h in homes):
+            continue
+        for cand in cands:
             entry = {"path": cand, "is_dir": is_dir}
             if entry not in out:
                 out.append(entry)

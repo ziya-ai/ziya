@@ -38,6 +38,9 @@ def font_logger():
     lg = logging.getLogger(_PDFMINER_FONT_LOGGER)
     prior_filters = list(lg.filters)
     prior_level = lg.level
+    # Warnings must reach the handlers whatever an earlier test or import
+    # left on this logger or its parent.
+    lg.setLevel(logging.WARNING)
     yield lg
     lg.filters = prior_filters
     lg.setLevel(prior_level)
@@ -159,3 +162,39 @@ class TestConsumersInstall:
         assert any(
             isinstance(f, _PdfminerNoiseFilter) for f in font_logger.filters
         )
+
+
+class TestNoLevelChange:
+    """Readers of Chromium PDFs quiet the FontBBox message with the filter.
+    They used to raise the ``pdfminer`` logger to ERROR, which hid every
+    pdfminer warning for the rest of the process (and, in a test session,
+    kept the warnings in TestFilterBehaviour from reaching a handler)."""
+
+    @pytest.fixture
+    def pdfminer_levels(self):
+        names = ("pdfminer", _PDFMINER_FONT_LOGGER, "pdfplumber")
+        prior = {n: logging.getLogger(n).level for n in names}
+        filters = list(logging.getLogger(_PDFMINER_FONT_LOGGER).filters)
+        for n in names:
+            logging.getLogger(n).setLevel(logging.NOTSET)
+        yield names
+        for n, lvl in prior.items():
+            logging.getLogger(n).setLevel(lvl)
+        logging.getLogger(_PDFMINER_FONT_LOGGER).filters = filters
+
+    @pytest.mark.parametrize("reader", ["_pdf_page_words", "_pdf_figure_gaps"])
+    def test_pdf_exporter_readers_leave_levels_alone(self, pdfminer_levels, reader):
+        pytest.importorskip("pdfplumber")
+        import app.services.pdf_exporter as pe
+        lg = logging.getLogger(_PDFMINER_FONT_LOGGER)
+        lg.filters = [f for f in lg.filters if not isinstance(f, _PdfminerNoiseFilter)]
+        assert getattr(pe, reader)(b"not a pdf") is None
+        assert all(logging.getLogger(n).level == logging.NOTSET for n in pdfminer_levels)
+        assert any(isinstance(f, _PdfminerNoiseFilter) for f in lg.filters)
+
+    def test_doc_aesthetics_import_leaves_levels_alone(self, pdfminer_levels):
+        pytest.importorskip("numpy")
+        import importlib
+        import tests.export_fidelity.doc_aesthetics as da
+        importlib.reload(da)
+        assert all(logging.getLogger(n).level == logging.NOTSET for n in pdfminer_levels)

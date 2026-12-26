@@ -204,6 +204,13 @@ def get_endpoints():
         "endpoints": endpoints,
     }
 
+def _endpoint_aliases(endpoint: str) -> Dict[str, str]:
+    """Short names of an endpoint's models that point at a configured entry."""
+    from app.config.models_config import MODEL_ALIASES
+    models = ModelManager.MODEL_CONFIGS.get(endpoint, {})
+    return {a: t for a, t in MODEL_ALIASES.get(endpoint, {}).items() if t in models}
+
+
 @router.get('/api/model-tiers')
 def get_model_tiers(endpoint: Optional[str] = None):
     """List the portable model tiers and what each resolves to on an endpoint.
@@ -814,6 +821,10 @@ def get_model_capabilities(model: str = None, endpoint: Optional[str] = None):
             # Check if it's a direct model alias
             if model in ModelManager.MODEL_CONFIGS[endpoint]:
                 model_alias = model
+            elif model in _endpoint_aliases(endpoint):
+                # A short name ("haiku", "fable"), as get_model_config and
+                # /api/set-model accept: answer for the model it names.
+                model_alias = _endpoint_aliases(endpoint)[model]
             else:
                 # Check if it's a model ID that matches any config
                 for alias, config in ModelManager.MODEL_CONFIGS[endpoint].items():

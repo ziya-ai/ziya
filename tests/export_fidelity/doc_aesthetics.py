@@ -38,11 +38,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-import logging as _logging
-# pdfminer warns once per glyph run about Type3 fonts without a FontBBox
-# (Chromium emits those for SVG text); it is noise for this harness.
-for _name in ("pdfminer", "pdfminer.pdffont", "pdfplumber"):
-    _logging.getLogger(_name).setLevel(_logging.ERROR)
+# pdfminer warns once per font about Type3 fonts without a FontBBox
+# (Chromium emits those for SVG text); it is noise for this harness.  Drop
+# that message only.  Raising the pdfminer loggers' level here, at import,
+# changed them for every test collected in the same session.
+from app.utils.pdf_noise import install_pdfminer_noise_filter
+install_pdfminer_noise_filter()
 
 DEFAULT_DPI = 110.0
 _PT_PER_MM = 72.0 / 25.4

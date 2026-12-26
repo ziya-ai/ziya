@@ -74,3 +74,14 @@ class TestConnectionPoolCallTool:
         pool = ConnectionPool()
         result = await pool.call_tool("nonexistent_server", "some_tool", {})
         assert result is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", ["true", "false"])
+    async def test_call_tool_unknown_server_mcp_enabled_or_not(self, monkeypatch, enabled):
+        """The same answer with MCP on and with --no-mcp.  The disabled
+        manager had no call_tool, so the pool raised AttributeError; which
+        one a test met depended on whether an earlier module had set
+        ZIYA_ENABLE_MCP at import."""
+        monkeypatch.setenv("ZIYA_ENABLE_MCP", enabled)
+        pool = ConnectionPool()
+        assert await pool.call_tool("nonexistent_server", "some_tool", {}) is None

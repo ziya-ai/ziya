@@ -38,6 +38,17 @@ class TestEmbeddingCache:
         assert retrieved is not None
         np.testing.assert_array_almost_equal(retrieved, vec)
 
+    def test_a_refused_vector_leaves_no_id_behind(self, tmp_cache):
+        # A vector of another dimension cannot be stacked.  The id used to be
+        # recorded before the stack raised, so get() of it raised IndexError
+        # for the rest of the process (memory_lifecycle failed on every tick).
+        with pytest.raises(ValueError):
+            tmp_cache.put("m_wrong", _random_vec(16))
+        assert tmp_cache.get("m_wrong") is None
+        vec = _random_vec()
+        tmp_cache.put("m_ok", vec)
+        np.testing.assert_array_almost_equal(tmp_cache.get("m_ok"), vec)
+
     def test_get_missing(self, tmp_cache):
         assert tmp_cache.get("nonexistent") is None
 

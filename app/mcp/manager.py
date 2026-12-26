@@ -3273,6 +3273,12 @@ def get_mcp_manager():
             
             def get_server_status(self):
                 return {}
+
+            async def call_tool(self, *args, **kwargs):
+                # Same contract as MCPManager.call_tool for a tool no
+                # server provides.  ConnectionPool.call_tool calls this
+                # whether or not the manager is initialized.
+                return None
                 
         return DisabledMCPManager()  # type: ignore
     

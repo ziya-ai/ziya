@@ -311,6 +311,26 @@ elif [ "$OS" = "Darwin" ]; then
     TL_SUDO_NOTE=1
 fi
 
+# Everything requested is already present: say so in one line instead of a
+# plan whose every entry reads "ok".  --dry-run still prints the plan.
+if [ -z "$DRY_RUN" ]; then
+    PRESENT=""; ALL_PRESENT=1
+    if [ -n "$DO_BROWSER" ]; then
+        if [ -n "$HAVE_CHROMIUM" ]; then PRESENT="Chromium for Playwright"; else ALL_PRESENT=""; fi
+    fi
+    if [ -n "$DO_LATEX" ]; then
+        if { [ -n "$HAVE_TEX" ] || [ -n "$HAVE_DISTRO_TEX" ]; } && [ ${#MISSING_TEX[@]} -eq 0 ]; then
+            PRESENT="${PRESENT:+$PRESENT, }TeX with all ${#TEX_PACKAGES[@]} LaTeX packages"
+        else
+            ALL_PRESENT=""
+        fi
+    fi
+    if [ -n "$ALL_PRESENT" ]; then
+        log "ok already installed: $PRESENT. Nothing to do."
+        exit 0
+    fi
+fi
+
 bold "Ziya optional features — installation plan"
 log ""
 log "This machine: $PLATFORM"

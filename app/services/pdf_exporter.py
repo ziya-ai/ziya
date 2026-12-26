@@ -533,8 +533,11 @@ def _pdf_page_words(
     try:
         import pdfplumber
         from app.utils.document_print_decor import _css_length_to_px
-        # pdfminer warns per glyph run about Chromium's subset fonts.
-        logging.getLogger("pdfminer").setLevel(logging.ERROR)
+        # pdfminer warns per font about Chromium's subset fonts (no
+        # FontBBox).  Drop that message only: raising the logger's level
+        # here silenced every pdfminer warning for the rest of the process.
+        from app.utils.pdf_noise import install_pdfminer_noise_filter
+        install_pdfminer_noise_filter()
         m = margin or {}
         top_pt = (_css_length_to_px(m.get("top")) or 0.0) * 0.75
         bot_pt = (_css_length_to_px(m.get("bottom")) or 0.0) * 0.75
@@ -578,7 +581,8 @@ def _pdf_figure_gaps(
         from app.utils.document_print_decor import _css_length_to_px
         if _FIGURE_LINE_RE is None:
             _FIGURE_LINE_RE = _re.compile(r"^Figure\s+(\d+)\s*[\u2014\u2013-]")
-        logging.getLogger("pdfminer").setLevel(logging.ERROR)
+        from app.utils.pdf_noise import install_pdfminer_noise_filter
+        install_pdfminer_noise_filter()
         m = margin or {}
         top_pt = (_css_length_to_px(m.get("top")) or 0.0) * 0.75
         bot_pt = (_css_length_to_px(m.get("bottom")) or 0.0) * 0.75

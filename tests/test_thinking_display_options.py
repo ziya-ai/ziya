@@ -273,4 +273,9 @@ def test_capabilities_publish_thinking_options():
     assert caps["thinking_option_labels"]["quiet"] == "On · quiet"
     with patch.dict(os.environ, {"ZIYA_ENDPOINT": "bedrock", "ZIYA_MODEL": "haiku"}):
         caps = get_model_capabilities(model="haiku", endpoint="bedrock")
+    # "haiku" is a short name (MODEL_ALIASES), not an entry: the route
+    # answers for the model it names instead of "Unknown model ID".
+    assert "error" not in caps, caps
     assert caps["thinking_options"] == []
+    with patch.dict(os.environ, {"ZIYA_ENDPOINT": "bedrock"}):
+        assert "error" in get_model_capabilities(model="no-such-model", endpoint="bedrock")

@@ -617,15 +617,15 @@ class StreamingToolProcessor:
         Returns:
             Tuple of (processed chunk, tool result if any)
         """
-        # If we're suppressing output during tool execution, don't process this chunk
-        if self.suppress_output:
-            return "", None
+        # A chunk that arrives while a tool call is open is buffered like any
+        # other.  It used to be dropped here, so the closing sentinel was never
+        # seen and a call split across chunks never completed.
             
         # Add chunk to buffer for tool detection
         self.buffer += chunk
         
         # First, check if we need to clean the chunk before returning it
-        cleaned_chunk = chunk
+        cleaned_chunk = "" if self.suppress_output else chunk  # text inside a call is not shown
         
         # Check for tool call start
         tool_start_marker = None
@@ -641,12 +641,11 @@ class StreamingToolProcessor:
             self.tool_call_in_progress = True
             self.suppress_output = True
             
-            # Clean any content from the chunk that appears after the tool start
-            start_pos = chunk.find(tool_start_marker)
-            if start_pos >= 0:
-                # Only keep content before the tool call starts
-                cleaned_chunk = chunk[:start_pos]
-                logger.debug(f"Suppressing output after tool start marker at position {start_pos}")
+            # Keep only what precedes the marker.  The marker may have begun in an
+            # earlier chunk ("<TOOL_" + "SENTINEL>"), in which case nothing of
+            # this chunk precedes it.
+            chunk_start = len(self.buffer) - len(chunk)
+            cleaned_chunk = chunk[:max(0, self.sentinel_start_pos - chunk_start)]
         
         # Check for complete tool call
         tool_info = None
@@ -695,6 +694,8 @@ class StreamingToolProcessor:
                         logger.warning(f"Tool call too short: {len(complete_tool_call)} chars (attempt {self.consecutive_empty_calls}/{self.max_consecutive_empty_calls})")
                     
                     # Remove the processed tool call from the buffer
+                    # Text after the closing sentinel came with this chunk: show it.
+                    cleaned_chunk += self.buffer[end_pos:]
                     self.buffer = self.buffer[:start_pos] + self.buffer[end_pos:]
                     
                     # Check if we've had too many consecutive empty calls

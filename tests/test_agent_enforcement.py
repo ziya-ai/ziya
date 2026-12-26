@@ -226,9 +226,36 @@ def test_the_write_list_becomes_grants_for_absolute_places_only(tmp_path):
     assert enf.write_grants_for(AgentDefinition(name="b")) == []
 
 
-def test_write_grants_follow_the_agent_and_reach_file_write(env, tmp_path):
+def test_a_home_reached_through_a_symlink_is_not_granted_under_either_name(tmp_path, monkeypatch):
+    """``~/**`` and a parent of ``~`` are refused whichever way the home
+    directory is spelled.  With HOME a symlink (/home/me -> /local/home/me,
+    or anything under /tmp on macOS) the typed spelling was granted."""
+    from app.models.agent_definition import AgentDefinition
+    real = tmp_path / "volumes" / "me"
+    real.mkdir(parents=True)
+    (tmp_path / "home").symlink_to(tmp_path / "volumes", target_is_directory=True)
+    link = tmp_path / "home" / "me"
+    monkeypatch.setenv("HOME", str(link))
+    assert os.path.realpath(str(link)) != str(link)
+    notes = link / "notes"
+    notes.mkdir()
+
+    def grants(*patterns):
+        return enf.write_grants_for(AgentDefinition(name="a", rules={"write_allow": list(patterns)}))
+    for pattern in ("~/**", f"{link}/**", f"{link.parent}/**", f"{real}/**", f"{real.parent}/**",
+                    f"{tmp_path}/**"):
+        assert grants(pattern) == [], pattern
+    # Positive control: a directory inside the home is still granted, under both names.
+    assert {e["path"] for e in grants("~/notes/**")} == {str(notes), os.path.realpath(str(notes))}
+
+
+def test_write_grants_follow_the_agent_and_reach_file_write(env, tmp_path, monkeypatch):
     from app.context import reset_task_writable_paths, set_task_writable_paths
     from app.mcp.tools import fileio
+    from tests.outside_safe_paths import HOME as home_outside_tmp
+    # The agent's list names /tmp/**, which is refused, correctly, when it
+    # holds the home directory (a sandboxed HOME under /tmp).
+    monkeypatch.setenv("HOME", home_outside_tmp)
     assert enf.write_grants(ROOT, CID) == []
     ao.set_active(PID, CID, "noc")
     grants = enf.write_grants(ROOT, CID)

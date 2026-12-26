@@ -1218,22 +1218,34 @@ later, and each iteration re-derives what it should have been told —
 re-running builds, re-checking deploy hashes, re-litigating a defect an
 earlier iteration already fixed.
 
-Fix this with a plain file. `.ziya/` is writable by default, no scope
-grant needed. Give the loop a file and instruct every iteration to read
-it first and update it last:
+Fix this with an append-only log. `.ziya/` is writable by default, no
+scope grant needed. Give the loop one JSONL file and instruct every
+iteration to read it with `analyze` first and append to it last:
 
 ```
-"instructions": "FIRST: file_read .ziya/<card>-state.json (it may not
-exist yet — treat a missing file as an empty backlog). It holds
-{\\"backlog\\": [...], \\"done\\": [...], \\"facts\\": {...}}. Work the
-highest-priority item in backlog that is NOT in done. LAST: file_write
-the file back with your item moved to done, any newly discovered defect
-appended to backlog, and any durable fact (a deployed bundle hash, a
-verified path) recorded in facts so the next iteration does not have to
-re-derive it."
+"instructions": "FIRST: read .ziya/<card>-log.jsonl with
+analyze(sql=\\"SELECT * FROM log\\", inputs={\\"log\\":
+\\".ziya/<card>-log.jsonl\\"}) (it may not exist yet — treat a missing
+file as an empty backlog). Each line is one event: {\\"kind\\":
+\\"backlog\\" | \\"done\\" | \\"fact\\", \\"item\\": ..., \\"note\\":
+...}. Work the highest-priority backlog item that has no done line.
+LAST: append one line per event with the shell (echo '<json>' >>
+.ziya/<card>-log.jsonl): a done line for your item, a backlog line for
+any newly discovered defect, and a fact line for anything durable (a
+deployed bundle hash, a verified path) so the next iteration does not
+have to re-derive it."
 ```
 
-This is what keeps a long loop from re-treading ground: the file is the
+Never rewrite the log and never copy it per iteration: a line once
+written stays, and `analyze` derives the current state from the lines
+(what is still open, the latest value of a fact). A state object that
+each iteration reads whole and writes back whole loses a concurrent
+lane's update and grows into a directory of large JSON files. Records
+that must pass a schema go through `store_output` (or an
+`output_contract`) instead; they land in `.ziya/outputs/<family>.jsonl`
+and are read with `analyze` the same way.
+
+This is what keeps a long loop from re-treading ground: the log is the
 iteration-to-iteration memory that `{{previous}}` cannot be.
 
 ## Long-running commands

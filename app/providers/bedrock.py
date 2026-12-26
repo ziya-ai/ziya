@@ -1472,6 +1472,25 @@ class BedrockProvider(LLMProvider):
                         "🔍 NO_CONTENT_BLOCKS model=%s stop_reason=%r chunk_types=%s raw_message_stop=%s",
                         self.model_id, stop_reason, _chunk_types, json.dumps(chunk)[:600],
                     )
+                # Cutoff census.  On a max_tokens / length stop, say where the
+                # output budget went: a turn that reports output_tokens at the
+                # cap and no text is otherwise unexplained.  A tool_use block
+                # still in ``active_tools`` here was cut mid-arguments (it never
+                # got a content_block_stop, so no ToolUseEnd was yielded).
+                # Observational: the yielded events are unchanged.
+                if stop_reason in ("max_tokens", "length"):
+                    logger.info(
+                        "✂️ CUTOFF_CENSUS model=%s stop_reason=%r out_tok=%s "
+                        "text_chars=%d tool_json_chars=%d thinking_chars=%d "
+                        "open_tool_blocks=[%s]",
+                        self.model_id, stop_reason,
+                        _reported_output_tokens
+                        if _reported_output_tokens is not None else "?",
+                        _text_chars, _tool_json_chars, _thinking_chars,
+                        ", ".join(
+                            f"{t['name']}({len(t['partial_json'])} chars)"
+                            for t in active_tools.values()),
+                    )
                 # Thinking-visibility census.  Answers a question no other
                 # log line can: whether reasoning we are BILLED for was
                 # actually streamed to us.  ``billed`` is the API's own
