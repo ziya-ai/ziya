@@ -63,7 +63,7 @@ the file as text, separately.
 
 #### To run Difflib regression tests
 ```bash
-python tests/run_diff_tests.pl --multi
+python tests/run_diff_tests.py --multi
 ```
 
 #### To test dependencies in a clean environment before publication:
