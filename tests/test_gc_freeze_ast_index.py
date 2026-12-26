@@ -27,6 +27,30 @@ from app.utils.ast_parser.disk_cache import iter_cache
 from app.utils.ast_parser.ziya_ast_enhancer import ZiyaASTEnhancer
 from app.utils.stall_watchdog import GcPauses, describe_collector
 
+
+def test_the_collector_line_says_what_full_collections_freed():
+    """Stall log of 2026-12-25: 332 full collections of 3-9 s each, and no
+    way to tell whether they freed anything (whether a freeze was safe)."""
+    import gc as _gc
+    pauses = GcPauses()
+    _gc.callbacks.append(pauses)
+    try:
+        class _Node:
+            pass
+        for _ in range(50):
+            a, b = _Node(), _Node()
+            a.other, b.other = b, a            # a cycle only the collector frees
+        del a, b
+        _gc.collect()
+    finally:
+        _gc.callbacks.remove(pauses)
+    assert pauses.full_count >= 1
+    assert pauses.full_collected >= 100
+    line = describe_collector(pauses)
+    assert f"freed {pauses.last_full_collected:,} objects" in line
+    assert f"{pauses.full_collected:,} objects freed by all of them" in line
+    assert "freed" not in describe_collector(GcPauses())
+
 needs_freeze = pytest.mark.skipif(not hasattr(gc, "freeze"), reason="no gc.freeze")
 
 

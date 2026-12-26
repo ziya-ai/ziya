@@ -127,9 +127,11 @@ def test_the_collector_line_before_and_after_a_full_collection(pauses):
     _collect_with(lambda: time.sleep(0.1))
     line = sw.describe_collector(pauses)
     m = re.match(r"1 full collection since the watchdog started \(([\d.]+)s in total\), "
-                 r"the longest ([\d.]+)s, the last \d+s ago \(([\d.]+)s\); ", line)
+                 r"the longest ([\d.]+)s, the last \d+s ago \(([\d.]+)s, freed ([\d,]+) objects\); "
+                 r"([\d,]+) objects freed by all of them; ", line)
     assert m, line
     assert m.group(1) == m.group(2) == m.group(3) and float(m.group(1)) >= 0.1
+    assert m.group(4) == m.group(5)                         # one collection: the last is all
 
 
 def test_the_collector_line_says_when_full_collections_are_held_off(pauses):

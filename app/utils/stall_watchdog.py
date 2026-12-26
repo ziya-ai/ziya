@@ -166,6 +166,8 @@ class GcPauses:
         self.full_seconds = 0.0
         self.last_full: Optional[tuple] = None    # (ended_at, seconds, cpu)
         self.longest_full: Optional[tuple] = None
+        self.full_collected = 0                   # objects freed by full collections
+        self.last_full_collected: Optional[int] = None
 
     def __call__(self, phase: str, info: Dict) -> None:
         now = time.monotonic()
@@ -180,6 +182,12 @@ class GcPauses:
                 self.full_count += 1
                 self.full_seconds += secs
                 self.last_full = (now, secs, used)
+                # What it freed: near zero means the walk found only live
+                # objects, which a gc.freeze() would have spared it.
+                freed = info.get("collected")
+                self.last_full_collected = freed if isinstance(freed, int) else None
+                if isinstance(freed, int):
+                    self.full_collected += freed
                 if self.longest_full is None or secs > self.longest_full[1]:
                     self.longest_full = self.last_full
             if self.note_floor_s is not None and secs >= self.note_floor_s:
@@ -246,7 +254,10 @@ def describe_collector(pauses: GcPauses, now: Optional[float] = None) -> str:
         parts = [f"{pauses.full_count} full collection{'s' if pauses.full_count != 1 else ''} "
                  f"since the watchdog started ({pauses.full_seconds:.1f}s in total), "
                  f"the longest {longest[1]:.1f}s, "
-                 f"the last {_ago(now - last[0])} ago ({last[1]:.1f}s)"]
+                 f"the last {_ago(now - last[0])} ago ({last[1]:.1f}s"
+                 + (f", freed {pauses.last_full_collected:,} objects"
+                    if pauses.last_full_collected is not None else "")
+                 + f"); {pauses.full_collected:,} objects freed by all of them"]
     else:
         parts = ["no full collection since the watchdog started"]
     try:
