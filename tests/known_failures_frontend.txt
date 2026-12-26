@@ -6,18 +6,3 @@
 # scripts/ci_gate.py fails the build for any failure NOT listed here.
 # Do not add to this list.  When you fix a listed test, delete its line.
 
-api/__tests__/interactiveLoadDeadline.test.ts::project also bounds an HTTP error whose body stalls
-api/__tests__/unansweredRequestDeadlines.test.ts::startup info abandons an unanswered request and asks again
-components/__tests__/MemoryBrowser.domBudget.test.tsx::a large store mounts one page of cards, not one card per memory
-components/__tests__/handoffChainRows.test.ts::handoff chains in the sidebar: wiring the expanded set reaches the flatten and re-runs it
-components/__tests__/handoffLoadDeadline.test.tsx::unlocks the editor and shows a headers timeout without exposing the previous draft; reopening retries
-hooks/__tests__/useDelegatePollingDeadline.test.tsx::useDelegatePolling polls again after an unanswered request, and applies the next answer
-plugins/d3/__tests__/mermaidEdgeRerouterModernDom.test.ts::normalizeNodeId strips the render-id prefix and the counter
-plugins/d3/__tests__/mermaidEdgeRerouterModernDom.test.ts::parseModernEdgeId returns null for unknown ends or another id scheme
-plugins/d3/__tests__/mermaidEdgeRerouterModernDom.test.ts::parseModernEdgeId splits L_<src>_<tgt>_<n> using the known node ids
-plugins/d3/__tests__/mermaidEdgeRerouterModernDom.test.ts::shouldRerouteEdges counts Mermaid 11/12 edges
-plugins/d3/__tests__/mermaidGanttLabelColon.test.ts::gantt task-label colon preprocessor the fallback pass still fires, with the same encoding, when the strict pass declines the data
-plugins/d3/__tests__/mermaidStateConcurrentDivider.test.ts::stateDiagram concurrent-region divider keeps a `--` inside a composite state
-plugins/d3/__tests__/mermaidStateConcurrentDivider.test.ts::stateDiagram concurrent-region divider keeps it inside a nested composite too
-plugins/d3/__tests__/mermaidWrapLayout.test.ts
-utils/__tests__/titlePlaceholderMerge.test.ts::ChatContext wiring shell recovery derives the title for a first human message

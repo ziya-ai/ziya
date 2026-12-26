@@ -36,30 +36,23 @@ def _infra(block_id: str = "t"):
     )
 
 
-class TestParallelBlockHasNoBreadthAndNoGate:
-    """GAP 1: ``_execute_parallel`` re-raises but never records.
+class TestParallelBlockRecordsAndGates:
+    """Was GAP 1 ("``_execute_parallel`` re-raises but never records"),
+    closed since: the Parallel block now mirrors the parallel Repeat.
 
-    ``_execute_repeat``'s ``_run_one`` calls ``ctx.record_infra_fault``
-    in its except before propagating; the sibling container has no
-    equivalent, so a Parallel block's hold reports ``fault_count: 0`` and
-    ``fleet_wide: False`` no matter how many children died. On the run
-    surface that renders as no breadth strip at all -- the reader is told
-    a hold happened and given nothing to act on.
+    Each child runs under ``_gated``, which calls
+    ``ctx.record_infra_fault`` before propagating, and ``_watch_fanout``
+    cancels the in-flight siblings once the gate closes.  So a Parallel
+    block's hold reports its breadth, and it surfaces when the fault is
+    seen instead of after the slowest child (measured at 3.01 s for three
+    3 s children before the gate existed).
 
-    It also has no gate: the watcher that cancels in-flight siblings
-    lives only in the Repeat path, so every child runs to completion
-    against the dead dependency first. Measured at 3.01 s for three 3 s
-    children, i.e. the full sibling duration.
-
-    Fix is two lines mirroring the Repeat path (record in an except,
-    cancel from a concurrent watcher). Not applied here because it is a
-    behaviour change to a second container, and the CL6 critique stage
-    uses a Parallel block -- worth landing deliberately rather than as a
-    drive-by.
+    These two tests were written to pin the gap and said "invert this
+    test" for when it closed; they now pin the behaviour.
     """
 
     @pytest.mark.asyncio
-    async def test_parallel_block_records_no_faults(self):
+    async def test_parallel_block_records_the_fault(self):
         async def _work(block, **kw):
             if block.id == "a":
                 raise _infra("a")
@@ -76,24 +69,28 @@ class TestParallelBlockHasNoBreadthAndNoGate:
             with pytest.raises(TaskInfraError):
                 await be.execute_block(blk, ctx)
 
-        assert ctx.infra_faults == [], (
-            "if this is now non-empty, _execute_parallel has learned to "
-            "record faults -- invert this test"
-        )
+        assert [(f.kind, f.block_id) for f in ctx.infra_faults] == [
+            ("authentication_error", "a")]
         summary = ctx.infra_summary()
-        assert summary["fault_count"] == 0
-        assert summary["fleet_wide"] is False, (
-            "a Parallel block's hold cannot report fleet-wide breadth, so "
-            "the banner's FLEET badge never renders for this shape"
-        )
+        assert summary["fault_count"] == 1
+        # The breadth is measured against the Parallel's own width.
+        assert summary["fanout_width"] == 2
+        assert summary["block_ids"] == ["a"]
+        # A dead credential is shared by every sibling, so one fault is
+        # already fleet-wide and the banner's FLEET badge renders.
+        assert summary["fleet_wide"] is True
 
     @pytest.mark.asyncio
-    async def test_parallel_block_waits_for_every_sibling(self):
-        """No gate: the hold surfaces only after the slowest child."""
+    async def test_parallel_block_does_not_wait_for_every_sibling(self):
+        """The gate cancels the in-flight sibling: the hold surfaces when
+        the fault is seen, not after the slowest child."""
+        finished = []
+
         async def _work(block, **kw):
             if block.id == "a":
                 raise _infra("a")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(2.0)
+            finished.append(block.id)
             return Artifact(summary="ok", created_at=time.time())
 
         blk = Block(id="par", block_type="parallel", name="critics", body=[
@@ -108,10 +105,11 @@ class TestParallelBlockHasNoBreadthAndNoGate:
             with pytest.raises(TaskInfraError):
                 await be.execute_block(blk, ctx)
         elapsed = time.time() - t0
-        assert elapsed >= 0.4, (
-            f"held after {elapsed:.2f}s -- if this is now near-zero, a gate "
-            f"was added to _execute_parallel; invert this test"
+        assert elapsed < 1.5, (
+            f"held after {elapsed:.2f}s: the sibling (2 s) was waited for, "
+            f"so the fan-out gate no longer cancels a Parallel's children"
         )
+        assert finished == [], "the sibling ran to completion against the dead dependency"
 
 
 class TestUntilLoopHasNoGate:

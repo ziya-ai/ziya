@@ -21,6 +21,7 @@ import pytest
 
 from app.config.write_policy import WritePolicyManager
 from app.mcp_servers.write_policy import ShellWriteChecker
+from tests.outside_safe_paths import HOME as HOME_OUTSIDE_SAFE_PATHS
 
 
 @pytest.fixture
@@ -70,7 +71,10 @@ class TestBasePolicy:
 
     # The holes.
     @pytest.mark.parametrize("target", ["/etc/foo.md", "~/foo.md", "/etc/__tests__/x.py"])
-    def test_absolute_outside_root_does_not_match(self, pm, roots, target):
+    def test_absolute_outside_root_does_not_match(self, pm, roots, target, monkeypatch):
+        # ``~`` is a place no safe write path covers, so only the pattern
+        # could admit ``~/foo.md``.  (A home under /tmp is writable.)
+        monkeypatch.setenv("HOME", HOME_OUTSIDE_SAFE_PATHS)
         assert not pm.is_write_allowed(target, roots[0])
 
     def test_sibling_directory_is_outside(self, pm, roots):

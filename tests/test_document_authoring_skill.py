@@ -138,7 +138,8 @@ def test_prompt_export_uses_env_port_not_literal_6969():
     check, and forbid concluding "unreachable" from a single probe."""
     p = _prompt()
     i = p.index("5. To render a PDF")
-    block = p[i:p.index("\n6. ", i)]
+    # The prompt is hard-wrapped; a phrase may straddle a line break.
+    block = " ".join(p[i:p.index("\n6. ", i)].split())
     assert "localhost:$ZIYA_PORT/api/export/document" in block
     assert "6969" not in block, "a literal default port is what the stage copied"
     assert "%PDF" in block

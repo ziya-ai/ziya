@@ -84,8 +84,10 @@ class TestRetentionOverride:
         assert policy.conversation_data_ttl == timedelta(days=1)
         assert "ZIYA_RETENTION_OVERRIDE_DAYS" not in policy.policy_reason
 
-    def test_override_zero_is_noop(self):
-        """ZIYA_RETENTION_OVERRIDE_DAYS=0 should be treated as disabled."""
+    def test_override_zero_disables_retention(self):
+        """ZIYA_RETENTION_OVERRIDE_DAYS=0 means no retention limit: every
+        plugin-provided TTL is dropped (changed on purpose in 3881a2fb; it
+        used to mean "override off").  The plugin was still consulted."""
         provider = _mock_provider(_make_short_policy())
 
         with patch("app.plugins._data_retention_providers", [provider]):
@@ -93,7 +95,12 @@ class TestRetentionOverride:
                 from app.plugins import get_effective_retention_policy
                 policy = get_effective_retention_policy()
 
-        assert policy.conversation_data_ttl == timedelta(days=1)
+        provider.get_retention_policy.assert_called_once()
+        assert policy.conversation_data_ttl is None
+        assert policy.context_cache_ttl is None
+        assert policy.default_ttl is None
+        assert policy.custom_ttls == {}
+        assert "ZIYA_RETENTION_OVERRIDE_DAYS=0" in policy.policy_reason
 
     def test_invalid_value_ignored(self):
         """Non-numeric values should be ignored with a warning, not crash."""

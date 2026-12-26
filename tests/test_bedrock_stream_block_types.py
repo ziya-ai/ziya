@@ -4,11 +4,10 @@ types it handles by design.
 
 An adaptive-thinking response opens a ``thinking`` block at index 0,
 closes it with a ``signature_delta``, then opens a ``text`` block at
-index 1.  Neither the signature nor the text-block start requires any
-action -- text arrives via ``text_delta``, and thinking blocks are never
-echoed back upstream, so the signature has no consumer.  Both
-nevertheless fell through to a WARNING, several times per turn, on every
-tool-calling iteration.
+index 1.  The text-block start requires no action -- text arrives via
+``text_delta`` -- and the signature is kept on its thinking block for
+passback (``ThinkingBlock``), never shown.  Both once fell through to a
+WARNING, several times per turn, on every tool-calling iteration.
 
 That is worse than merely noisy: the same WARNING channel is the only
 signal for a genuinely unknown block/delta type, so a channel that cries
@@ -153,9 +152,25 @@ class TestKnownInertBlockTypesDoNotWarn:
     async def test_inert_types_are_logged_at_debug_not_dropped(self):
         # Downgraded, not deleted: a genuinely surprising stream is still
         # reconstructable from a DEBUG-level run.
-        _, _, debugs = await _drain(ADAPTIVE_THINKING_EVENTS)
-        assert any("signature_delta" in d for d in debugs)
+        events, _, debugs = await _drain(ADAPTIVE_THINKING_EVENTS)
         assert any("content_block_start type='text'" in d for d in debugs)
+        # A signature that closes an open thinking block is no longer inert:
+        # it is kept on the block for passback, so there is nothing to log.
+        from app.providers.base import ThinkingBlock
+        blocks = [e for e in events if isinstance(e, ThinkingBlock)]
+        assert [(b.content, b.signature) for b in blocks] == [("pondering", "abc123")]
+        assert not any("signature_delta" in d for d in debugs)
+
+    @pytest.mark.asyncio
+    async def test_a_signature_with_no_thinking_block_is_logged_at_debug(self):
+        # The one signature_delta that has no consumer: reconstructable from
+        # a DEBUG-level run, and not a warning.
+        events, warnings, debugs = await _drain([
+            _chunk({"type": "content_block_delta", "index": 3,
+                    "delta": {"type": "signature_delta", "signature": "abc123"}}),
+        ])
+        assert any("signature_delta index=3" in d for d in debugs)
+        assert warnings == [] and events == []
 
     @pytest.mark.asyncio
     async def test_signature_delta_yields_nothing(self):

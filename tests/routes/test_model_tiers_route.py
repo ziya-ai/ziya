@@ -14,6 +14,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
+from app.config.models_config import DEFAULT_MODELS, MODEL_CONFIGS
+
+
+def _tagged(endpoint):
+    """{rung: the first model of the endpoint tagged with it}."""
+    out = {}
+    for name, cfg in MODEL_CONFIGS[endpoint].items():
+        if cfg.get("tier"):
+            out.setdefault(cfg["tier"], name)
+    return out
+
+
 @pytest.fixture
 def client():
     from app.routes.model_routes import router
@@ -33,18 +45,22 @@ def test_get_model_tiers_bedrock(client):
     tiers = {t["tier"]: t for t in data["tiers"]}
     assert set(tiers) == {"xsmall", "small", "medium", "large", "frontier"}
 
+    # Expectations come from the tier tags in MODEL_CONFIGS, so a model
+    # release that moves a tag does not make this test stale again.
+    tagged = _tagged("bedrock")
     # Exactly-tagged rungs resolve to their tagged model and are flagged exact.
-    # 'medium' is the center rung = default model (sonnet5 on Bedrock).
-    assert tiers["xsmall"]["resolved_model"] == "nova-micro"
-    assert tiers["xsmall"]["exact"] is True
-    assert tiers["small"]["resolved_model"] == "nova-lite"
-    assert tiers["small"]["exact"] is True
-    assert tiers["medium"]["resolved_model"] == "sonnet5"
-    assert tiers["medium"]["exact"] is True
-    assert tiers["large"]["resolved_model"] == "opus4.8"
-    assert tiers["large"]["exact"] is True
-    assert tiers["frontier"]["resolved_model"] == "fable5"
-    assert tiers["frontier"]["exact"] is True
+    assert {"small", "medium", "large", "frontier"} <= set(tagged)
+    for rung, model in tagged.items():
+        assert tiers[rung]["resolved_model"] == model, rung
+        assert tiers[rung]["exact"] is True, rung
+    # A rung with no tagged model still resolves, rounding up to the nearest
+    # tagged rung, and is flagged as not exact.  Bedrock has no xsmall: its
+    # Nova models are untagged on purpose (they cannot take the full tool
+    # surface), so xsmall is served by the small rung's model.
+    assert "xsmall" not in tagged
+    assert tiers["xsmall"]["exact"] is False
+    assert tiers["xsmall"]["resolved_model"] == tagged["small"]
+    assert not any(t["resolved_model"].startswith("nova") for t in tiers.values())
 
 
 def test_get_model_tiers_defaults_to_env_endpoint(client):
@@ -55,7 +71,8 @@ def test_get_model_tiers_defaults_to_env_endpoint(client):
     data = response.json()
     assert data["endpoint"] == "openai"
     tiers = {t["tier"]: t for t in data["tiers"]}
-    assert tiers["medium"]["resolved_model"] == "gpt-5.5"
+    assert tiers["medium"]["resolved_model"] == DEFAULT_MODELS["openai"]
+    assert tiers["medium"]["resolved_model"] == _tagged("openai")["medium"]
     assert tiers["medium"]["exact"] is True
 
 

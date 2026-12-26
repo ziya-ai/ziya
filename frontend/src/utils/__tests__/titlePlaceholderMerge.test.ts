@@ -91,9 +91,12 @@ describe('ChatContext wiring', () => {
     });
 
     it('shell recovery derives the title for a first human message', () => {
-        const start = src.indexOf('const fresh = toApply.filter');
+        // `fresh`: the queued messages the recovered body did not already hold.
+        const start = src.indexOf('fresh } = applyQueuedToRecovered(base, toApply);');
         expect(start).toBeGreaterThan(0);
-        const block = src.slice(start, src.indexOf('}));', start));
+        const end = src.indexOf('setConversations(prev', start);
+        expect(end).toBeGreaterThan(start);
+        const block = src.slice(start, end);
         expect(block).toMatch(/shouldDeriveTitleFromMessage\(/);
         // The whole message, so a first message of only attachments is
         // titled by its filenames.  No length argument: a stored title is no

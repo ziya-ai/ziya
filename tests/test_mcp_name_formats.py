@@ -50,7 +50,8 @@ def test_clean_sentinels_with_n_tags():
     
     # Test case: Complete tool call with <n> tags
     test_input = "This is a test <TOOL_SENTINEL><n>tool_name</n><arguments>{}</arguments></TOOL_SENTINEL> with a tool call."
-    expected_output = "This is a test  with a tool call."
+    # clean_sentinels removes the block and collapses the doubled space it leaves.
+    expected_output = "This is a test with a tool call."
     actual_output = clean_sentinels(test_input)
     assert actual_output == expected_output, f"Expected: {expected_output}, Got: {actual_output}"
     
@@ -62,7 +63,8 @@ def test_clean_sentinels_with_name_tags():
     
     # Test case: Complete tool call with <name> tags
     test_input = "This is a test <TOOL_SENTINEL><name>tool_name</name><arguments>{}</arguments></TOOL_SENTINEL> with a tool call."
-    expected_output = "This is a test  with a tool call."
+    # clean_sentinels removes the block and collapses the doubled space it leaves.
+    expected_output = "This is a test with a tool call."
     actual_output = clean_sentinels(test_input)
     assert actual_output == expected_output, f"Expected: {expected_output}, Got: {actual_output}"
     

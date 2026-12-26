@@ -43,6 +43,7 @@ def test_status_reports_configured_backend(client):
         "device": "cuda",
         "compute_type": "float16",
         "model_loaded": False,
+        "max_bytes": transcription_routes.transcription_max_bytes(),
         "install_hint": None,
     }
 
@@ -150,7 +151,8 @@ def test_transcribe_rejects_unsupported_audio_type(client):
 def test_transcribe_rejects_oversized_stream(client):
     with (
         patch.object(transcription_routes, "_dependency_available", return_value=True),
-        patch.object(transcription_routes, "MAX_AUDIO_BYTES", 4),
+        # The ceiling is read per request from ZIYA_TRANSCRIBE_MAX_MB.
+        patch.object(transcription_routes, "transcription_max_bytes", return_value=4),
     ):
         response = client.post(
             "/api/transcribe",

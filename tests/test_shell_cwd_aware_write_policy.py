@@ -24,11 +24,22 @@ from app.config.write_policy import WritePolicyManager
 from app.mcp_servers import write_policy as wp
 from app.mcp_servers.shell_server import ShellServer
 from app.mcp_servers.write_policy import ShellWriteChecker
+from tests.outside_safe_paths import HOME as HOME_OUTSIDE_SAFE_PATHS
 
 
 # --------------------------------------------------------------------------- #
 # Fixtures
 # --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def home_outside_safe_paths(monkeypatch):
+    """HOME is under no safe write path, so a refusal of a write to
+    ``~/.ziya`` is the policy's and an allowance would be the bug.  With the
+    real HOME under /tmp such a write is allowed, correctly."""
+    monkeypatch.setenv("HOME", HOME_OUTSIDE_SAFE_PATHS)
+    assert os.path.expanduser("~") == HOME_OUTSIDE_SAFE_PATHS
+    return HOME_OUTSIDE_SAFE_PATHS
+
 
 @pytest.fixture
 def project_root(tmp_path):
@@ -211,7 +222,7 @@ class TestCheckVerdicts:
     def test_cd_into_project_ziya_then_relative_write(self, checker, split):
         assert checker.check("cd .ziya && cp /tmp/x state.json", split) == (True, "")
 
-    def test_home_escape_via_cd_is_denied(self, checker, split):
+    def test_home_escape_via_cd_is_denied(self, checker, split, home_outside_safe_paths):
         # Passed before the fix: ``.ziya/settings.json`` matched the project's
         # safe path while the executor wrote ~/.ziya/settings.json.
         ok, reason = checker.check("cd ~ && cp /tmp/payload .ziya/settings.json", split)
@@ -288,7 +299,7 @@ class TestCheckVerdicts:
         ok, _ = checker.check("cd .ziya && cd .. && cp /tmp/x y", split)
         assert not ok
 
-    def test_interpreter_literal_write_follows_cwd(self, checker, split):
+    def test_interpreter_literal_write_follows_cwd(self, checker, split, home_outside_safe_paths):
         ok, reason = checker.check(
             "cd /tmp && python3 -c \"open('out.txt','w').write('x')\"", split)
         assert ok, reason

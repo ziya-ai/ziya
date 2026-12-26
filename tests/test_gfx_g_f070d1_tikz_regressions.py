@@ -65,7 +65,18 @@ def test_foreach_colour_value_list_is_left_intact_on_dark():
     seg = out[out.index("in {") + 4: out.index("}{")]
     assert "color={" not in seg and "rgb,255" not in seg, (
         f"\\foreach value list was corrupted by the dark lift: {seg!r}")
-    assert "blue,green,orange,violet,purple,gray" in seg
+    # Still seven plain items, in the author's order.  An item under the floor
+    # on the dark page may be re-tinted toward white (blue!60!white, the D-238
+    # palette clamp): a comma-free xcolor expression that is still one loop
+    # value and a valid option.  Items that pass are untouched.
+    items = seg.split(",")
+    assert [i.split("!")[0] for i in items] == [
+        "red", "blue", "green", "orange", "violet", "purple", "gray"], seg
+    assert all(re.fullmatch(r"[a-z]+(!\d+!white)?", i) for i in items), seg
+    for i in ("red", "green", "orange", "gray"):
+        assert i in items                  # legible already: byte-identical
+    for i in items:
+        assert _contrast_ratio(_resolve_xcolor_rgb(i), DARK) >= GRAPH_FLOOR, i
 
 
 def test_bare_colour_option_inside_brackets_is_still_lifted_on_dark():

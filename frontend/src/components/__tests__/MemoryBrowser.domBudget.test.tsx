@@ -75,4 +75,6 @@ it('a large store mounts one page of cards, not one card per memory', async () =
     await flush();
     expect(cards()).toBe(2 * EXPLORER_PAGE);
     view.unmount();
-});
+// Mounting 100 and then 200 antd cards in jsdom takes about 5 s alone and
+// longer beside other suites; the budget asserted here is DOM nodes.
+}, 60_000);

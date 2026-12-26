@@ -172,29 +172,67 @@ def test_non_auth_failure_does_not_rebuild(monkeypatch):
 
 
 def test_launch_preflight_offloads_check_aws_credentials():
-    tree = ast.parse((ROOT / "app/api/task_cards.py").read_text())
-    runs = [n for n in ast.walk(tree)
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_run"]
-    assert runs, "async _run not found in app/api/task_cards.py -- renamed?"
-    inline, offloaded = [], []
-
-    def visit(node, off):
-        for ch in ast.iter_child_nodes(node):
-            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                continue
-            o = off
-            if isinstance(ch, ast.Call):
-                f = ch.func
+    """The launch preflight moved out of ``app/api/task_cards.py`` ``_run``
+    into ``app/agents/run_driver.py`` ``_preflight``, which every launch path
+    shares, and the check itself into ``app/utils/credential_preflight``.
+    ``_preflight`` must reach the blocking check only through the awaited
+    ``check_endpoint_async``; nothing that builds a client or calls STS may
+    be called inline."""
+    blocking = {"check_aws_credentials", "check_endpoint", "_check_uncached", "_bedrock_check"}
+    tree = ast.parse((ROOT / "app/agents/run_driver.py").read_text())
+    fns = [n for n in ast.walk(tree)
+           if isinstance(n, ast.AsyncFunctionDef) and n.name == "_preflight"]
+    assert fns, "async _preflight not found in app/agents/run_driver.py -- renamed?"
+    inline, awaited = [], []
+    for fn in fns:
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
+                f = node.value.func
+                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) \
+                        == "check_endpoint_async":
+                    awaited.append(node.lineno)
+            if isinstance(node, ast.Call):
+                f = node.func
                 name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
-                if name in ("to_thread", "run_in_executor"):
-                    o = True
-                    if any(getattr(a, "id", None) == "check_aws_credentials" for a in ch.args):
-                        offloaded.append(ch.lineno)
-                elif name == "check_aws_credentials" and not off:
-                    inline.append(ch.lineno)
-            visit(ch, o)
+                if name in blocking:
+                    inline.append((name, node.lineno))
+    assert not inline, f"blocking credential check called on the event loop: {inline}"
+    assert awaited, "launch preflight no longer checks credentials at all"
 
-    for fn in runs:
-        visit(fn, False)
-    assert not inline, f"check_aws_credentials called on the event loop at L{inline}"
-    assert offloaded, "preflight no longer checks credentials at all"
+    # The launch path of the task-card API goes through that driver.
+    api = (ROOT / "app/api/task_cards.py").read_text()
+    assert "start_run(" in api and not blocking & {
+        (n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None))
+        for n in ast.walk(ast.parse(api)) if isinstance(n, ast.Call)}
+
+
+def test_check_endpoint_async_runs_the_check_off_the_event_loop(monkeypatch):
+    """What ``_preflight`` awaits: a forced check (the launch's) runs
+    ``check_endpoint`` on the credential-check pool, never on the loop's
+    thread and never on the default executor."""
+    from app.utils import credential_preflight as cp
+    cp.reset_for_tests()
+    monkeypatch.delenv(cp.SKIP_ENV, raising=False)
+    seen = {}
+
+    def fake_check(endpoint=None, *, ttl_s=cp.TTL_SECS, force=False):
+        seen.update(thread=threading.current_thread(), endpoint=endpoint, force=force)
+        return True, "ok"
+
+    monkeypatch.setattr(cp, "check_endpoint", fake_check)
+    monkeypatch.setattr(asyncio, "to_thread", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("the default executor must not be used for a credential check")))
+
+    async def go():
+        loop_thread = threading.current_thread()
+        out = await cp.check_endpoint_async("bedrock", force=True)
+        return loop_thread, out
+
+    try:
+        loop_thread, out = asyncio.run(go())
+    finally:
+        cp.reset_for_tests()
+    assert out == (True, "ok")
+    assert seen["endpoint"] == "bedrock" and seen["force"] is True
+    assert seen["thread"] is not loop_thread
+    assert seen["thread"].name.startswith("ziya-cred-check")

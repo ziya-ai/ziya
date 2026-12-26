@@ -94,11 +94,13 @@ def test_index_lists_chat_started_jobs_per_conversation_and_excludes_run_owned(e
 
 def test_exited_state_is_stable_and_names_its_conversation(env):
     root, _, mgr = env
-    jid = _start(mgr, root, "bash -c 'exit 3'")
+    # ``false``: on the default shell allowlist, unlike ``bash``, which
+    # this test used and which only an operator's own configuration allows.
+    jid = _start(mgr, root, "false")
     _wait_exit(mgr, jid, root)
     job = mgr.get(jid, str(root))
     a, b = job.state(), job.state()
-    assert a["state"] == "exited" and a["exit_code"] == 3
+    assert a["state"] == "exited" and a["exit_code"] == 1
     assert a["conversation_id"] == CONV
     assert a == b
     # The cached final state is handed out as a copy: a caller annotating it

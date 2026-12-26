@@ -684,8 +684,8 @@ def get_effective_retention_policy() -> DataRetentionPolicy:
     is checked.  When set to a positive number, every TTL category in the
     merged policy is raised to *at least* that many days.  This allows a
     local administrator to relax an overly aggressive corporate policy
-    without modifying the plugin itself.  Set to ``0`` to disable the
-    override (same as unsetting the variable).
+    without modifying the plugin itself.  Set to ``0`` for no retention
+    limit: every plugin-provided TTL is dropped.
 
     Returns:
         DataRetentionPolicy with the effective (most restrictive) TTLs.

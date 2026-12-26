@@ -84,7 +84,11 @@ def _tool_turn():
         TextDelta(content="Reading two files, then writing one."),
         *_tool_call("t1", "file_read", {"path": "a.py"}, 1),
         *_tool_call("t2", "file_read", {"path": "b.py"}, 2),
-        *_tool_call("t3", "file_write", {"path": "c.py", "content": "x"}, 3),
+        # Writes the file t1 reads, so it conflicts with the group of reads
+        # whatever the write policy says about the path.  (A write to a path
+        # of its own that the policy allows joins the group:
+        # app/utils/tool_footprint.py, tests/test_tool_footprint.py.)
+        *_tool_call("t3", "file_write", {"path": "a.py", "content": "x"}, 3),
         StreamEnd(stop_reason="tool_use"),
     ]
 
@@ -151,7 +155,7 @@ class TestExecutorRoutesThroughToolBatch:
         # Reads overlapped: t2 started before the slow t1 ended.
         assert log.index(("start", "t2")) < log.index(("end", "t1")), (
             "the two file_read calls ran serially — executor is not batching")
-        # Write is a barrier: did not start until both reads ended.
+        # The conflicting write did not start until both reads ended.
         assert log.index(("start", "t3")) > log.index(("end", "t1"))
         assert log.index(("start", "t3")) > log.index(("end", "t2"))
 

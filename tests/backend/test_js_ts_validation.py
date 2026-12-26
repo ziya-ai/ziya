@@ -278,36 +278,61 @@ class TestTscPathResolution(unittest.TestCase):
 
 class TestPipelineValidatorPathResolution(unittest.TestCase):
     """
-    pipeline_validator.py should fall back to the request-scoped project root
-    (get_project_root()) when the file is not found under ZIYA_USER_CODEBASE_DIR.
+    pipeline_validator.py resolves a diff's path against the request-scoped
+    project root, and against nothing else.  (It used to try
+    ZIYA_USER_CODEBASE_DIR first and fall back to the project root when the
+    file was missing there; that fallback let a file from another root be
+    validated, and was removed in 34eaa3cd.  These were source-text checks of
+    the fallback; they now run the validator.)
     """
 
-    def _get_validator_source(self) -> str:
-        validator_path = os.path.normpath(os.path.join(
-            os.path.dirname(__file__),
-            '..', '..',
-            'app', 'utils', 'diff_utils', 'validation', 'pipeline_validator.py'
-        ))
-        with open(validator_path, encoding="utf-8") as f:
-            return f.read()
+    REL = "src/thing.py"
+    DIFF = (
+        "diff --git a/src/thing.py b/src/thing.py\n--- a/src/thing.py\n+++ b/src/thing.py\n"
+        "@@ -1,3 +1,3 @@\n a = 1\n-b = 2\n+b = 3\n c = 3\n"
+    )
+
+    def _validate(self, project_has_file: bool, launch_has_file: bool):
+        import contextvars
+        import tempfile
+        from app.context import set_project_root
+        from app.utils.diff_utils.validation.pipeline_validator import (
+            validate_diff_with_full_pipeline,
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        proj = os.path.join(os.path.realpath(tmp.name), "proj")
+        launch = os.path.join(os.path.realpath(tmp.name), "launch")
+        for root, has in ((proj, project_has_file), (launch, launch_has_file)):
+            os.makedirs(os.path.join(root, "src"))
+            if has:
+                with open(os.path.join(root, self.REL), "w", encoding="utf-8") as f:
+                    f.write("a = 1\nb = 2\nc = 3\n")
+
+        def run():
+            set_project_root(proj)
+            return validate_diff_with_full_pipeline(self.DIFF, self.REL)
+
+        with mock.patch.dict(os.environ, {"ZIYA_USER_CODEBASE_DIR": launch}):
+            # A copy of the context, so the root set here does not leak.
+            return contextvars.copy_context().run(run), proj, launch
 
     def test_cwd_fallback_present(self):
-        source = self._get_validator_source()
-        self.assertIn('get_project_root()', source,
-                      "pipeline_validator should fall back to the request-scoped "
-                      "project root when file not found at primary codebase_dir")
+        """The file under the request's project root is the one validated,
+        whatever ZIYA_USER_CODEBASE_DIR holds."""
+        res, _proj, _launch = self._validate(project_has_file=True, launch_has_file=False)
+        self.assertTrue(res["can_apply"], res)
+        self.assertNotIn("does not exist", res["model_feedback"])
 
     def test_cwd_fallback_only_used_when_primary_path_missing(self):
-        """The project-root fallback must be guarded by an os.path.exists check."""
-        source = self._get_validator_source()
-        # Anchor on cwd_candidate, which uniquely marks the fallback block (a
-        # bare get_project_root() also appears later for the temp-dir redirect).
-        cwd_idx = source.find('cwd_candidate')
-        self.assertGreater(cwd_idx, -1)
-        # There must be an 'os.path.exists' check before the fallback
-        pre_cwd = source[:cwd_idx]
-        self.assertIn('os.path.exists', pre_cwd,
-                      "project-root fallback should only activate when primary path doesn't exist")
+        """A file missing from the project root is missing: the same path
+        under another root is named in the feedback, never validated."""
+        res, proj, launch = self._validate(project_has_file=False, launch_has_file=True)
+        self.assertFalse(res["can_apply"], res)
+        self.assertEqual(res["total_hunks"], 0)
+        self.assertIn("does not exist", res["model_feedback"])
+        self.assertIn(proj, res["model_feedback"])
+        self.assertIn(launch, res["model_feedback"])
 
 
 if __name__ == '__main__':

@@ -51,7 +51,10 @@ def test_fit_overwide_tables_function_exists():
 def test_overwide_table_is_invoked_in_readiness():
     src = _source_without_comments()
     # It must actually run in the readiness path (not merely defined).
-    assert re.search(r"fitOverwideTables\(\s*node\s*\)", src), (
+    # Called on the readiness node; since the content box became a measured
+    # value it takes that as a second argument.  ("function fitOverwideTables("
+    # declares 'root', so the definition cannot satisfy this.)
+    assert re.search(r"(?<!function )fitOverwideTables\(\s*node\s*[,)]", src), (
         "fitOverwideTables is defined but never called from finalizeReadiness — "
         "the fix would not take effect at capture time"
     )

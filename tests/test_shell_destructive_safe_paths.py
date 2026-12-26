@@ -19,17 +19,30 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+from tests.outside_safe_paths import PROJECT
+
 
 @pytest.fixture
 def shell_server():
-    """Create a ShellServer with default configuration."""
+    """Create a ShellServer with default configuration.
+
+    Its write checker is anchored to a project that is under no safe write
+    path, as ``handle_request`` anchors it to the caller's root.  With no
+    root the relative targets below were judged against whatever root the
+    environment happened to name: with none, ``.ziya/`` was refused; with
+    one under /tmp, every project file was writable.
+    """
     # Ensure we get a clean environment
     old_yolo = os.environ.pop('YOLO_MODE', None)
+    server = None
     try:
         from app.mcp_servers.shell_server import ShellServer
         server = ShellServer()
+        server.write_checker.set_project_root(PROJECT)
         yield server
     finally:
+        if server is not None:
+            server.write_checker.clear_project_root()
         if old_yolo is not None:
             os.environ['YOLO_MODE'] = old_yolo
 
@@ -234,15 +247,18 @@ class TestEndToEndViaHandleRequest:
                 "name": "run_shell_command",
                 # Without a root this test passes for the WRONG reason: it
                 # would match the NO PROJECT ROOT refusal instead of the
-                # write-policy denial it is asserting.
+                # write-policy denial it is asserting.  The root is one
+                # outside every safe write path: the checkout (os.getcwd())
+                # may be under /tmp, where the rm is allowed.
                 "arguments": {"command": "rm src/important.py",
-                              "_project_root": os.getcwd()},
+                              "_project_root": PROJECT},
             },
         })
 
         assert "error" in response
         msg = response["error"]["message"]
-        assert "WRITE BLOCKED" in msg or "blocked" in msg.lower()
+        assert "WRITE BLOCKED" in msg
+        assert "NO PROJECT ROOT" not in msg
 
     @pytest.mark.asyncio
     async def test_mkdir_tmp_succeeds_end_to_end(self, shell_server):

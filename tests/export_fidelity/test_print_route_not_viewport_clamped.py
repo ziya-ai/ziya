@@ -61,8 +61,17 @@ def test_index_css_still_has_the_app_viewport_clamp():
     """Sanity anchor: the clamp we are opting OUT of must still exist, else the
     escape hatch below would be meaningless (and this test stale)."""
     css = _read(_INDEX_CSS)
-    body = _rule_body(css, "body")  # first `body { ... }` block is the base rule
-    assert "height: 100vh" in body, "base body no longer pins height:100vh"
+    # Every rule whose selector is a bare 'body' (alone or in a comma
+    # list such as 'html, body'): the clamp is spread over two of them.
+    body = "\n".join(
+        m.group(2) for m in re.finditer(r"([^{}@]+)\{([^{}]*)\}", css)
+        if "body" in [s.strip() for s in
+                      re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S).split(",")]
+    )
+    # One viewport tall: 100vh originally; 100% of <html> since the UI zoom
+    # (percentages are exempt from CSS zoom, viewport units are not).
+    assert re.search(r"(?<![-\w])height:\s*100(vh|%)", body), \
+        "base body no longer pins its height to one viewport"
     assert "overflow: hidden" in body, "base body no longer sets overflow:hidden"
     assert "position: fixed" in body, "base body no longer sets position:fixed"
 

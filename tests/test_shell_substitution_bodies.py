@@ -32,6 +32,7 @@ from app.config.write_policy import WritePolicyManager
 from app.mcp_servers import shell_server as ss
 from app.mcp_servers.shell_server import ShellServer
 from app.mcp_servers.write_policy import ShellWriteChecker
+from tests.outside_safe_paths import HOME as HOME_OUTSIDE_SAFE_PATHS
 
 
 @pytest.fixture
@@ -129,10 +130,13 @@ class TestBodyInheritsSegmentCwd:
         ok, reason = _check(server, checker, "echo $(cd /tmp && cp a b)")
         assert ok, reason
 
-    def test_cd_inside_body_cannot_escape(self, server, checker):
+    def test_cd_inside_body_cannot_escape(self, server, checker, monkeypatch):
+        # A HOME under no safe write path; under /tmp the write is allowed.
+        monkeypatch.setenv("HOME", HOME_OUTSIDE_SAFE_PATHS)
         ok, reason = _check(server, checker, "echo $(cd ~ && cp x .ziya/y)")
         assert not ok
         assert "command substitution" in reason
+        assert os.path.join(HOME_OUTSIDE_SAFE_PATHS, ".ziya", "y") in reason
 
     def test_cd_inside_body_does_not_leak_to_enclosing_command(self, server, checker):
         # The body runs in a subshell; the outer ``cp`` is still in the

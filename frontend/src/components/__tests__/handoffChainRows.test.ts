@@ -61,8 +61,17 @@ describe('handoff chains in the sidebar: wiring', () => {
     });
 
     it('the expanded set reaches the flatten and re-runs it', () => {
-        expect(src).toContain('{ folds: childFolds, ctx: childFoldCtx, expandedChains }');
-        expect(src).toContain('[treeData, expandedSet, childFolds, childFoldCtx, expandedChains]');
+        // The flatNodes memo: its call and its dependency list.  While a
+        // filter is on it passes the filtered folds, so both spell more
+        // than the expanded set.
+        const start = src.indexOf('const flatNodes = useMemo(');
+        expect(start).toBeGreaterThan(-1);
+        const memo = src.slice(start, src.indexOf('const flatNodesRef', start));
+        const call = memo.slice(memo.indexOf('flattenVisibleNodes('), memo.lastIndexOf('['));
+        const deps = memo.slice(memo.lastIndexOf('['));
+        expect(call).toMatch(/ctx: childFoldCtx, expandedChains\b/);
+        expect(deps).toMatch(/\bexpandedChains\b/);
+        expect(deps).toMatch(/\bchildFoldCtx\b/);
         expect(src).toContain('onClick={() => handleToggleChain(fold.rootId)}');
     });
 

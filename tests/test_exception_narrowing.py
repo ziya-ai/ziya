@@ -278,11 +278,20 @@ class TestAgentExceptionNarrowing:
     def test_broad_handlers_documented(self):
         """Intentionally broad handlers in agent.py have comments."""
         src = self._read_agent_source()
-        broad_comments = src.count('Intentionally broad')
-        # At least 5 documented broad handlers:
-        # retry loop (890), outer retry (1029), provider invoke (1338),
-        # Google API (2000), safe_astream_log (2242), _ensure_safe_chunk (2332)
-        assert broad_comments >= 5, f"Expected >=5 documented broad handlers, found {broad_comments}"
+        import re
+        # A broad handler is documented on its own line, either as
+        # "# Intentionally broad: <why>" or as "# noqa: BLE001 -- <why>"
+        # (the provider-invoke handler, since its retry was limited to
+        # transient failures).
+        documented = re.findall(
+            r'except (?:Exception|BaseException)[^\n]*#\s*'
+            r'(?:Intentionally broad: \S|noqa: BLE001 -- \S)', src)
+        # At least 5: retry loop, outer retry, provider invoke,
+        # safe_astream_log, _ensure_safe_chunk.
+        assert len(documented) >= 5, (
+            f"Expected >=5 documented broad handlers, found {len(documented)}")
+        assert 'except Exception as e:  # noqa: BLE001 -- classified below' in src, (
+            "the provider-invoke handler lost its justification comment")
 
     def test_model_reinit_narrowed(self):
         """Model reinit for throttling retry catches specific errors."""

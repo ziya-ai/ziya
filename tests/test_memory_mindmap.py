@@ -224,4 +224,9 @@ class TestProgressivePrompt:
             from app.memory.prompt import get_memory_prompt_section
             section = get_memory_prompt_section()
             assert "A fact" in section
-            assert "memory_context" not in section  # No handles-only mode
+            # No handles-only mode: the facts are listed and there is no
+            # domain index.  (The standing guidance names memory_context in
+            # both modes, so the tool's name alone says nothing.)
+            assert "### Known Facts" in section
+            assert "Domain Overview" not in section
+            assert "total memories across" not in section

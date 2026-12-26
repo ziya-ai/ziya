@@ -18,6 +18,14 @@ import pytest
 from app.mcp.manager import MCPManager
 
 
+@pytest.fixture(autouse=True)
+def _mcp_enabled(monkeypatch):
+    """initialize() reads no config when MCP is disabled.  Several test
+    modules set ZIYA_ENABLE_MCP=false at import, which holds for the whole
+    session, so say what these tests need."""
+    monkeypatch.setenv("ZIYA_ENABLE_MCP", "true")
+
+
 @pytest.fixture
 def bad_config_file(tmp_path):
     """Create a temporary mcp_config.json with invalid JSON."""
@@ -137,3 +145,12 @@ class TestMCPConfigError:
         manager = _make_manager(None)
         info = manager.get_config_search_info()
         assert info.get("config_error") is None
+
+    @pytest.mark.asyncio
+    async def test_disabled_mcp_reads_no_config(self, bad_config_file, monkeypatch):
+        """Control for the fixture above: with MCP off the file is never read."""
+        monkeypatch.setenv("ZIYA_ENABLE_MCP", "false")
+        manager = _make_manager(bad_config_file)
+        await _initialize_with_fixed_path(manager)
+        assert manager.config_error is None
+        assert manager.is_initialized is False

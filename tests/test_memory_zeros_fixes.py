@@ -17,6 +17,7 @@ displayed zeros for usage counters and why contested memories were invisible:
  10. /api/v1/memory/all includes contested memories
 """
 import asyncio
+import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -445,6 +446,8 @@ class _FakeProvider:
         self._mapping = mapping
 
     def embed_text(self, text):
+        self.threads = getattr(self, "threads", [])
+        self.threads.append(threading.current_thread())
         # Response windows hash to a "used" vector for matching content.
         for needle, vec in self._mapping.items():
             if needle in text:
@@ -475,21 +478,18 @@ class TestApplyFeedbackNonBlocking:
         provider = _FakeProvider({"obp budget answer": used_vec})
         fb.record_load("conv-1", [m.id])
 
-        to_thread_calls = []
-        real_to_thread = asyncio.to_thread
-
-        async def _counting_to_thread(fn, *a, **k):
-            to_thread_calls.append(fn)
-            return await real_to_thread(fn, *a, **k)
-
         with patch("app.services.embedding_service.get_embedding_provider", return_value=provider), \
              patch("app.services.embedding_service.get_embedding_cache", return_value=cache), \
-             patch("app.storage.memory.get_memory_storage", return_value=st), \
-             patch("app.memory.feedback.asyncio.to_thread", side_effect=_counting_to_thread):
+             patch("app.storage.memory.get_memory_storage", return_value=st):
             res = await fb.apply_feedback("conv-1", "the obp budget answer is 512mb")
 
-        # The embedding work went through asyncio.to_thread (non-blocking).
-        assert len(to_thread_calls) == 1
+        # The embedding work ran off the event loop (non-blocking), on the
+        # feedback pool (it was asyncio.to_thread until the pool of
+        # 2026-12-09; tests/test_memory_feedback_own_pool.py covers the pool).
+        assert provider.threads
+        loop_thread = threading.current_thread()
+        assert all(t is not loop_thread for t in provider.threads)
+        assert all(t.name.startswith("ziya-memory-feedback") for t in provider.threads)
         assert res["loaded"] == 1
         assert res["used"] == 1
         got = st.get(m.id)

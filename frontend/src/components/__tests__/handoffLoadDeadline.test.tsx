@@ -2,7 +2,7 @@
 import React from 'react';
 import { render, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { SINGLE_TIMEOUT_MS } from '../../api/timedFetch';
+import { SINGLE_TIMEOUT_MS, _muteDiagnosisForTests } from '../../api/timedFetch';
 const mockErrors: string[] = [];
 jest.mock('uuid', () => ({ v4: () => 'id' }));
 jest.mock('../../context/ActiveChatContext', () => ({ useActiveChat: () => ({ streamingConversations: new Set() }) }));
@@ -23,6 +23,8 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 let mode: 'headers' | 'body' | 'ok';
 let signal: AbortSignal | null | undefined;
 beforeEach(() => {
+  // The timeout diagnosis probes through the same fetch and would replace `signal`.
+  _muteDiagnosisForTests();
   jest.useFakeTimers(); mockErrors.length = 0;
   global.fetch = jest.fn((url: string, init?: RequestInit) => {
     signal = init?.signal;

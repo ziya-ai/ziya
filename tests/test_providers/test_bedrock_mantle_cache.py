@@ -74,9 +74,17 @@ class TestMarkerPlacement:
         assert _count_markers(out) == 1
         assert out[-2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
 
-    def test_iteration_zero_untouched(self, mantle_provider):
+    def test_iteration_zero_is_marked_like_any_other(self, mantle_provider):
+        # Iteration 0 is the first model call of each user turn, not the
+        # first turn of the conversation.  Left unmarked, replayed history
+        # was never cache-read at the start of a turn (changed on purpose
+        # 2026-09-19, as in BedrockProvider.prepare_cache_control).
         msgs = _history(6)
-        assert mantle_provider.prepare_cache_control(msgs, iteration=0) == msgs
+        out = mantle_provider.prepare_cache_control(msgs, iteration=0)
+        assert _count_markers(out) == 1
+        assert out[-2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert out == mantle_provider.prepare_cache_control(msgs, iteration=2)
+        assert _count_markers(msgs) == 0          # the caller's history is not written
 
     def test_short_conversation_untouched(self, mantle_provider):
         msgs = _history(2)

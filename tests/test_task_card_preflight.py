@@ -102,9 +102,27 @@ def test_live_preflight_resolves_repo_local_skill(tmp_path, monkeypatch):
     requirement, exactly as the executor would resolve it."""
     monkeypatch.setenv("ZIYA_HOME", str(tmp_path / "home"))
     root = tmp_path / "repo"
-    (root / ".ziya" / "skills" / "log_sweep").mkdir(parents=True)
-    (root / ".ziya" / "skills" / "log_sweep" / "SKILL.md").write_text(
-        "---\nname: Log Sweep\ndescription: sweep\n---\nDo the sweep.\n")
+    # agentskills.io: ``name`` is lowercase-hyphenated and equals the
+    # directory name; discovery skips anything else.  A card may still ask
+    # for it by its display spelling (app/utils/skill_match.py).
+    (root / ".ziya" / "skills" / "log-sweep").mkdir(parents=True)
+    (root / ".ziya" / "skills" / "log-sweep" / "SKILL.md").write_text(
+        "---\nname: log-sweep\ndescription: sweep\n---\nDo the sweep.\n")
     c = card(requires={"skills": ["Log Sweep", "absent_skill"]})
     r = run_preflight(c, project_id="proj1", project_root=str(root))
     assert r.missing_skills == ["absent_skill"], r.messages()
+    c2 = card(requires={"skills": ["log-sweep", "log_sweep"]})
+    assert run_preflight(c2, project_id="proj1", project_root=str(root)).ok
+
+
+def test_live_preflight_does_not_resolve_a_skill_discovery_rejects(tmp_path, monkeypatch):
+    """A SKILL.md whose name is not a valid skill name is not loaded by the
+    executor, so the preflight must report it missing."""
+    monkeypatch.setenv("ZIYA_HOME", str(tmp_path / "home"))
+    root = tmp_path / "repo"
+    (root / ".ziya" / "skills" / "log_sweep").mkdir(parents=True)
+    (root / ".ziya" / "skills" / "log_sweep" / "SKILL.md").write_text(
+        "---\nname: Log Sweep\ndescription: sweep\n---\nDo the sweep.\n")
+    c = card(requires={"skills": ["Log Sweep"]})
+    r = run_preflight(c, project_id="proj1", project_root=str(root))
+    assert r.missing_skills == ["Log Sweep"], r.messages()

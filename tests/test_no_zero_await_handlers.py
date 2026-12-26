@@ -40,13 +40,21 @@ above.  ``_never_suspending_handlers`` follows such awaits.
 import ast
 from pathlib import Path
 
-from tests.test_chat_api_not_event_loop_blocking import _route_handlers
+from tests.test_chat_api_not_event_loop_blocking import (
+    _ON_LOOP_BY_DESIGN as _CHATS_ON_LOOP_BY_DESIGN, _route_handlers,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 SCAN_DIRS = [REPO / "app" / "api", REPO / "app" / "routes"]
 
 MIN_FILES = 20
 MIN_HANDLERS = 150
+
+# Handlers that are ``async def`` with no await on purpose: they read and
+# write memory only and must run on the event loop.  One list, kept where
+# each entry is explained and checked (the per-module guard for
+# app/api/chats.py); an entry is exempt in the file it was written for only.
+ON_LOOP_BY_DESIGN = {("app/api/chats.py", name) for name in _CHATS_ON_LOOP_BY_DESIGN}
 
 
 def _scan():
@@ -67,7 +75,8 @@ def _scan():
             files += 1
             rel = path.relative_to(REPO).as_posix()
             handlers.extend((rel, *h) for h in found)
-    offenders = [h for h in handlers if h[3] and h[4] == 0]
+    offenders = [h for h in handlers
+                 if h[3] and h[4] == 0 and (h[0], h[1]) not in ON_LOOP_BY_DESIGN]
     return files, handlers, offenders
 
 
@@ -90,6 +99,18 @@ def test_no_zero_await_async_handlers_anywhere():
         "threadpool), or, if it truly needs the running loop, keep 'async "
         "def' and wrap the blocking call in 'await asyncio.to_thread(...)'."
     )
+
+
+def test_on_loop_exemptions_name_real_zero_await_handlers(monkeypatch):
+    """An exemption that no longer matches a zero-await ``async def`` handler
+    is stale and must be removed; and with the exemptions lifted the scan
+    reports exactly those handlers, so the exemption is what passes them."""
+    import tests.test_no_zero_await_handlers as me
+    exempt = set(ON_LOOP_BY_DESIGN)
+    assert exempt, "no exemptions left: drop this test and the list"
+    monkeypatch.setattr(me, "ON_LOOP_BY_DESIGN", set())
+    _files, _handlers, offenders = _scan()
+    assert {(p, name) for p, name, _ln, _a, _n in offenders} == exempt
 
 
 def test_detector_flags_a_synthetic_zero_await_handler():
@@ -184,7 +205,8 @@ def test_no_handler_awaits_only_coroutines_that_never_suspend():
     assert files >= MIN_FILES, f"only scanned {files} files; this guard is blind"
     # A handler with no await at all is reported by the direct test above.
     direct = {(p, name, ln) for p, name, ln, _a, _n in _scan()[2]}
-    offenders = [o for o in offenders if o not in direct]
+    offenders = [o for o in offenders
+                 if o not in direct and (o[0], o[1]) not in ON_LOOP_BY_DESIGN]
     assert offenders == [], (
         "These HTTP handlers await only coroutines in their own module that "
         "never suspend (or only take an 'async with'), so the whole chain "

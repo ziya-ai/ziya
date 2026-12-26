@@ -109,30 +109,33 @@ class TestDelegateManagerTerminalState:
 
     @pytest.mark.asyncio
     async def test_crystal_sets_terminal_status(self, manager):
-        """After on_crystal_ready, delegate status should be 'crystal'."""
+        """After on_crystal_ready, delegate status should be 'crystal'.
+
+        A second delegate is still running: when the last crystal arrives
+        the plan completes and its in-memory state is freed
+        (``cleanup_plan``; see the next test), so there is a status to
+        read only while the plan is unfinished."""
         plan_id = "plan-1"
         delegate_id = "d1"
 
-        spec = DelegateSpec(
-            delegate_id=delegate_id,
-            name="Test Delegate",
-            scope="Do things",
-            files=[],
-            dependencies=[],
-        )
+        specs = [
+            DelegateSpec(delegate_id=did, name=f"Test Delegate {did}",
+                         scope="Do things", files=[], dependencies=[])
+            for did in (delegate_id, "d-other")
+        ]
 
         plan = TaskPlan(
             name="Test Plan",
             description="Test",
-            delegate_specs=[spec],
+            delegate_specs=specs,
             status="running",
             created_at=1234567890.0,
         )
 
         manager._plans[plan_id] = plan
-        manager._statuses[plan_id] = {delegate_id: "running"}
+        manager._statuses[plan_id] = {delegate_id: "running", "d-other": "running"}
         manager._crystals[plan_id] = {}
-        manager._running[plan_id] = {delegate_id}
+        manager._running[plan_id] = {delegate_id, "d-other"}
         manager._tasks[plan_id] = {}
         manager._callbacks[plan_id] = None
 
@@ -141,6 +144,32 @@ class TestDelegateManagerTerminalState:
 
         assert manager._statuses[plan_id][delegate_id] == "crystal"
         assert delegate_id not in manager._running[plan_id]
+        assert manager._statuses[plan_id]["d-other"] == "running"
+        assert plan.status == "running"
+
+    @pytest.mark.asyncio
+    async def test_last_crystal_completes_the_plan_and_frees_its_state(self, manager):
+        """The last delegate's crystal ends the plan: it is recorded as
+        completed and its in-memory state is dropped."""
+        plan_id = "plan-1b"
+        delegate_id = "d1"
+        spec = DelegateSpec(delegate_id=delegate_id, name="Test Delegate",
+                            scope="Do things", files=[], dependencies=[])
+        plan = TaskPlan(name="Test Plan", description="Test", delegate_specs=[spec],
+                        status="running", created_at=1234567890.0)
+        manager._plans[plan_id] = plan
+        manager._statuses[plan_id] = {delegate_id: "running"}
+        manager._crystals[plan_id] = {}
+        manager._running[plan_id] = {delegate_id}
+        manager._tasks[plan_id] = {}
+        manager._callbacks[plan_id] = None
+
+        await manager.on_crystal_ready(plan_id, delegate_id, make_crystal(delegate_id))
+
+        assert plan.status == "completed" and plan.completed_at
+        assert [c.delegate_id for c in plan.crystals] == [delegate_id]
+        assert plan_id not in manager._plans
+        assert plan_id not in manager._statuses
 
     @pytest.mark.asyncio
     async def test_failed_sets_terminal_status(self, manager):

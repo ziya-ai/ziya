@@ -22,11 +22,16 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+# Identity variables override a repository's user.name / user.email.  A runner
+# that exports them (CI sets GIT_AUTHOR_NAME=ci) would author the fork's
+# commits, which these tests expect to be Bill's from the fork's config.
+_IDENTITY_VARS = tuple(f"GIT_{who}_{what}" for who in ("AUTHOR", "COMMITTER")
+                       for what in ("NAME", "EMAIL", "DATE"))
+
+
 def _git(cwd, *args, check=True, env=None):
-    e = None
-    if env:
-        e = dict(os.environ)
-        e.update(env)
+    e = {k: v for k, v in os.environ.items() if k not in _IDENTITY_VARS}
+    e.update(env or {})
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
                           check=check, env=e)
 

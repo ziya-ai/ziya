@@ -76,10 +76,13 @@ def test_trail_is_oldest_first(storage, running_run):
 
 
 def test_each_entry_carries_a_timestamp(storage, running_run):
-    before = time.time()
+    # Epoch milliseconds, like every timestamp on a run record
+    # (app/utils/run_time.py).  ``now_ms`` truncates, hence the floor/ceil.
+    before = int(time.time() * 1000)
     storage.record_activity(running_run.id, note="x")
-    after = time.time()
+    after = int(time.time() * 1000) + 1
     at = _notes(storage, running_run.id)[0].at
+    assert isinstance(at, int)
     assert before <= at <= after
 
 
@@ -201,12 +204,20 @@ def test_progress_note_model_roundtrips():
     # survive model_dump/re-validate or it is silently lost on reload.
     run = TaskRun(
         id="r", card_id="c",
-        progress_notes=[ProgressNote(note="hello", at=1.5, source="model")],
+        progress_notes=[ProgressNote(note="hello", at=1_700_000_000_500, source="model")],
     )
     revived = TaskRun(**run.model_dump())
     assert revived.progress_notes[0].note == "hello"
-    assert revived.progress_notes[0].at == 1.5
+    assert revived.progress_notes[0].at == 1_700_000_000_500
     assert revived.progress_notes[0].source == "model"
+
+
+def test_progress_note_written_in_seconds_is_stored_in_ms():
+    # A record from before the unit change (float epoch seconds) is
+    # upgraded at the model boundary, once: a second load leaves it alone.
+    note = ProgressNote(note="old", at=1_700_000_000.5, source="tool")
+    assert note.at == 1_700_000_000_500
+    assert ProgressNote(**note.model_dump()).at == 1_700_000_000_500
 
 
 def test_run_record_without_the_field_still_loads():

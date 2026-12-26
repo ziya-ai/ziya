@@ -21,6 +21,7 @@ import pytest
 
 from app.mcp_servers.shell_server import ShellServer
 from app.mcp_servers.write_policy import _strip_shell_comments
+from tests.outside_safe_paths import PROJECT
 
 
 @pytest.fixture(scope="module")
@@ -84,8 +85,9 @@ def test_only_comments_still_refused(server):
 
 def test_write_after_comment_line_is_checked(server):
     # A root outside /tmp: /tmp is a safe write path, so a project rooted
-    # there (a scratch copy) would make every relative write allowed.
-    root = os.path.expanduser("~/.ziya-test-no-such-project")
+    # there (a scratch copy) would make every relative write allowed.  Not
+    # under the home directory either, which can itself be under /tmp.
+    root = PROJECT
     server.write_checker.set_project_root(root)
     try:
         # Positive control: the cp on its own is refused...

@@ -13,7 +13,7 @@ jest.mock('../../utils/projectSync', () => ({ projectSync: { post: jest.fn() } }
 jest.mock('../../api/conversationSyncApi', () => ({ getChat: jest.fn(async () => null) }));
 
 import { useDelegatePolling } from '../useDelegatePolling';
-import { SINGLE_TIMEOUT_MS } from '../../api/timedFetch';
+import { SINGLE_TIMEOUT_MS, _muteDiagnosisForTests } from '../../api/timedFetch';
 
 const folders: any[] = [{ id: 'f1', name: 'plan', taskPlan: { status: 'running', delegate_specs: [] } }];
 
@@ -21,6 +21,9 @@ describe('useDelegatePolling', () => {
     let sent: number;
     let answerLater: boolean;
     beforeEach(() => {
+        // The timeout diagnosis sends two probes through the same fetch; `sent`
+        // counts the poll's requests.
+        _muteDiagnosisForTests();
         jest.useFakeTimers();
         sent = 0; answerLater = false;
         (global as any).fetch = jest.fn((_url: string, init?: RequestInit) => {

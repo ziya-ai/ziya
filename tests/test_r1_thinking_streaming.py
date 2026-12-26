@@ -1,12 +1,18 @@
 """
 Tests for DeepSeek R1 thinking/reasoning content streaming.
 
+Thinking is its own chunk type, never part of the text stream (it used to
+be wrapped in <thinking-data> tags inside the text, which put the model's
+chain of thought into the assistant turn that later iterations re-read).
+
 Verifies that:
-1. ThinkingDelta events are wrapped in <thinking-data> tags and streamed as text
-2. The closing </thinking-data> tag is emitted when text content starts
-3. The closing tag is emitted at message_stop if no text content follows
-4. A thinking-only response is not treated as empty (no empty heartbeat→done)
-5. The thinking tag state is passed through the message_stop handler
+1. ThinkingDelta events are streamed as ``{'type': 'thinking', 'content': ...}``
+   chunks and the text stream carries no thinking and no tags
+2. A ``{'type': 'thinking', 'done': True}`` chunk closes the block when text
+   content starts
+3. The same closing chunk is emitted at message_stop if no text follows
+4. A thinking-only response is not treated as empty
+5. The thinking state is passed through the message_stop handler
 """
 
 import asyncio
@@ -30,12 +36,17 @@ class _FakeProvider:
 
     def __init__(self, events):
         self._events = events
+        self.calls = 0
 
     async def stream_response(self, *args, **kwargs):
+        self.calls += 1
         for ev in self._events:
             yield ev
 
-    def build_assistant_message(self, text, tool_uses):
+    def supports_feature(self, name):
+        return False
+
+    def build_assistant_message(self, text, tool_uses, **kw):
         return {"role": "assistant", "content": text}
 
     def build_tool_result_message(self, results):
@@ -57,6 +68,9 @@ def _make_executor(events, model_config=None):
             "max_output_tokens": 8192,
         }
         exe.bedrock = None
+        # Read by the usage-ledger hook at the top of each iteration.
+        exe.endpoint = "bedrock"
+        exe.region = "us-east-1"
         return exe
 
 
@@ -67,6 +81,20 @@ def _collect_events(events_list):
         if ev.get("type") == "text":
             text_parts.append(ev.get("content", ""))
     return "".join(text_parts)
+
+
+def _thinking(events_list):
+    """The thinking shown: (content of the thinking chunks, how many closed a block)."""
+    chunks = [ev for ev in events_list if ev.get("type") == "thinking"]
+    return ("".join(ev.get("content", "") for ev in chunks),
+            sum(1 for ev in chunks if ev.get("done")))
+
+
+def _assert_turn_completed(events_list):
+    """The turn ran to its end: without this, a loop that died after the
+    first chunks would satisfy every assertion about them."""
+    assert not [ev for ev in events_list if ev.get("type") == "error"], events_list
+    assert events_list[-1].get("type") == "stream_end", events_list[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -100,16 +128,12 @@ class TestR1ThinkingStreaming:
             ):
                 collected.append(ev)
 
-        full_text = _collect_events(collected)
-        assert "<thinking-data>" in full_text, (
-            f"Missing opening thinking tag. Got: {full_text[:200]}"
-        )
-        assert "</thinking-data>" in full_text, (
-            f"Missing closing thinking tag. Got: {full_text[:200]}"
-        )
-        assert "Let me reason about this." in full_text
-        assert "Step 2 of reasoning." in full_text
-        assert "The answer is 42." in full_text
+        _assert_turn_completed(collected)
+        thinking, closed = _thinking(collected)
+        assert thinking == "Let me reason about this. Step 2 of reasoning."
+        assert closed == 1, "the thinking block was not closed exactly once"
+        # The answer is the whole text stream: no thinking, no tags.
+        assert _collect_events(collected) == "The answer is 42."
 
     @pytest.mark.asyncio
     async def test_thinking_only_response_not_empty(self):
@@ -133,12 +157,19 @@ class TestR1ThinkingStreaming:
             ):
                 collected.append(ev)
 
-        full_text = _collect_events(collected)
-        # Must have content, not just heartbeat→done
-        assert len(full_text) > 0, "Thinking-only response was empty!"
-        assert "<thinking-data>" in full_text
-        assert "</thinking-data>" in full_text
-        assert "think about this carefully" in full_text
+        _assert_turn_completed(collected)
+        thinking, closed = _thinking(collected)
+        # Must have content, not just heartbeat→done: the reasoning reached
+        # the stream as thinking chunks.
+        assert "think about this carefully" in thinking
+        assert "the answer is clear" in thinking
+        # With no answer text the call counts as an empty completion and is
+        # re-issued (_decide_no_tool_outcome), so the reasoning may be shown
+        # once per model call.  Each block shown is closed, by message_stop.
+        one = "I need to think about this carefully. After consideration, the answer is clear."
+        assert thinking == one * exe.provider.calls
+        assert closed == exe.provider.calls
+        assert _collect_events(collected) == ""
 
     @pytest.mark.asyncio
     async def test_closing_tag_before_text_content(self):
@@ -162,11 +193,13 @@ class TestR1ThinkingStreaming:
             ):
                 collected.append(ev)
 
-        full_text = _collect_events(collected)
-        close_pos = full_text.find("</thinking-data>")
-        answer_pos = full_text.find("Final answer.")
+        _assert_turn_completed(collected)
+        kinds = [(ev.get("type"), bool(ev.get("done"))) for ev in collected]
+        close_pos = kinds.index(("thinking", True))
+        answer_pos = next(i for i, ev in enumerate(collected)
+                          if ev.get("type") == "text" and "Final answer." in ev.get("content", ""))
         assert close_pos < answer_pos, (
-            f"Closing tag at {close_pos} should be before answer at {answer_pos}"
+            f"Closing chunk at {close_pos} should be before answer at {answer_pos}"
         )
 
     @pytest.mark.asyncio
@@ -194,6 +227,8 @@ class TestR1ThinkingStreaming:
         assert "<thinking-data>" not in full_text
         assert "</thinking-data>" not in full_text
         assert "normal response" in full_text
+        assert _thinking(collected) == ("", 0)
+        _assert_turn_completed(collected)
 
 
 class TestMessageStopThinkingTag:
@@ -203,6 +238,7 @@ class TestMessageStopThinkingTag:
     async def test_unclosed_thinking_tag_closed_at_message_stop(self):
         """If thinking tag was opened but never closed, message_stop should close it."""
         from app.message_stop_handler import handle_message_stop, MessageStopState
+        from app.streaming_tool_executor import IterationUsage
 
         state = MessageStopState(
             assistant_text="<thinking-data>Some reasoning",
@@ -229,18 +265,17 @@ class TestMessageStopThinkingTag:
             mcp_manager=MagicMock(),
             iteration_start_time=time.time(),
             conversation_id="test",
-            iteration_usage=MagicMock(),
+            iteration_usage=IterationUsage(),
             iteration=0,
             track_yield=lambda x: x,
         ):
             events.append(ev)
 
-        # The closing tag should have been emitted
-        text_events = [e for e in events if e.get("type") == "text"]
-        all_text = "".join(e.get("content", "") for e in text_events)
-        assert "</thinking-data>" in all_text, (
-            f"Expected closing thinking tag in message_stop output. Got: {all_text}"
-        )
+        # The block is closed by a discrete chunk, not a literal tag in the text
+        assert [e for e in events if e.get("type") == "thinking"][0].get("done") is True
+        assert len([e for e in events if e.get("type") == "thinking"]) == 1
+        all_text = "".join(e.get("content", "") for e in events if e.get("type") == "text")
+        assert "</thinking-data>" not in all_text
         # State should be updated
         assert not state.thinking_tag_opened
 
@@ -248,6 +283,7 @@ class TestMessageStopThinkingTag:
     async def test_closed_thinking_tag_not_duplicated(self):
         """If thinking tag was already closed, message_stop should not add another."""
         from app.message_stop_handler import handle_message_stop, MessageStopState
+        from app.streaming_tool_executor import IterationUsage
 
         state = MessageStopState(
             assistant_text="<thinking-data>Reasoning</thinking-data>\n\nAnswer.",
@@ -274,17 +310,15 @@ class TestMessageStopThinkingTag:
             mcp_manager=MagicMock(),
             iteration_start_time=time.time(),
             conversation_id="test",
-            iteration_usage=MagicMock(),
+            iteration_usage=IterationUsage(),
             iteration=0,
             track_yield=lambda x: x,
         ):
             events.append(ev)
 
-        # Should not have emitted another closing tag
-        text_events = [e for e in events if e.get("type") == "text"]
-        close_count = sum(
-            e.get("content", "").count("</thinking-data>") for e in text_events
-        )
-        assert close_count == 0, (
-            f"Duplicate closing tag emitted ({close_count} times)"
-        )
+        # Should not have emitted another closing chunk, or a closing tag
+        assert [e for e in events if e.get("type") == "thinking"] == []
+        assert not any("</thinking-data>" in e.get("content", "")
+                       for e in events if e.get("type") == "text")
+        # The handler ran to its end.
+        assert state.last_stop_reason == "end_turn"
