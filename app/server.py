@@ -2814,7 +2814,12 @@ async def stream_chunks(body):
                         
                         # Generate again with the feedback
                         logger.info("🔄 Restarting stream with validation feedback")
-                        async for retry_chunk in executor.stream_with_tools(messages, tools=mcp_tools, conversation_id=conversation_id, project_root=project_root):
+                        # Same hold and feedback channel as the first pass: the
+                        # diff this pass supplies is waited for like any other
+                        # (a "Supplying the missing diff" pass was not, 2026-12-25).
+                        async for retry_chunk in executor.stream_with_tools(messages, tools=mcp_tools, conversation_id=conversation_id, project_root=project_root,
+                                                                            feedback_key=background_turn.feedback_key(conversation_id) if _background else None,
+                                                                            hold_for_diff_apply=body.get("config", {}).get("hold_for_diff_apply", True)):
                             if retry_chunk.get('type') == 'text':
                                 yield f"data: {json.dumps({'content': retry_chunk.get('content', '')})}\n\n"
                             elif retry_chunk.get('type') == 'tool_start':
@@ -2837,6 +2842,15 @@ async def stream_chunks(body):
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
                             elif retry_chunk.get('type') == 'feedback_delivered':
                                 # Same confirmation contract as the main loop above.
+                                yield f"data: {json.dumps(retry_chunk)}\n\n"
+                            elif retry_chunk.get('type') == 'diff_wait':
+                                # The apply-wait chip for this pass's diffs.
+                                yield f"data: {json.dumps(retry_chunk)}\n\n"
+                            elif retry_chunk.get('type') == 'heartbeat':
+                                # Keeps the connection alive while the hold waits.
+                                yield f"data: {json.dumps({'heartbeat': True, 'type': 'heartbeat'})}\n\n"
+                            elif retry_chunk.get('type') in ('processing', 'processing_state'):
+                                # The waiting-for-model spinner once the hold resumes.
                                 yield f"data: {json.dumps(retry_chunk)}\n\n"
                             elif retry_chunk.get('type') == 'stream_end':
                                 if retry_chunk.get('reason'):

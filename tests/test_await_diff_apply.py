@@ -397,6 +397,38 @@ def test_web_chat_opts_in_and_forwards_the_event():
     assert "'diff_wait'" in src
 
 
+def _stream_loops(server):
+    """Each ``async for <var> in executor.stream_with_tools(...)`` in
+    server.py: (loop variable, keyword names, source of the loop body)."""
+    import ast
+    src = inspect.getsource(server)
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        if (isinstance(node, ast.AsyncFor) and isinstance(node.iter, ast.Call)
+                and getattr(node.iter.func, "attr", None) == "stream_with_tools"):
+            body = "\n".join(ast.get_source_segment(src, s) or "" for s in node.body)
+            out.append((node.target.id, {k.arg for k in node.iter.keywords}, body))
+    return out
+
+
+def test_the_correction_pass_holds_for_its_diffs_like_the_first_pass():
+    """2026-12-25: a reply that cited a diff it had not written got a
+    "Supplying the missing diff" pass, whose diff was then not waited for.
+    The correction stream was started without ``hold_for_diff_apply`` and
+    its loop dropped the ``diff_wait`` and heartbeat events."""
+    import app.server as server
+    loops = _stream_loops(server)
+    main = [l for l in loops if l[0] == "chunk"]
+    retry = [l for l in loops if l[0] == "retry_chunk"]
+    assert len(main) == 1 and len(retry) == 1, [l[0] for l in loops]     # control: both found
+    assert "hold_for_diff_apply" in main[0][1]
+    for kw in ("hold_for_diff_apply", "feedback_key"):
+        assert kw in retry[0][1], f"the correction pass does not pass {kw}"
+    for event in ("'diff_wait'", "'heartbeat'", "'processing_state'"):
+        assert event in main[0][2]
+        assert event in retry[0][2], f"the correction pass drops {event}"
+
+
 # ── between turns ─────────────────────────────────────────────────────────
 # Reported 2026-11-11: diffs applied after a turn had ended were invisible
 # to the model, which told the user they were "still waiting to be applied".
