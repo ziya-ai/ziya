@@ -60,6 +60,7 @@ import { turnMarkFor } from '../utils/researchMode';
 import { TurnModeMark } from './TurnModeMark';
 import { hasRenderableBody, contentWithDocuments } from '../utils/messageBody';
 import { isAwaitingBody } from '../utils/switchHydration';
+import { messageRenderKeys, duplicateMessageIds } from '../utils/messageKeys';
 const TaskCardInlineTile = lazyWithRetry(() => import('./TaskCard/TaskCardInlineTile'));
 // --- Deferred markdown rendering ---------------------------------------------
 // Rendering MarkdownRenderer for a single large message (heavy diffs, syntax
@@ -920,6 +921,19 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
         && !streamingConversations.has(currentConversationId);
     const displayMessages = awaitingBody ? []
         : isTopToBottom ? windowedMessages : [...windowedMessages].reverse();
+    // Keys unique within the list even when two messages carry one id:
+    // siblings sharing a key leave orphaned DOM behind on the next re-order
+    // (utils/messageKeys.ts).
+    const messageKeys = useMemo(() => messageRenderKeys(currentMessages), [currentMessages]);
+    useEffect(() => {
+        const dups = duplicateMessageIds(currentMessages);
+        if (dups.length > 0) {
+            console.warn('🧬 DUPLICATE_MESSAGE_ID: conversation holds one message id more than once', {
+                conversationId: currentConversationId, ids: dups,
+                indices: dups.map(id => currentMessages.flatMap((m, i) => m.id === id ? [i] : [])),
+            });
+        }
+    }, [currentMessages, currentConversationId]);
     const peerRuns = useMemo(() => {
         const byId = new Map(conversations.map(c => [c.id, c]));
         const spawner = (id: string): string | undefined => (byId.get(id) as any)?.spawnedBy;
@@ -1164,7 +1178,7 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                     const peerFolded = peerGrouped && !expandedPeerRuns.has(peerRun!.key);
                     // Muted messages render collapsed until the user expands them.
                     const mutedCollapsed = !peerRun && !!msg.muted && !!msg.id && !expandedMutedIds.has(msg.id);
-                    return <React.Fragment key={`msg-frag-${msg.id || actualIndex}`}>{peerLeader && peerRun && (
+                    return <React.Fragment key={`msg-frag-${messageKeys[actualIndex] ?? (msg.id || actualIndex)}`}>{peerLeader && peerRun && (
                         <PeerPostGroupHeader run={peerRun} open={!peerFolded}
                             onToggle={() => togglePeerRun(peerRun.key)} />
                     )}<div
