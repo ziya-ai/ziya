@@ -399,6 +399,15 @@ def _format_jobs_section() -> List[str]:
         "6 h) and `job_wait`; stop with `job_kill`. Declare `outputs` so "
         "their directories exist before the command runs and their hashes "
         "are recorded on exit.",
+        "  - Pass `max_runtime_s` sized to how long you will wait, and "
+        "`job_kill` a job you stop waiting for: nothing else stops it "
+        "before the cap, and a job killed at the cap never runs the "
+        "commands after the one that was slow.",
+        "  - Never run a recursive `grep` over the project root or a data "
+        "tree. Name the subdirectories, restrict file types "
+        "(`--include`), exclude raw data, and prefer `rg` where it is "
+        "installed. `job_start` refuses a recursive grep over more than "
+        "20 GB unless `max_runtime_s` is given.",
         "  - Do not background with `&`, `nohup`, `setsid` or `disown`: they "
         "are refused in both tools. The job runner is the only sanctioned "
         "way to background a command.",

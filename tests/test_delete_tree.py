@@ -176,3 +176,46 @@ def test_the_delete_endpoint_cascades(env):
     assert not any(_exists(c) for c in [parent] + spawned)
     assert all(_exists(c) for c in kept)
     assert tc.delete(f"/api/v1/projects/{B}/chats/{parent}").status_code == 404
+
+
+# ── a deleted conversation's managed jobs are killed ──────────────────────
+
+def test_the_delete_endpoint_kills_the_jobs_of_what_it_deletes(env, tmp_path, monkeypatch):
+    """design/job-runner.md, Ownership: "Conversation deleted: its jobs
+    killed".  Nothing did (2026-12-24): greps started by conversations that
+    were gone ran until they finished or hit the 6 h cap."""
+    import time
+    import app.jobs.manager as mgr_mod
+    import app.jobs.policy as pol_mod
+    from app.api.chats import router
+    from app.context import set_project_root
+    _src, parent = env
+    child = _spawned("lane", parent)
+    stranger = _record("stranger")
+    root = tmp_path / "jobroot"
+    root.mkdir()
+    monkeypatch.setenv("ZIYA_USER_CODEBASE_DIR", str(root))
+    set_project_root(str(root))
+    mgr_mod._MANAGER = None
+    pol_mod._POLICY = pol_mod._ShellPolicy()
+    m = mgr_mod.get_job_manager()
+    jobs = {cid: m.start("sleep 300", project_root=str(root), conversation_id=cid,
+                         owner={"conversation_id": cid})["job_id"]
+            for cid in (parent, child, stranger)}
+    try:
+        time.sleep(0.5)
+        state = lambda cid: m.get(jobs[cid]).state()["state"]  # noqa: E731
+        assert all(state(c) == "running" for c in jobs)    # positive control
+        app = FastAPI()
+        app.include_router(router)
+
+        resp = TestClient(app).delete(f"/api/v1/projects/{B}/chats/{parent}")
+
+        assert resp.status_code == 200
+        assert state(parent) != "running" and state(child) != "running"
+        assert m.get(jobs[parent]).state().get("reason") in ("killed", "conversation_deleted")
+        assert state(stranger) == "running"
+    finally:
+        for jid in jobs.values():
+            m.kill(jid)
+        mgr_mod._MANAGER = None

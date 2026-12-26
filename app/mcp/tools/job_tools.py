@@ -190,6 +190,17 @@ class JobStartTool(BaseMCPTool):
             wait_s = max(0.0, min(float(kwargs.get("wait_s") or 0), START_WAIT_MAX_S))
         except (TypeError, ValueError):
             wait_s = 0.0
+        # A recursive grep is sized before anything is created
+        # (app/utils/scan_guard.py): over the limit with no max_runtime_s,
+        # nothing starts.  The walk reads directories, so it runs off the loop.
+        from app.utils import scan_guard
+        scan = await _call_on_job_pool(scan_guard.assess, kwargs["command"],
+                                       kwargs.get("cwd"), project_root)
+        refused = scan_guard.refusal(scan, kwargs.get("max_runtime_s"))
+        if refused:
+            return {"ok": False, "error": "scan_too_large", "message": refused,
+                    "scan": {k: scan[k] for k in ("bytes", "files", "complete", "targets")}}
+        scan_hints = scan_guard.hints(scan)
         mgr = get_job_manager()
         try:
             started = await _call_on_job_pool(
@@ -206,6 +217,8 @@ class JobStartTool(BaseMCPTool):
                                    owner.get("conversation_id") or kwargs.get("conversation_id"))
         if hints:
             out["lint_hints"] = hints
+        if scan_hints:
+            out["scan_hints"] = scan_hints
         if wait_s > 0:
             from app.utils import tool_interrupt
             try:

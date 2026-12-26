@@ -200,6 +200,7 @@ shell commands) plus:
 | Running jobs per conversation or Task block | 8 | `ZIYA_JOBS_MAX_PER_OWNER` in the server's environment (a positive integer, read at each `job_start`) |
 | Running jobs per user (all projects) | 64 | `ZIYA_JOBS_MAX_RUNNING` in the server's environment (a positive integer, read at each `job_start`) |
 | `max_runtime_s` | 6 h | up to 24 h without a grant; longer needs a task-scope grant (`scope.job_max_runtime_s`), signed like other escalations |
+| Recursive `grep` without `max_runtime_s` | 20 GB under its targets (`app/utils/scan_guard.py`; a walk of at most 2 s) | `ZIYA_JOBS_SCAN_MAX_GB` (`0` = off); or pass `max_runtime_s` |
 | Journal size | 200 MB per job | none; output beyond it is counted, not stored |
 | `job_wait` timeout | 3,600 s per call | none (call again) |
 
@@ -222,7 +223,7 @@ for jobs started inside a Task Card.
 | Task block finishes | jobs it started are killed, unless started with `detach: "run"` (then they live until the run ends) |
 | Run cancelled or finished | all its jobs killed |
 | Run held (infra fault) | jobs keep running; on resume, `job_status` shows them and the resumed task can wait on them |
-| Conversation deleted | its jobs killed |
+| Conversation deleted | its jobs killed, and those of every conversation deleted with it (`spawn_supervisor.delete_tree` → `_kill_jobs_of`; implemented 2026-12-24, until then nothing did this). A conversation deleted alone because it was handed off keeps its jobs: the continuation may be waiting on them |
 | Ziya server stops | jobs keep running (the wrapper is independent); re-attached at restart |
 | `ziya jobs gc` | removes job directories older than 30 days whose exit observation no ledger claim derives from (`app/utils/job_gc.py`) |
 | Every 6 h (scheduler system job `job_dirs_gc`) | the same, over every known project; `ZIYA_JOBS_RETAIN_DAYS` sets the age (default 30, `0` turns it off). A job's own exit observation stays in the ledger and does not pin the directory: every job has one, so it pinned all of them |

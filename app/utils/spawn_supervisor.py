@@ -2689,6 +2689,34 @@ def _delete_from(storage: Any, ids: List[str]) -> List[str]:
     return gone
 
 
+def _kill_jobs_of(ids: List[str]) -> List[str]:
+    """Kill the running managed jobs the conversations ``ids`` started;
+    returns the job ids killed.  A conversation deleted alone because it
+    was handed off is not passed here: its continuation may be waiting on
+    its jobs.  Sync (a kill waits for the process group); run off the loop."""
+    from app.utils import chat_spawn
+    from app.utils.paths import get_ziya_home
+    killed: List[str] = []
+    try:
+        from app.jobs.manager import get_job_manager
+        from app.storage.projects import ProjectStorage
+        manager = get_job_manager()
+        projects = ProjectStorage(get_ziya_home())
+        scanned: Set[str] = set()
+        for nid in ids:
+            loaded = chat_spawn._load(nid)
+            root = getattr(projects.get(loaded[0]), "path", None) if loaded else None
+            if root and root not in scanned:
+                scanned.add(root)
+                manager.scan(root)         # a job another server started is on disk
+            killed += manager.kill_owned({"conversation_id": nid}, "conversation_deleted")
+    except Exception as exc:  # noqa: BLE001 -- the conversations are still deleted
+        logger.warning(f"🧭 SUPERVISOR: could not kill the jobs of deleted conversations: {exc!r}")
+    if killed:
+        logger.info(f"🧭 SUPERVISOR: killed {len(killed)} job(s) of deleted conversation(s)")
+    return killed
+
+
 async def delete_tree(conversation_id: str, storage: Any, *,
                       cancel: Optional[Callable[[str], Awaitable[bool]]] = None
                       ) -> List[str]:
@@ -2738,6 +2766,12 @@ async def delete_tree(conversation_id: str, storage: Any, *,
         deadline = time.monotonic() + DELETE_WAIT_S
         while time.monotonic() < deadline and set(ids + [cid]) & set(sj._default_active()):
             await asyncio.sleep(0.05)
+    if recorded is not None:
+        # design/job-runner.md, Ownership: a deleted conversation's jobs are
+        # killed.  Nothing did (2026-12-24: greps ran for hours after their
+        # conversations were gone).  Before the records go: a job's project
+        # is found from its conversation's record.
+        await asyncio.to_thread(_kill_jobs_of, [cid] + ids)
     deleted = await asyncio.to_thread(_delete_from, storage, [cid] + ids)
     for nid in [cid] + ids:
         chat_spawn._spawned_parent.pop(nid, None)
