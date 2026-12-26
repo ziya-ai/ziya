@@ -25,9 +25,66 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import logging
 from typing import Any, Dict, List, Optional
 
 SUPPORTED_MAJORS = (1, 2)
+
+# The SDK's transport modules log with logger.exception() from their
+# background tasks.  A dropped connection therefore prints a 60-line httpx
+# traceback beside the one line Ziya's client logs for the same failure.
+_SDK_TRANSPORT_LOGGERS = ("mcp.client.streamable_http", "mcp.client.sse")
+_TRANSPORT_ERROR_MODULES = ("httpx", "httpx2", "httpcore", "anyio", "ssl", "socket")
+
+
+def _is_transport_error(exc: Optional[BaseException]) -> bool:
+    if exc is None:
+        return False
+    if isinstance(exc, (OSError, EOFError)):
+        return True
+    return (type(exc).__module__ or "").split(".")[0] in _TRANSPORT_ERROR_MODULES
+
+
+class _TransportLogFilter(logging.Filter):
+    """One line per SDK transport failure, with the traceback at DEBUG.
+
+    * a connection-level failure (httpx, httpcore, anyio, OSError) is not
+      shown: MCPClient reports the failed connect or call itself;
+    * "Session termination failed" is the SDK closing a session that is
+      already gone, and nothing can be done about it;
+    * any other exception is kept, as ``message: Type: text``.
+    The full record is always sent to Ziya's logger at DEBUG.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+            exc = record.exc_info[1] if record.exc_info else None
+            if exc is None and not message.startswith("Session termination failed"):
+                return True
+            from app.utils.logging_utils import logger as ziya_logger
+            ziya_logger.debug(f"mcp SDK ({record.name}): {message}", exc_info=record.exc_info or None)
+            if exc is None or _is_transport_error(exc):
+                return False
+            text = str(exc)
+            record.msg = f"{message}: {type(exc).__name__}{': ' + text if text else ''}"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            return True
+        except Exception:  # noqa: BLE001 - a logging filter must never raise
+            return True
+
+
+_transport_filter = _TransportLogFilter()
+
+
+def quiet_transport_logging() -> None:
+    """Install the filter on the SDK's transport loggers.  Safe to call repeatedly."""
+    for name in _SDK_TRANSPORT_LOGGERS:
+        sdk_logger = logging.getLogger(name)
+        if _transport_filter not in sdk_logger.filters:
+            sdk_logger.addFilter(_transport_filter)
 
 _SDK_HTTP_LIBRARY = {1: "httpx", 2: "httpx2"}
 

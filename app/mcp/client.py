@@ -364,12 +364,19 @@ class MCPClient:
                     # chorus_mcp initialized, then the tools/list request
                     # failed opening a new TLS connection, and the server was
                     # left disconnected although it answered a moment later.
+                    _name = self.server_config.get('name', 'unknown')
                     logger.info(
-                        f"Remote MCP server {self.server_config.get('name', 'unknown')}: "
+                        f"Remote MCP server {_name}: "
                         f"connection failed, retrying once")
                     await asyncio.sleep(getattr(self, "_remote_retry_delay_s", 2.0))
                     self.startup_failure = None
                     ok = await self._connect_remote()
+                    if ok:
+                        logger.info(f"Remote MCP server {_name}: connected on the second attempt")
+                    else:
+                        logger.error(
+                            f"Remote MCP server {_name}: failed again and is not connected. "
+                            f"Its log is in the MCP Servers panel.")
                 return ok
 
             # Start the MCP server process
@@ -1046,6 +1053,9 @@ class MCPClient:
         stack = None
         try:
             from mcp.client.session import ClientSession
+            # One line per transport failure; the SDK logs tracebacks from
+            # its background tasks for failures reported below.
+            sdk_compat.quiet_transport_logging()
 
             stack = contextlib.AsyncExitStack()
             await stack.__aenter__()
@@ -1182,8 +1192,12 @@ class MCPClient:
             await self._close_stack(stack)
             return False
         cause = _leaf_exception(e)
-        logger.error(f"Failed to connect to remote MCP server {server_name}: {cause}", exc_info=e)
-        self.logs.append(f"ERROR: Remote connection failed — {type(cause).__name__}: {cause}")
+        # str() of a connection error is often empty; the type is the message.
+        _text = str(cause)
+        _what = f"{type(cause).__name__}{': ' + _text if _text else ''}"
+        logger.warning(f"Remote MCP server {server_name}: connection failed ({_what})")
+        logger.debug(f"Remote MCP server {server_name}: connection failure traceback", exc_info=e)
+        self.logs.append(f"ERROR: Remote connection failed — {_what}")
         self.is_connected = False
         self._remote_retryable = True
         await self._close_stack(stack)
