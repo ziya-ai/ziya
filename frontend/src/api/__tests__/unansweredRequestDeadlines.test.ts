@@ -12,7 +12,7 @@
  * A browser fetch has no timeout, so each lasted as long as the socket did.
  */
 import { getStartupInfo } from '../projectApi';
-import { SINGLE_TIMEOUT_MS, MUTATE_TIMEOUT_MS } from '../timedFetch';
+import { SINGLE_TIMEOUT_MS, MUTATE_TIMEOUT_MS, _muteDiagnosisForTests } from '../timedFetch';
 import { persistAttachments } from '../../utils/attachmentStore';
 import { syncNow, _resetForTest, _getLastKnownAlias } from '../../services/modelSyncService';
 import { fetchActiveChatTurns, ACTIVE_TURNS_TIMEOUT_MS } from '../../utils/chatTurnReattach';
@@ -35,6 +35,9 @@ const firstUnanswered = (body: unknown) => {
 };
 
 beforeEach(() => {
+    // The timeout diagnosis (timedFetchDiagnosis.test.ts) sends two probes
+    // through the same fetch; these tests count the caller's requests.
+    _muteDiagnosisForTests();
     jest.useFakeTimers();
     signals.length = 0;
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);

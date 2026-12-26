@@ -154,6 +154,15 @@ export function _resetDiagnosisForTests(): void {
     lastDiagnosisAt = -Infinity;
 }
 
+/**
+ * No diagnosis until _resetDiagnosisForTests.  For tests of a caller's
+ * deadline that count the requests it sends or keep the last signal they
+ * were handed: the two probes go through the same global fetch.
+ */
+export function _muteDiagnosisForTests(): void {
+    lastDiagnosisAt = Infinity;
+}
+
 async function probe(url: string, probeMs: number): Promise<number | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), probeMs);

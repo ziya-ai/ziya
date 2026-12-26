@@ -1,14 +1,15 @@
 /** @jest-environment jsdom */
 import { getProject, listProjects } from '../projectApi';
 import { getHandoffState } from '../handoffApi';
-import { SINGLE_TIMEOUT_MS } from '../timedFetch';
+import { SINGLE_TIMEOUT_MS, _muteDiagnosisForTests } from '../timedFetch';
 
 const calls = [
   ['project', () => getProject('p'), 'Load project'],
   ['handoff', () => getHandoffState('c', 'p'), 'Load handoff state'],
 ] as const;
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-beforeEach(() => { jest.useFakeTimers(); (window as any).__ZIYA_CURRENT_PROJECT_PATH__ = '/scope'; });
+// The timeout diagnosis probes through the same fetch and would replace `signal`.
+beforeEach(() => { _muteDiagnosisForTests(); jest.useFakeTimers(); (window as any).__ZIYA_CURRENT_PROJECT_PATH__ = '/scope'; });
 afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); delete (window as any).__ZIYA_CURRENT_PROJECT_PATH__; });
 
 it.each(calls)('%s retains server error details and project headers', async (_name, read) => {
