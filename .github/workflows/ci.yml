@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python suite
+    # macOS: tests/known_failures.txt was measured there.
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install from the lock, with the extras the suite needs
+        run: |
+          python -m pip install poetry
+          poetry install --with dev -E data -E tokens -E anthropic
+      - name: Run the suite
+        run: |
+          set +e
+          poetry run pytest -q -p no:cacheprovider -o addopts= -m "not integration" --junitxml=junit.xml < /dev/null
+          rc=$?
+          echo "pytest exit code: $rc"
+          # 0 = all passed, 1 = some failed: the gate decides.  Anything else
+          # (interrupted, internal error, collection error, nothing
+          # collected) is a broken run, not a result.
+          if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+      - name: Gate on failures that are not already known
+        run: python scripts/ci_gate.py check --junit junit.xml --baseline tests/known_failures.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-junit
+          path: junit.xml
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend build and suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Build
+        working-directory: frontend
+        # CI=false: create-react-app turns every lint warning into an error
+        # under CI=true.  A file that does not compile still fails here.
+        run: CI=false npx craco build
+      - name: Run the suite
+        working-directory: frontend
+        run: |
+          set +e
+          npx craco test --watchAll=false --json --outputFile=jest.json
+          echo "jest exit code: $?"
+          test -s jest.json
+      - name: Gate on failures that are not already known
+        run: python3 scripts/ci_gate.py check --jest frontend/jest.json --baseline tests/known_failures_frontend.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend-jest
+          path: frontend/jest.json
+          if-no-files-found: ignore

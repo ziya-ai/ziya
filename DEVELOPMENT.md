@@ -25,8 +25,28 @@ PYTHONPATH=$(pwd) ZIYA_LOG_LEVEL=DEBUG NODE_ENV=development poetry run python ap
 
 #### To run unit tests for backend
 ```bash
+poetry install --with dev -E data -E tokens -E anthropic
 poetry run pytest
 ```
+
+#### The CI gate and the known-failures lists
+CI (`.github/workflows/ci.yml`) runs the Python suite and the frontend suite
+and passes each result to `scripts/ci_gate.py`. The suite has failures that
+predate the gate, listed in `tests/known_failures.txt` (pytest) and
+`tests/known_failures_frontend.txt` (jest). The gate fails on any failure that is
+not listed, on a run that collected no test, and on a collection error.
+```bash
+poetry run pytest -q -o addopts= -m "not integration" --junitxml=/tmp/junit.xml < /dev/null
+python scripts/ci_gate.py check --junit /tmp/junit.xml --baseline tests/known_failures.txt
+```
+- A new failure is fixed, not added to the list.
+- When you fix a listed test, delete its line. `check --strict` fails while a
+  listed test passes; the lists only shrink.
+- `update` rewrites a list from a result file. Use it only to remove entries,
+  or when the test environment itself changed (a new runner image).
+- Tests marked `integration` need a live server or real credentials and are
+  never run by the gate: `pytest -m integration tests/test_api_smoke.py`
+  launches a real task run and spends model tokens.
 
 #### To run mutation checks on uncommitted changes
 ```bash

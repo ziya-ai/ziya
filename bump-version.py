@@ -29,12 +29,11 @@ def bump_version(new_version):
     package_json.write_text(content)
     print(f"✓ Updated {package_json}")
     
-    # If 3-part version changed, delete package-lock.json to avoid conflicts
+    # The lock is kept and its version fields updated: CI installs with
+    # `npm ci`, which refuses to run without it.  (It used to be deleted
+    # whenever the 3-part version changed.)
     package_lock = root / "frontend" / "package-lock.json"
-    if old_npm_version and old_npm_version != npm_version and package_lock.exists():
-        package_lock.unlink()
-        print(f"✓ Deleted {package_lock} (3-part version changed)")
-    elif package_lock.exists():
+    if package_lock.exists():
         content = package_lock.read_text()
         content = re.sub(r'"version": "[^"]+"', f'"version": "{npm_version}"', content, count=2)
         package_lock.write_text(content)
