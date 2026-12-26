@@ -214,6 +214,9 @@ class _Turn:
             "ran_tool": self.ran_tool,
             "end_reason": self.end_reason,
             "server_authored": self.server_authored,
+            # Parked in a diff-apply hold: the browser's running-turn poll
+            # shows it as waiting on the user (frontend serverWaitStore).
+            "awaiting_apply": self.awaiting_apply,
         }
 
 
@@ -462,6 +465,7 @@ def _from_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     st["subscribers"] = 0
     st["held"] = False
     st["hold_reasons"] = []
+    st["awaiting_apply"] = False
     st["persisted"] = True
     # True on a record the boot sweep already closed
     # (chat_turn_store.mark_interrupted).

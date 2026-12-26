@@ -483,3 +483,61 @@ async def test_cancel_turn_does_not_wait_for_the_relay_lock():
     assert relay.active_conversation_ids() == []
     assert relay.status("lock-free")["end_reason"] == "stopped"
     relay._reset_for_tests()
+
+
+class TestConsentHoldIsPolled:
+    """The browser's running-turn poll is how a tab that does not stream a
+    turn learns it is waiting for an approval (frontend consentWaitStore):
+    the reason the consent gate holds with must be in active_statuses()."""
+
+    async def test_active_statuses_carry_the_consent_gate_hold_reason(self):
+        from app.utils import consent_gate
+
+        reason = consent_gate._HOLD_PREFIX + "req-1"
+        assert reason == "consent:req-1"
+        gate = asyncio.Event()
+        await relay.start_turn("p1", gen_from([content("a"), content("b")], gate, gate_after=1))
+        try:
+            def polled():
+                return {s["conversation_id"]: s for s in relay.active_statuses()}
+
+            assert polled()["p1"]["hold_reasons"] == []
+            assert await relay.hold("p1", reason)
+            assert polled()["p1"]["hold_reasons"] == [reason]
+            assert await relay.release("p1", reason)
+            assert polled()["p1"]["hold_reasons"] == []
+        finally:
+            gate.set()
+            await relay.cancel_turn("p1")
+
+
+class TestApplyWaitIsPolled:
+    """A diff-apply hold is reported by the running-turn poll, so a window
+    that never saw the turn start still shows it as waiting on the user
+    (frontend serverWaitStore)."""
+
+    async def test_active_statuses_carry_awaiting_apply(self):
+        gate = asyncio.Event()
+        await relay.start_turn("p2", gen_from([content("a"), content("b")], gate, gate_after=1))
+        try:
+            def polled():
+                return {s["conversation_id"]: s for s in relay.active_statuses()}["p2"]
+
+            assert polled()["awaiting_apply"] is False
+            relay._turns["p2"].awaiting_apply = True
+            assert polled()["awaiting_apply"] is True
+        finally:
+            gate.set()
+            await relay.cancel_turn("p2")
+
+    def test_a_disk_record_is_never_awaiting_apply(self):
+        st = relay._from_record({"conversation_id": "x", "turn_id": "t", "awaiting_apply": True})
+        assert st["awaiting_apply"] is False
+
+    def test_the_context_hold_reason_is_the_prefix_the_browser_reads(self):
+        import pathlib
+        src = pathlib.Path("app/utils/overflow_hold.py").read_text(encoding="utf-8")
+        assert 'held(conversation_id, f"context_recovery:{hold.id}")' in src
+        store = pathlib.Path("frontend/src/utils/serverWaitStore.ts")
+        if store.exists():
+            assert "CONTEXT_HOLD_PREFIX = 'context_recovery:'" in store.read_text(encoding="utf-8")

@@ -77,6 +77,12 @@ export function withParentExpanded(expanded: ReadonlyArray<string>, parentId: st
   return [...expanded, parentId];
 }
 
+/** Why a conversation is waiting on the user: a tool approval, a
+ *  context-window choice, diffs to apply, or a task's question. */
+export type WaitReason = 'consent' | 'context' | 'apply' | 'question';
+/** Display order. */
+export const WAIT_REASONS: ReadonlyArray<WaitReason> = ['consent', 'context', 'apply', 'question'];
+
 /** What a COLLAPSED folder row shows on behalf of its descendants. */
 export interface FolderStatusRollup {
   /** Descendant conversations whose turn completed while the user was away. */
@@ -89,9 +95,12 @@ export interface FolderStatusRollup {
   posted: number;
   /** Descendant conversations currently streaming a reply. */
   processing: number;
-  /** Descendants whose turn is held until the user decides (the context
-   *  recovery card).  Never also counted as processing. */
+  /** Waits on the user among descendants: the sum of `waitingBy`.  A held
+   *  turn is never also counted as processing or as finished. */
   waiting: number;
+  /** The same, per reason.  `question` is the descendants' task runs
+   *  awaiting input (also still in `counts`). */
+  waitingBy: Record<WaitReason, number>;
   /** Run-status counts summed over descendants; RunStatusGears `counts` input. */
   counts: Record<string, number>;
 }
@@ -101,9 +110,16 @@ export interface FolderStatusContext {
   streamingIds: ReadonlySet<string>;
   /** True for a streaming conversation whose turn is held for the user. */
   isWaitingOnUser?: (conversationId: string) => boolean;
+  /** Of those, true when the hold is a tool approval (else it is the
+   *  context recovery card). */
+  isAwaitingConsent?: (conversationId: string) => boolean;
   /** True for a streaming conversation held until its diffs are applied
-   *  (design/await-diff-apply.md): its row shows the check. */
+   *  (design/await-diff-apply.md): its row shows the amber check. */
   isAwaitingApply?: (conversationId: string) => boolean;
+  /** What the server's running-turn poll says a conversation waits on
+   *  (utils/serverWaitStore.ts).  Counted whether or not the conversation
+   *  is in streamingIds, and ahead of the stream-fed predicates. */
+  serverWait?: (conversationId: string) => Exclude<WaitReason, 'question'> | null;
   /** conversationId -> status -> count, from the project-wide run-status index. */
   runStatusCounts: Readonly<Record<string, Readonly<Record<string, number>>>>;
 }
@@ -127,7 +143,8 @@ interface RollupNode {
  * tree walks; a cyclic tree terminates.
  */
 export function rollUpFolderStatus(node: RollupNode, ctx: FolderStatusContext): FolderStatusRollup | null {
-  const acc: FolderStatusRollup = { unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0, counts: {} };
+  const acc: FolderStatusRollup = { unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0,
+    waitingBy: { consent: 0, context: 0, apply: 0, question: 0 }, counts: {} };
   const seen = new Set<RollupNode>();
   const walk = (n: RollupNode, depth: number): void => {
     if (depth > 20 || !n.children || seen.has(n)) return;
@@ -143,9 +160,11 @@ export function rollUpFolderStatus(node: RollupNode, ctx: FolderStatusContext): 
           else if (mark === 'error') acc.failed++;
           else if (mark === 'posted') acc.posted++;
         }
-        if (ctx.streamingIds.has(id)) {
-          if (ctx.isAwaitingApply?.(id)) acc.unread++;
-          else if (ctx.isWaitingOnUser?.(id)) acc.waiting++;
+        const serverWait = ctx.serverWait?.(id) ?? null;
+        if (serverWait) acc.waitingBy[serverWait]++;
+        else if (ctx.streamingIds.has(id)) {
+          if (ctx.isAwaitingApply?.(id)) acc.waitingBy.apply++;
+          else if (ctx.isWaitingOnUser?.(id)) acc.waitingBy[ctx.isAwaitingConsent?.(id) ? 'consent' : 'context']++;
           else acc.processing++;
         }
         const counts = ctx.runStatusCounts[id];
@@ -160,6 +179,8 @@ export function rollUpFolderStatus(node: RollupNode, ctx: FolderStatusContext): 
     }
   };
   walk(node, 0);
+  acc.waitingBy.question = acc.counts.awaiting_input || 0;
+  acc.waiting = WAIT_REASONS.reduce((n, r) => n + acc.waitingBy[r], 0);
   if (acc.unread === 0 && acc.interrupted === 0 && acc.failed === 0 && acc.posted === 0 && acc.processing === 0
       && acc.waiting === 0 && Object.keys(acc.counts).length === 0) return null;
   return acc;

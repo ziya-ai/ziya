@@ -113,18 +113,89 @@ describe('the consent wait lookup', () => {
     });
 });
 
+/**
+ * Reported 2026-12-24: git and file_write approval prompts still read
+ * "Processing…".  The frames reach only the tab that streams the turn; a
+ * second window mirrors the stream over BroadcastChannel, which carries no
+ * consent frames.  The running-turn poll every visible tab already makes
+ * carries the relay's hold reasons, so it is the second source.
+ *
+ * Hops: consent_gate hold reason -> /api/chat/turns/active status ->
+ * ACTIVE_CHAT_TURNS_EVENT (ChatTurnReattachWatcher) -> store -> lookup.
+ */
+describe('the consent wait lookup, from the running-turn poll', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { ACTIVE_CHAT_TURNS_EVENT } = require('../../utils/chatTurnReattach');
+    const lookupNow = () => consentWait.getConsentWaitLookup() as (id?: string | null) => boolean;
+    const poll = (statuses: any) =>
+        window.dispatchEvent(new CustomEvent(ACTIVE_CHAT_TURNS_EVENT, { detail: { statuses } }));
+    const turn = (id: string, reasons: string[]) =>
+        ({ conversation_id: id, turn_id: `t-${id}`, active: true, held: reasons.length > 0, hold_reasons: reasons });
+    beforeEach(() => consentWait._resetConsentWaitForTests());
+
+    it('a tab that never saw the frame learns of the wait, and of its end', () => {
+        const before = lookupNow();
+        poll([turn('m1', ['tool:tu_1', 'consent:r1']), turn('m2', ['tool:tu_2']), turn('m3', [])]);
+        expect(lookupNow()).not.toBe(before);          // the list re-renders
+        expect(lookupNow()('m1')).toBe(true);
+        expect(lookupNow()('m2')).toBe(false);         // a tool running is not a wait
+        expect(lookupNow()('m3')).toBe(false);
+        const during = lookupNow();
+        poll([turn('m1', ['consent:r1', 'tool:tu_1'])]);
+        expect(lookupNow()).toBe(during);              // same membership: no re-render
+        poll([turn('m1', ['tool:tu_1'])]);             // answered
+        expect(lookupNow()('m1')).toBe(false);
+    });
+
+    it('a poll does not end a wait the stream frame opened, and the two do not double count', () => {
+        document.dispatchEvent(new CustomEvent(CONSENT_OPENED_EVENT,
+            { detail: { request_id: 'r1', conversation_id: 'o1' } }));
+        poll([turn('o1', ['tool:tu_1'])]);             // taken before the hold was set
+        expect(lookupNow()('o1')).toBe(true);
+        poll([turn('o1', ['consent:r1'])]);
+        document.dispatchEvent(new CustomEvent(CONSENT_ANSWERED_EVENT, { detail: { request_id: 'r1' } }));
+        expect(lookupNow()('o1')).toBe(true);          // until the poll agrees
+        poll([turn('o1', [])]);
+        expect(lookupNow()('o1')).toBe(false);
+    });
+
+    it('ignores a malformed poll', () => {
+        poll([turn('k1', ['consent:r1'])]);
+        const held = lookupNow();
+        poll(undefined);
+        poll([null, { conversation_id: 'k2' }, { hold_reasons: ['consent:x'] }, turn('k1', ['consent:r1'])]);
+        expect(lookupNow()).toBe(held);
+        expect(lookupNow()('k2')).toBe(false);
+    });
+
+    it('uses the prefix the consent gate sets, and the watcher publishes the statuses it reads', () => {
+        const root = path.join(__dirname, '..', '..', '..', '..');
+        const gate = fs.readFileSync(path.join(root, 'app', 'utils', 'consent_gate.py'), 'utf8');
+        const prefix = gate.match(/^_HOLD_PREFIX = "([^"]+)"/m);
+        expect(prefix).not.toBeNull();
+        expect(consentWait.CONSENT_HOLD_PREFIX).toBe(prefix![1]);
+        expect(gate).toContain('hold_reason = _HOLD_PREFIX + request_id');
+        const relay = fs.readFileSync(path.join(root, 'app', 'agents', 'chat_turn_relay.py'), 'utf8');
+        expect(relay).toContain('"hold_reasons": sorted(self.holds)');
+        const watcher = fs.readFileSync(path.join(__dirname, '..', 'ChatTurnReattachWatcher.tsx'), 'utf8');
+        expect(watcher).toContain(
+            'window.dispatchEvent(new CustomEvent(ACTIVE_CHAT_TURNS_EVENT, { detail: { statuses } }))');
+    });
+});
+
 describe('a collapsed folder', () => {
     const conv = (id: string) => ({ id: `conv-${id}`, conversation: { id } });
     const folder = { id: 'f', folder: { id: 'f' }, children: [conv('a'), conv('b'), conv('c'), conv('d')] };
 
-    it('counts a held descendant as waiting, one awaiting its diffs as a finished response, and neither as processing', () => {
+    it('counts a held descendant as waiting, one awaiting its diffs as waiting too, and neither as processing or finished', () => {
         const r = rollUpFolderStatus(folder, {
             streamingIds: new Set(['a', 'b', 'd']), runStatusCounts: {},
             isWaitingOnUser: (id: string) => id === 'b' || id === 'c',
             isAwaitingApply: (id: string) => id === 'd',
         })!;
         // 'c' is in the lookup but not streaming: a stale entry shows nothing.
-        expect([r.processing, r.waiting, r.unread]).toEqual([1, 1, 1]);
+        expect([r.processing, r.waiting, r.unread]).toEqual([1, 2, 0]);
+        expect(r.waitingBy).toEqual({ consent: 0, context: 1, apply: 1, question: 0 });
     });
 
     it('with only a held descendant still has something to show', () => {
@@ -164,33 +235,82 @@ describe('MUIChatHistory (seam)', () => {
         expect(src).toContain('awaitingConsent={rowAwaitingConsent}');
     });
 
-    it('draws one chip for both reasons, with its words, ahead of the Processing spinner', () => {
-        const chip = src.indexOf('data-testid="chat-row-waiting-on-you"');
-        expect(chip).toBeGreaterThan(-1);
-        const gate = src.lastIndexOf('{(awaitingRecovery || awaitingConsent) && (', chip);
-        expect(gate).toBeGreaterThan(-1);
-        const spinner = src.indexOf('{isStreaming && (', chip);
-        expect(spinner).toBeGreaterThan(chip);
-        const block = src.slice(gate, spinner);
-        expect(block).toContain("'Waiting on you'");
-        expect(block).toContain('<PauseIcon');
-        expect(block).toContain('<VpnKeyIcon');
-        expect(block).toContain('RUN_STATUS_FILL.awaiting_input');
-        expect(block).toContain('context window');
-        expect(block).toContain('waiting for your approval');
-        // Static: a spinning glyph is how a user decides to keep waiting.
-        expect(block).not.toMatch(/Spinning/);
+    // 2026-12-24: one vocabulary (components/WaitingOnYou.tsx).  The amber
+    // mark is always drawn, in the left column where the checks are scanned;
+    // the words only where the title leaves room.
+    it('a row has one waiting reason, drawn as one left mark, with no unread mark beside it', () => {
+        const reason = src.match(/const waitReason: WaitReason \| null = ([^;]*);/);
+        expect(reason).not.toBeNull();
+        for (const part of ["awaitingApply ? 'apply'", "awaitingRecovery ? 'context'",
+            "awaitingConsent ? 'consent'", "askCount > 0 ? 'question'"]) {
+            expect(reason![1]).toContain(part);
+        }
+        expect(src).toContain('const heldForUser = waitReason !== null;');
+        for (const id of ['chat-row-unread', 'chat-row-unread-warning', 'chat-row-unread-error', 'chat-row-unread-posted']) {
+            const at = src.indexOf(`data-testid="${id}"`);
+            expect(at).toBeGreaterThan(-1);
+            expect(src.slice(src.lastIndexOf('{unreadMark ===', at), at)).toContain('!heldForUser');
+        }
+        const mark = src.indexOf('testId="chat-row-waiting-on-you"');
+        expect(mark).toBeGreaterThan(-1);
+        expect(src.indexOf('testId="chat-row-waiting-on-you"', mark + 1)).toBe(-1);
+        const tag = src.lastIndexOf('<WaitingMark', mark);
+        expect(src.slice(tag, mark)).toContain('reason={waitReason}');
+        expect(src.slice(src.lastIndexOf('{waitReason && (', mark), tag).trim()).toBe('{waitReason && (');
+        // Left column: before the unread check and before the title.
+        expect(mark).toBeLessThan(src.indexOf('data-testid="chat-row-unread"'));
+        expect(mark).toBeLessThan(src.indexOf('<Box sx={roomyWrapSx('));
     });
 
-    it('feeds the folder rollup the same lookups and draws its count', () => {
+    it('the words share the title box, so they are dropped before the title is cut', () => {
+        expect(src).toContain('const chipCount = waitReason ? 1 : folderWaiting;');
+        const wrap = src.indexOf('<Box sx={roomyWrapSx(chipCount > 0)}>');
+        expect(wrap).toBeGreaterThan(-1);
+        const chip = src.indexOf('<WaitingChip', wrap);
+        expect(chip).toBeGreaterThan(wrap);
+        const block = src.slice(wrap, src.indexOf('</Box>', chip));
+        expect(block).toContain('roomyTitleSx(chipCount > 0)');
+        expect(block).toContain('{labelText}');
+        expect(block).toContain('{chipCount > 0 && (');
+        // Only the title and the chip: anything else in the box would wrap away with it.
+        expect(block).not.toContain('RunStatusGears');
+        expect(block).not.toContain('isStreaming');
+        // The Processing spinner stays in the trailing slot.
+        expect(src.indexOf('{isStreaming && (', chip)).toBeGreaterThan(chip);
+        // The chip beside the title is no longer hand-drawn here.
+        expect(src).not.toContain("'Waiting on you'");
+        expect(src).not.toContain('<PauseIcon');
+    });
+
+    it('a task question uses the same mark and chip, not the gear cluster chip', () => {
+        expect(src).toMatch(/const askCount = [^;]*statusClusters\(taskBindings\)[^;]*clustersFromCounts\(taskStatusCounts\)[^;]*'awaiting_input'[^;]*;/);
+        expect(src).toContain('<RunStatusGears bindings={taskBindings} compact={compact} omit={ASK_STATUSES} />');
+        expect(src).toContain('<RunStatusGears counts={taskStatusCounts} compact={compact} omit={ASK_STATUSES} />');
+    });
+
+    it('feeds the folder rollup the same lookups and draws a mark per reason, left of the folder name', () => {
         const compute = src.match(/const folderRollup = ([^;]*);/)![1];
         expect(compute).toMatch(/isWaitingOnUser:/);
         expect(compute).toContain('isAwaitingRecovery(id)');
         expect(compute).toContain('isAwaitingConsent(id)');
+        expect(compute).toMatch(/^\s*isAwaitingConsent,$/m);
         expect(compute).toMatch(/\bisAwaitingApply\b/);
+        expect(src).toContain('const folderWaiting = isFolder && !isExpanded && folderRollup ? folderRollup.waiting : 0;');
         const start = src.indexOf('{isFolder && !isExpanded && folderRollup && (');
         const render = src.slice(start, src.indexOf('folderBadge({', start));
-        expect(render).toContain('folderRollup.waiting > 0');
-        expect(render).toContain('data-testid="folder-rollup-waiting"');
+        // Between the folder icon and the name (2026-12-24), never in the
+        // trailing rollup: after the row's own mark, before the title box.
+        const marks = src.indexOf('testId="folder-rollup-waiting"');
+        expect(marks).toBeGreaterThan(-1);
+        expect(src.indexOf('testId="folder-rollup-waiting"', marks + 1)).toBe(-1);
+        expect(marks).toBeGreaterThan(src.indexOf('<FolderIcon color="primary"'));
+        expect(marks).toBeGreaterThan(src.indexOf('testId="chat-row-waiting-on-you"'));
+        expect(marks).toBeLessThan(src.indexOf('<Box sx={roomyWrapSx('));
+        const tag = src.slice(src.lastIndexOf('{isFolder && !isExpanded && folderRollup && WAIT_REASONS.map(', marks), marks);
+        expect(tag).toContain('folderRollup.waitingBy[r] > 0 && (');
+        expect(tag).toContain('count={folderRollup.waitingBy[r]}');
+        expect(render).not.toContain('WaitingMark');
+        expect(render).not.toContain('waitingBy');
+        expect(render).toContain('<RunStatusGears counts={folderRollup.counts} compact omit={ASK_STATUSES} />');
     });
 });

@@ -107,7 +107,7 @@ describe('folder rollup and tree hash carry the outcome', () => {
       conv('b', { hasUnreadResponse: true, unreadOutcome: 'interrupted' }),
     ] };
     expect(rollUpFolderStatus(f, ctx)).toEqual({
-      unread: 0, interrupted: 1, failed: 0, posted: 0, processing: 0, waiting: 0, counts: {},
+      unread: 0, interrupted: 1, failed: 0, posted: 0, processing: 0, waiting: 0, waitingBy: { consent: 0, context: 0, apply: 0, question: 0 }, counts: {},
     });
   });
 

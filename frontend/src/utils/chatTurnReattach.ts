@@ -23,6 +23,9 @@ export interface ChatTurnStatus {
   turn_id: string;
   active: boolean;
   held: boolean;
+  /** Why the turn is held: `tool:<id>` around a tool call, `consent:<id>`
+   *  while a tool call waits for approval (utils/consentWaitStore.ts). */
+  hold_reasons?: string[];
   cancelled: boolean;
   error: string | null;
   /** Epoch SECONDS (server-side time.time()). */

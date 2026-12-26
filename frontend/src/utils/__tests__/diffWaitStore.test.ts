@@ -135,11 +135,12 @@ describe('wiring', () => {
     const src = read('components/MUIChatHistory.tsx');
     expect(src).toContain('const isAwaitingApply = useDiffWaitLookup();');
     // Only a live stream counts: a stale entry must not outlive its stream.
-    expect(src).toMatch(/const rowAwaitingApply = isStreamingConv && isAwaitingApply\(convId\);/);
+    expect(src).toContain("const rowAwaitingApply = (isStreamingConv && isAwaitingApply(convId)) || rowServerWait === 'apply';");
     // Other holds (context recovery, consent) are excluded on the same line.
     expect(src).toContain('isStreaming={isStreamingConv && !rowAwaitingApply &&');
     expect(src).toContain('awaitingApply={rowAwaitingApply}');
-    expect(src).toContain('data-testid="chat-row-awaiting-apply"');
+    expect(src).toContain("awaitingApply ? 'apply'");
+    expect(src).toContain('testId="chat-row-waiting-on-you"');
   });
 
   it('StreamedContent shows the chip instead of the spinner and clears on stream end', () => {

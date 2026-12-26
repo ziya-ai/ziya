@@ -89,9 +89,14 @@ interface Props {
    * tooltip).  See design/visual-refresh.md.
    */
   compact?: boolean;
+  /**
+   * Statuses the caller draws itself.  The chat list draws a run waiting
+   * on an answer as its own mark and chip (components/WaitingOnYou.tsx).
+   */
+  omit?: ReadonlyArray<string>;
 }
 
-export const RunStatusGears: React.FC<Props> = ({ bindings, counts, compact = false }) => {
+export const RunStatusGears: React.FC<Props> = ({ bindings, counts, compact = false, omit }) => {
   // Live clusters are never suppressed.  A task run drives the chat, so
   // the conversation is streaming for almost the whole time a run is
   // live; filtering animated clusters while streaming hid the gear in
@@ -100,9 +105,10 @@ export const RunStatusGears: React.FC<Props> = ({ bindings, counts, compact = fa
   // two indicators encode different work, sit on separate rows, and
   // differ in colour and rotation period, so both in motion at once is
   // the intended reading.
-  const visible = bindings && bindings.length > 0
+  const all = bindings && bindings.length > 0
     ? statusClusters(bindings)
     : clustersFromCounts(counts);
+  const visible = omit && omit.length > 0 ? all.filter(c => !omit.includes(c.status)) : all;
   if (visible.length === 0) return null;
 
   return (

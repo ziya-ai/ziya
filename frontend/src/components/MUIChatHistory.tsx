@@ -22,6 +22,7 @@ import {
 } from '../utils/titleSearch';
 import { useRecoveryHoldLookup } from '../utils/contextRecoveryHold';
 import { useConsentWaitLookup } from '../utils/consentWaitStore';
+import { useServerWaitLookup } from '../utils/serverWaitStore';
 import { useDiffWaitLookup } from '../utils/diffWaitStore';
 import { folderIsEffectivelyGlobal, conversationIsEffectivelyGlobal, globalMenuItemState } from '../utils/folderUtil';import { v4 as uuidv4 } from 'uuid';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
@@ -34,8 +35,8 @@ import type { ChainFoldMarker, HandoffChainInfo } from '../utils/handoffChains';
 import { sortComparator } from '../utils/chatTreeSort';
 import { computeStructuralHash, fnv1a } from '../utils/chatTreeHash';
 import { stableIdSet } from '../utils/chatPins';
-import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded, rollUpFolderStatus } from '../utils/chatTreeFolderBadge';
-import type { FolderStatusRollup } from '../utils/chatTreeFolderBadge';
+import { folderBadge, countDirectSubfolders, isTargetFolderRow, withParentExpanded, rollUpFolderStatus, WAIT_REASONS } from '../utils/chatTreeFolderBadge';
+import type { FolderStatusRollup, WaitReason } from '../utils/chatTreeFolderBadge';
 import {
   effectiveChildFold, expandAllDescendants, forgetStoredChildFolds, hiddenSummaryParts, latestActivity,
   splitChildren, summarizeChildren, summarizeNodes, withChildFold,
@@ -110,8 +111,6 @@ import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown';
 import ArrowRightIcon from '@mui/icons-material/ArrowRight';
 import SyncIcon from '@mui/icons-material/Sync';
 import SettingsIcon from '@mui/icons-material/Settings';
-import PauseIcon from '@mui/icons-material/Pause';
-import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import SearchIcon from '@mui/icons-material/Search';
 import FilterAltIcon from '@mui/icons-material/FilterAlt';
 import FilterAltOutlinedIcon from '@mui/icons-material/FilterAltOutlined';
@@ -119,7 +118,8 @@ import HistoryIcon from '@mui/icons-material/History';
 import CloseIcon from '@mui/icons-material/Close';
 import AddCommentIcon from '@mui/icons-material/AddComment';
 import RunStatusGears from './TaskCard/RunStatusGears';
-import { gearFontSize, GEAR_SPIN_SECONDS, RUN_STATUS_FILL, RUN_STATUS_CHIP_TEXT } from './TaskCard/runStatusVocabulary';
+import { gearFontSize, GEAR_SPIN_SECONDS, statusClusters, clustersFromCounts } from './TaskCard/runStatusVocabulary';
+import { WaitingMark, WaitingChip, roomyWrapSx, roomyTitleSx, ASK_STATUSES } from './WaitingOnYou';
 import JobStatusGlyphs from './TaskCard/JobStatusGlyphs';
 import { jobsSignature } from './TaskCard/jobStatusGlyph';
 import { readJobsSeen, markJobsSeen } from '../utils/jobSeen';
@@ -418,6 +418,19 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
   const { isDarkMode } = useTheme();
   const rowHeight = useChatRowHeight();
   const compact = rowHeight < VIRTUAL_ROW_HEIGHT;
+  // Why this row is waiting on the user, if it is (components/WaitingOnYou.tsx).
+  // The left column then shows one amber mark, and no unread mark from an
+  // earlier turn beside it.
+  const askCount = isFolder ? 0 : ((taskBindings && taskBindings.length > 0
+    ? statusClusters(taskBindings) : clustersFromCounts(taskStatusCounts))
+    .find(c => c.status === 'awaiting_input')?.count ?? 0);
+  const waitReason: WaitReason | null = awaitingApply ? 'apply' : awaitingRecovery ? 'context'
+    : awaitingConsent ? 'consent' : askCount > 0 ? 'question' : null;
+  const heldForUser = waitReason !== null;
+  // A collapsed folder speaks for the conversations inside it.
+  const folderWaiting = isFolder && !isExpanded && folderRollup ? folderRollup.waiting : 0;
+  // The words are drawn only where the title leaves room for them.
+  const chipCount = waitReason ? 1 : folderWaiting;
   const [isHovered, setIsHovered] = useState(false);
   // Tracks whether the row's "..." action menu (Dropdown) is actually open,
   // as reported by antd's onOpenChange. This is distinct from isHovered:
@@ -579,40 +592,48 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
               />
             ) : (
               <Box sx={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, overflow: 'hidden' }}>
-                {awaitingApply && (
-                  <Tooltip title="Waiting for you to apply its diffs">
-                    <CheckCircleIcon data-testid="chat-row-awaiting-apply" fontSize="small" color="success"
-                      sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
-                  </Tooltip>
+                {/* Waiting on you: one amber mark where the checks are; its
+                    glyph says why. */}
+                {waitReason && (
+                  <WaitingMark reason={waitReason} compact={compact}
+                    testId="chat-row-waiting-on-you" sx={{ ml: '1px', mr: '5px' }} />
                 )}
-                {unreadMark === 'complete' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                {/* A collapsed folder: the same marks for the conversations
+                    inside it, between the folder icon and its name, one per
+                    reason with a count.  Never in the trailing slot. */}
+                {isFolder && !isExpanded && folderRollup && WAIT_REASONS.map(r => folderRollup.waitingBy[r] > 0 && (
+                  <WaitingMark key={r} reason={r} count={folderRollup.waitingBy[r]} compact={compact}
+                    testId="folder-rollup-waiting" sx={{ mr: '5px' }} />
+                ))}
+                {unreadMark === 'complete' && hasUnreadResponse && !isCurrentItem && !heldForUser && (
                   <Tooltip title="Finished while you were away">
                     <CheckCircleIcon data-testid="chat-row-unread" fontSize="small" color="success"
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
-                {unreadMark === 'interrupted' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                {unreadMark === 'interrupted' && hasUnreadResponse && !isCurrentItem && !heldForUser && (
                   <Tooltip title="Stopped or interrupted before it finished">
                     <WarningIcon data-testid="chat-row-unread-warning" fontSize="small" color="warning"
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
-                {unreadMark === 'error' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                {unreadMark === 'error' && hasUnreadResponse && !isCurrentItem && !heldForUser && (
                   <Tooltip title="Ended with an error">
                     <CancelIcon data-testid="chat-row-unread-error" fontSize="small" color="error"
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
-                {unreadMark === 'posted' && hasUnreadResponse && !isCurrentItem && !awaitingApply && (
+                {unreadMark === 'posted' && hasUnreadResponse && !isCurrentItem && !heldForUser && (
                   <Tooltip title="Another conversation posted a message here">
                     <MailOutlineIcon data-testid="chat-row-unread-posted" fontSize="small" color="info"
                       sx={{ mr: 0.5, fontSize: compact ? 14 : 16, flexShrink: 0 }} />
                   </Tooltip>
                 )}
+                <Box sx={roomyWrapSx(chipCount > 0)}>
                 <Typography
                   variant="body2"
                   sx={{
-                    flex: 1, minWidth: 0,
+                    ...roomyTitleSx(chipCount > 0), minWidth: 0,
                     fontWeight: isFolder ? 'bold' : 'normal',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -640,6 +661,11 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     <Typography component="span" variant="caption" sx={{ ml: 0.5, opacity: 0.7, fontStyle: 'italic' }}>· ephemeral</Typography>
                   )}
                 </Typography>
+                {/* The words, when the whole title and the chip fit together. */}
+                {chipCount > 0 && (
+                  <WaitingChip compact={compact} count={chipCount} />
+                )}
+                </Box>
                 {/* Delegate status badge (after label text) */}
                 {delegateStatus === 'crystal' && (
                   <Typography variant="caption" sx={{ ml: 0.5, color: '#52c41a', fontWeight: 500 }}>✓</Typography>
@@ -679,9 +705,9 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     here from after the label box so it precedes the bead
                     count instead of trailing the hover actions. */}
                 {taskBindings && taskBindings.length > 0 ? (
-                  <RunStatusGears bindings={taskBindings} compact={compact} />
+                  <RunStatusGears bindings={taskBindings} compact={compact} omit={ASK_STATUSES} />
                 ) : taskStatusCounts && Object.keys(taskStatusCounts).length > 0 ? (
-                  <RunStatusGears counts={taskStatusCounts} compact={compact} />
+                  <RunStatusGears counts={taskStatusCounts} compact={compact} omit={ASK_STATUSES} />
                 ) : isRunningTask ? (
                   <Tooltip title="Task starting…">
                     <Box sx={{ display: 'flex', alignItems: 'center', ml: 0.75, color: isDarkMode ? '#a78bfa' : '#7c3aed' }}>
@@ -695,24 +721,6 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                     its rail and exit card cover the rest. */}
                 {!isFolder && jobs && jobs.length > 0 && (
                   <JobStatusGlyphs jobs={jobs} seenAt={jobsSeenAt} hideFinished={isCurrentItem} compact={compact} />
-                )}
-                {/* Held for a decision: the same chip a task question uses
-                    ("nothing moves until you act"), static, with a pause glyph. */}
-                {(awaitingRecovery || awaitingConsent) && (
-                  <Tooltip title={awaitingRecovery
-                    ? "Held: this turn did not fit in the model's context window. Open it to choose what to keep."
-                    : 'Held: a tool call is waiting for your approval. Open it to answer.'}>
-                    <Box role="status" data-testid="chat-row-waiting-on-you" aria-label="Waiting on you"
-                      data-reason={awaitingRecovery ? 'context' : 'consent'}
-                      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, ml: 0.75, px: 0.75, py: 0.125,
-                        borderRadius: '10px', flexShrink: 0, lineHeight: 1.4,
-                        bgcolor: RUN_STATUS_FILL.awaiting_input, color: RUN_STATUS_CHIP_TEXT.awaiting_input }}>
-                      {awaitingRecovery ? <PauseIcon sx={{ fontSize: '13px' }} /> : <VpnKeyIcon sx={{ fontSize: '13px' }} />}
-                      <Typography variant="caption" sx={{ fontSize: '11px', fontWeight: 700, color: 'inherit', whiteSpace: 'nowrap' }}>
-                        {compact ? 'Waiting' : 'Waiting on you'}
-                      </Typography>
-                    </Box>
-                  </Tooltip>
                 )}
                 {isStreaming && (
                   <Tooltip title="Processing…">
@@ -794,19 +802,6 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                         <SpinningSync sx={{ fontSize: '12px', color: isDarkMode ? '#4cc9f0' : '#1d6fb8' }} />
                       </Tooltip>
                     )}
-                    {folderRollup.waiting > 0 && (
-                      <Tooltip title={`${folderRollup.waiting} held and waiting on you (a context-window choice or a tool approval)`}>
-                        <Box role="status" data-testid="folder-rollup-waiting"
-                          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, px: 0.75, py: 0.125,
-                            borderRadius: '10px', lineHeight: 1.4,
-                            bgcolor: RUN_STATUS_FILL.awaiting_input, color: RUN_STATUS_CHIP_TEXT.awaiting_input }}>
-                          <PauseIcon sx={{ fontSize: '13px' }} />
-                          <Typography variant="caption" sx={{ fontSize: '11px', fontWeight: 700, color: 'inherit', whiteSpace: 'nowrap' }}>
-                            {folderRollup.waiting > 1 ? `${folderRollup.waiting} × Waiting` : 'Waiting'}
-                          </Typography>
-                        </Box>
-                      </Tooltip>
-                    )}
                     {folderRollup.unread > 0 && (
                       <Tooltip title={`${folderRollup.unread} finished while you were away`}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
@@ -848,7 +843,7 @@ const ChatTreeItem = memo<ChatTreeItemProps>((props) => {
                       </Tooltip>
                     )}
                     {Object.keys(folderRollup.counts).length > 0 && (
-                      <RunStatusGears counts={folderRollup.counts} compact />
+                      <RunStatusGears counts={folderRollup.counts} compact omit={ASK_STATUSES} />
                     )}
                   </Box>
                 )}
@@ -1549,6 +1544,7 @@ const MUIChatHistory = () => {
   const isAwaitingApply = useDiffWaitLookup();
   const isAwaitingRecovery = useRecoveryHoldLookup();
   const isAwaitingConsent = useConsentWaitLookup();
+  const serverWait = useServerWaitLookup();
   const {
     currentConversationId,
     selectingConversationId,
@@ -5233,15 +5229,20 @@ const MUIChatHistory = () => {
                 const rowUnreadMark = hasUnreadResponse ? conversationUnreadMark(node.conversation) : null;
                 const convId = !isFolder && nodeId.startsWith('conv-') ? nodeId.substring(5) : null;
                 const isStreamingConv = !!(convId && streamingConversations.has(convId));
-                // Held for its diffs to be applied.  Only while the stream is
-                // live, so a stale entry cannot outlive its stream.
-                const rowAwaitingApply = isStreamingConv && isAwaitingApply(convId);
-                // Held on the context recovery card; same stream-live rule.
-                const rowAwaitingRecovery = isStreamingConv && !rowAwaitingApply
-                  && isAwaitingRecovery(convId);
-                // A tool call waiting for approval; same rule.
-                const rowAwaitingConsent = isStreamingConv && !rowAwaitingApply && !rowAwaitingRecovery
-                  && isAwaitingConsent(convId);
+                // What the server's poll says this conversation waits on.  It
+                // holds in any window, whether or not this one saw the turn
+                // start, and is replaced on every poll.
+                const rowServerWait = convId ? serverWait(convId) : null;
+                // The stream-fed waits count only while this window's stream
+                // is live, so a stale entry cannot outlive its stream.
+                // Held for its diffs to be applied.
+                const rowAwaitingApply = (isStreamingConv && isAwaitingApply(convId)) || rowServerWait === 'apply';
+                // Held on the context recovery card.
+                const rowAwaitingRecovery = !rowAwaitingApply
+                  && ((isStreamingConv && isAwaitingRecovery(convId)) || rowServerWait === 'context');
+                // A tool call waiting for approval.
+                const rowAwaitingConsent = !rowAwaitingApply && !rowAwaitingRecovery
+                  && ((isStreamingConv && isAwaitingConsent(convId)) || rowServerWait === 'consent');
                 // Optimistic pre-binding indicator only; every terminal
                 // status is reported by the gear cluster from the bindings
                 // below.  This declaration was overwritten when the
@@ -5266,7 +5267,9 @@ const MUIChatHistory = () => {
                 const folderRollup = isFolder && !flat.isExpanded && !isTaskPlanFolder
                   ? rollUpFolderStatus(node, { currentConversationId, streamingIds: streamingConversations,
                       isWaitingOnUser: (id: string) => isAwaitingRecovery(id) || isAwaitingConsent(id),
+                      isAwaitingConsent,
                       isAwaitingApply,
+                      serverWait,
                       runStatusCounts: runStatusIndex.conversations })
                   : null;
                 const openBeadCount = isFolder ? 0 : (node.conversation?.openBeadCount || 0);

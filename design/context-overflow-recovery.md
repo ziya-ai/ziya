@@ -386,6 +386,15 @@ which spender dominates for them.
      a hold (the card returns when the hold ends).
    - Step 2's shedding still runs first on a person's turn, so the hold is
      reached only when shedding could not make room either.
+   - Chat list (2026-12-24, supersedes the chip and folder behaviour
+     described next; `components/WaitingOnYou.tsx`): a waiting row has one
+     amber mark in the left column, where the checks are: a pause glyph
+     (context hold), a key (tool approval), a check (diff wait) or speech
+     bubbles (a task's question). The words "Waiting on you" follow the
+     title only when the whole title and the chip fit on the line. A
+     collapsed folder shows the same marks between its icon and its name,
+     one per reason with a count,
+     and counts a diff wait as waiting, not as a finished response.
    - Chat list (2026-12-01): a held conversation's row shows the static
      amber "Waiting on you" chip (pause glyph; "Waiting" at compact
      density) in place of "Processing…", and a collapsed folder counts it

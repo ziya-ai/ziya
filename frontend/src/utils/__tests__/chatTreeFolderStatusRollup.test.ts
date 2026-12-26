@@ -55,7 +55,7 @@ describe('rollUpFolderStatus', () => {
   it('counts streaming descendants from the streaming set', () => {
     const f = folder('f', [conv('a'), conv('b')]);
     const r = rollUpFolderStatus(f, ctx({ streamingIds: new Set(['b']) }));
-    expect(r).toEqual({ unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 1, waiting: 0, counts: {} });
+    expect(r).toEqual({ unread: 0, interrupted: 0, failed: 0, posted: 0, processing: 1, waiting: 0, waitingBy: { consent: 0, context: 0, apply: 0, question: 0 }, counts: {} });
   });
 
   it('sums run-status counts per status across descendants', () => {
@@ -76,7 +76,8 @@ describe('rollUpFolderStatus', () => {
     const parent = { ...conv('p'), children: [fork] };
     const f = folder('top', [folder('mid', [folder('deep', [conv('x', { hasUnreadResponse: true })])]), parent]);
     const r = rollUpFolderStatus(f, ctx({ runStatusCounts: { x: { held: 1 } } }));
-    expect(r).toEqual({ unread: 2, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0, counts: { held: 1 } });
+    expect(r).toEqual({ unread: 2, interrupted: 0, failed: 0, posted: 0, processing: 0, waiting: 0,
+      waitingBy: { consent: 0, context: 0, apply: 0, question: 0 }, counts: { held: 1 } });
   });
 
   it('ignores zero counts and does not mutate the index it reads', () => {
@@ -133,5 +134,42 @@ describe('MUIChatHistory consumes the rollup (seam)', () => {
     expect(render).toMatch(/<RunStatusGears counts=\{folderRollup\.counts\}/);
     expect(render).toMatch(/folderRollup\.unread/);
     expect(render).toMatch(/folderRollup\.processing/);
+  });
+});
+
+
+// A collapsed folder showed a green check over a child whose row was amber
+// (a diff wait was counted as finished), and one pause chip whatever the
+// reason (2026-12-24).
+describe('what a collapsed folder is waiting on', () => {
+  it('counts each reason, a diff wait and a task question included, and none as finished or processing', () => {
+    const f = folder('f', [conv('k'), conv('p'), conv('d'), conv('q'), conv('run')]);
+    const r = rollUpFolderStatus(f, ctx({
+      streamingIds: new Set(['k', 'p', 'd', 'run']),
+      isWaitingOnUser: id => id === 'k' || id === 'p',
+      isAwaitingConsent: id => id === 'k',
+      isAwaitingApply: id => id === 'd',
+      runStatusCounts: { q: { awaiting_input: 2 } },
+    }))!;
+    expect(r.waitingBy).toEqual({ consent: 1, context: 1, apply: 1, question: 2 });
+    expect(r.waiting).toBe(5);
+    expect([r.processing, r.unread]).toEqual([1, 0]);
+    // Still in the counts: the caller decides what the gear cluster omits.
+    expect(r.counts.awaiting_input).toBe(2);
+  });
+
+  it('a folder holding only a diff wait still reports, as waiting', () => {
+    const r = rollUpFolderStatus(folder('f', [conv('d')]), ctx({
+      streamingIds: new Set(['d']), isAwaitingApply: () => true,
+    }));
+    expect(r).not.toBeNull();
+    expect([r!.waiting, r!.waitingBy.apply, r!.unread, r!.processing]).toEqual([1, 1, 0, 0]);
+  });
+
+  it('a hold with no reason given is the context card, and a stale entry is nothing', () => {
+    const r = rollUpFolderStatus(folder('f', [conv('p'), conv('gone')]), ctx({
+      streamingIds: new Set(['p']), isWaitingOnUser: () => true, isAwaitingApply: id => id === 'gone',
+    }))!;
+    expect(r.waitingBy).toEqual({ consent: 0, context: 1, apply: 0, question: 0 });
   });
 });
