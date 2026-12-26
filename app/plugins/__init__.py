@@ -810,6 +810,9 @@ def get_effective_encryption_policy() -> EncryptionPolicy:
         return EncryptionPolicy(
             enabled=True,
             kek_source="passphrase",
+            # The user's own opt-in, not a requirement placed on them: when
+            # encryption cannot be done the data is still written.
+            required=False,
             dek_rotation_interval=timedelta(days=90),
             policy_reason="user-configured via ZIYA_ENCRYPTION_KEY",
         )
@@ -845,6 +848,7 @@ def get_effective_encryption_policy() -> EncryptionPolicy:
 
     return EncryptionPolicy(
         enabled=enabled,
+        required=any(p.enabled and getattr(p, "required", True) for _, p in active_policies),
         kek_source=kek_source,
         kek_config=kek_config,
         dek_rotation_interval=min(dek_intervals) if dek_intervals else None,

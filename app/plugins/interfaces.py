@@ -514,6 +514,13 @@ class EncryptionPolicy:
     # Master switch.  When False, no ALE is applied.
     enabled: bool = False
 
+    # With ``enabled``: whether encryption is required.  True (what a
+    # provider's policy is unless it says otherwise): data that cannot be
+    # encrypted (KEK unavailable, self-test failed, no DEK) is not written at
+    # all.  False (the ZIYA_ENCRYPTION_KEY opt-in): a warning is logged and
+    # the data is written in plaintext.  Merged across providers as "any".
+    required: bool = True
+
     # Where the Key Encryption Key comes from.
     # "none"       — encryption disabled (default for community)
     # "midway"     — derive from Midway certificate
@@ -606,18 +613,41 @@ class EncryptionProvider(ABC):
         Derive or retrieve the 32-byte Key Encryption Key.
 
         Returns None if the KEK source is temporarily unavailable
-        (e.g. expired Midway cookie).  In that case the framework
-        logs a warning and falls back to plaintext for that session.
+        (e.g. expired Midway cookie).  For that session the framework then
+        refuses to write data the policy requires to be encrypted
+        (``EncryptionUnavailableError``); it writes plaintext only under a
+        policy with ``required=False``.
+
+        Never return a newly generated key because the stored one is
+        missing while a keyring exists: the framework detects that the key
+        no longer unwraps the keyring's DEKs, reports the KEK as replaced
+        and refuses to write, and everything already encrypted stays
+        unreadable until the previous key is restored or supplied through
+        ``previous_keks()``.
         """
         pass
+
+    def previous_keks(self) -> List[bytes]:
+        """
+        KEKs this provider used before the current one (32 bytes each), for
+        rotation: supply the old key here alongside the new one from
+        ``derive_kek()``.  At startup every DEK the current KEK does not
+        unwrap is tried against these and re-wrapped under the current KEK
+        (the keyring is backed up first).  Once the keyring has been
+        re-wrapped the old key is no longer needed.
+        """
+        return []
 
     def get_kek_identifier(self) -> str:
         """
         Return a stable identifier for the *current* KEK material.
 
-        Used to detect when the KEK has rotated (e.g. Midway cert
-        fingerprint, KMS key version ARN).  When this value changes
-        between sessions, the framework re-wraps all DEKs.
+        A label, recorded with each wrapped DEK and shown in messages
+        (e.g. Midway cert fingerprint, KMS key version ARN).  Whether the
+        KEK has changed is decided by whether it still unwraps the DEKs,
+        not by this value.  DEKs are re-wrapped under a new KEK only when
+        the previous one is supplied (``previous_keks()``); the framework
+        cannot re-wrap with a key it no longer has.
         """
         return "default"
 

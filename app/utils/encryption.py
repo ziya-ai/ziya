@@ -15,6 +15,20 @@ File format for encrypted data:
     dek_id            (variable, utf-8)
     nonce             (12 bytes, AES-GCM)
     ciphertext+tag    (variable, AES-256-GCM authenticated)
+
+When the policy requires encryption and it cannot be done (no KEK, a failed
+self-test, no usable DEK), ``encrypt()`` raises ``EncryptionUnavailableError``
+and nothing is written: ``is_enabled()`` stays True so that every caller of
+the form ``encrypt(x) if is_enabled(c) else x`` refuses instead of writing
+plaintext.  A policy with ``required=False`` (the ``ZIYA_ENCRYPTION_KEY``
+opt-in) keeps the older behaviour: a warning, then plaintext.
+
+A KEK that no longer unwraps the keyring's active DEK has been replaced.
+That is reported and writes are refused under either kind of policy; no new
+DEK is generated, since that would leave everything already encrypted
+unreadable without saying so.  When the previous KEK is supplied alongside
+the new one (``ZIYA_ENCRYPTION_KEY_PREVIOUS``, or a provider's
+``previous_keks()``), the DEKs are re-wrapped under the new KEK.
 """
 
 import hashlib
@@ -30,6 +44,11 @@ from app.utils.logging_utils import logger
 
 MAGIC = b"ZIYA-ALE-V1\x00"
 FORMAT_VERSION = 1
+
+
+class EncryptionUnavailableError(RuntimeError):
+    """Encryption is required and cannot be done.  Nothing was encrypted, and
+    the caller must not write the data in plaintext."""
 
 # Lazy-loaded to avoid hard dependency for community users
 _cryptography_available: Optional[bool] = None
@@ -92,6 +111,9 @@ class Keyring:
         self.path = path
         self._entries: Dict[str, WrappedDEK] = {}
         self._lock = threading.Lock()
+        # Set when the file exists and could not be read.  Such a keyring is
+        # never written: saving would replace the wrapped DEKs with nothing.
+        self.load_error: Optional[str] = None
         self._load()
 
     def _load(self):
@@ -99,13 +121,20 @@ class Keyring:
             return
         try:
             data = json.loads(self.path.read_text())
+            entries = {}
             for entry in data.get("keys", []):
                 w = WrappedDEK.from_dict(entry)
-                self._entries[w.dek_id] = w
+                entries[w.dek_id] = w
+            self._entries = entries
         except Exception as e:
-            logger.warning(f"Failed to load keyring: {e}")
+            self.load_error = f"{type(e).__name__}: {e}"
+            logger.error(f"🔑 Keyring {self.path} exists but cannot be read: {self.load_error}")
 
     def _save(self):
+        if self.load_error:
+            raise EncryptionUnavailableError(
+                f"The keyring at {self.path} could not be read ({self.load_error}) and is "
+                "left as it is: writing it would discard the keys it holds.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data = {"keys": [w.to_dict() for w in self._entries.values()]}
         tmp = self.path.with_suffix(".tmp")
@@ -202,6 +231,58 @@ class Keyring:
             self._save()
         logger.info(f"🔑 KEK rotation: re-wrapped {len(self._entries)} DEK(s)")
 
+    @staticmethod
+    def _try_unwrap(kek: bytes, w: WrappedDEK) -> Optional[bytes]:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        try:
+            return AESGCM(kek).decrypt(w.wrapped_key[:12], w.wrapped_key[12:], None)
+        except Exception:  # noqa: BLE001 -- InvalidTag, or a malformed entry
+            return None
+
+    def reconcile(self, kek: bytes, kek_id: str, previous_keks=None) -> Dict[str, Any]:
+        """Make every DEK that can be, wrapped under ``kek``.
+
+        A DEK the current KEK unwraps is left alone (its ``kek_id`` label is
+        corrected if it differs).  One it does not unwrap is tried against
+        ``previous_keks()`` (a callable, asked only when needed) and, when one
+        of those unwraps it, re-wrapped under ``kek``.  Returns
+        ``{"rewrapped": [...], "relabeled": [...], "orphaned": [WrappedDEK, ...]}``;
+        an orphaned DEK is one no supplied KEK unwraps, and is left untouched.
+        The keyring is backed up and saved only if something changed.
+        """
+        _ensure_cryptography()
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        out: Dict[str, Any] = {"rewrapped": [], "relabeled": [], "orphaned": []}
+        olds = None
+        with self._lock:
+            updates = []
+            for w in self._entries.values():
+                if w.status == "retired":
+                    continue
+                if self._try_unwrap(kek, w) is not None:
+                    if w.kek_id != kek_id:
+                        updates.append((w, w.wrapped_key))
+                        out["relabeled"].append(w.dek_id)
+                    continue
+                if olds is None:
+                    olds = list(previous_keks() if callable(previous_keks) else previous_keks or [])
+                raw = next((r for r in (self._try_unwrap(k, w) for k in olds) if r is not None), None)
+                if raw is None:
+                    out["orphaned"].append(w)
+                    continue
+                nonce = os.urandom(12)
+                updates.append((w, nonce + AESGCM(kek).encrypt(nonce, raw, None)))
+                out["rewrapped"].append(w.dek_id)
+            if updates:
+                self._backup()
+                for w, wrapped in updates:
+                    w.wrapped_key = wrapped
+                    w.kek_id = kek_id
+                self._save()
+        if out["rewrapped"]:
+            logger.info(f"🔑 KEK rotation: re-wrapped {len(out['rewrapped'])} DEK(s) under {kek_id}")
+        return out
+
 
 class DataEncryptor:
     """
@@ -213,6 +294,11 @@ class DataEncryptor:
             ciphertext = encryptor.encrypt(plaintext_bytes, category="conversation_data")
             plaintext = encryptor.decrypt(ciphertext_bytes)
     """
+
+    # Why encryption that the policy demands cannot be done; None when it can
+    # (or when there is no such demand).  While set, encrypt() refuses.
+    _unavailable_reason: Optional[str] = None
+    _migration_passphrase: Optional[str] = None
 
     def __init__(self):
         self._policy = None
@@ -229,85 +315,159 @@ class DataEncryptor:
             if self._initialized:
                 return
             try:
-                from app.plugins import get_effective_encryption_policy, get_encryption_providers
+                from app.plugins import get_effective_encryption_policy
                 self._policy = get_effective_encryption_policy()
-
-                if not self._policy.enabled:
-                    logger.debug("🔐 ALE disabled (no encryption policy active)")
-                    self._initialized = True
-                    return
-
-                _ensure_cryptography()
-                self._keyring = Keyring()
-                self._kek = self._resolve_kek()
-
-                if self._kek is None:
-                    logger.warning("🔐 ALE: Encryption policy requires encryption but KEK unavailable — falling back to plaintext")
-                    self._policy.enabled = False
-                    self._initialized = True
-                    return
-
-                # Ensure we have an active DEK
-                active = self._keyring.get_active_dek()
-                if active is None:
-                    self._generate_dek()
-                else:
-                    # Check for KEK rotation
-                    if active.kek_id != self._kek_id:
-                        # T1-4 migration: if the old DEK was wrapped with a KEK
-                        # derived from the legacy static salt, recompute that
-                        # KEK and re-wrap in place so existing data stays
-                        # readable. Otherwise fall back to a fresh DEK.
-                        if self._try_legacy_salt_migration(active):
-                            logger.info("🔑 Migrated DEKs from legacy static salt to per-install salt")
-                        else:
-                            logger.info(f"🔑 KEK changed ({active.kek_id} → {self._kek_id}), generating new DEK")
-                            self._generate_dek()
-
-                    # Check for DEK rotation
-                    if self._policy.dek_rotation_interval:
-                        age = time.time() - active.created_at
-                        max_age = self._policy.dek_rotation_interval.total_seconds()
-                        if age > max_age:
-                            logger.info(f"🔑 DEK age ({age/86400:.1f} days) exceeds rotation interval ({max_age/86400:.1f} days)")
-                            self._generate_dek()
-
-                # Mark initialized BEFORE self-test so encrypt()/decrypt()
-                # don't re-enter _initialize() and deadlock on self._lock.
-                self._initialized = True
-
-                if not self._self_test():
-                    logger.error(
-                        "🔐 ALE SELF-TEST FAILED — disabling encryption to protect data. "
-                        "Existing encrypted files remain readable if keyring is intact."
-                    )
-                    self._policy.enabled = False
-                    return
-
-                # First-time activation: snapshot existing data before any writes
-                self._backup_on_first_activation()
-
-                logger.info(f"🔐 ALE initialized: {self._policy.kek_source} KEK, "
-                            f"active DEK: {self._keyring.get_active_dek().dek_id if self._keyring.get_active_dek() else 'none'}")
-
-            except ImportError as e:
-                logger.warning(f"🔐 ALE: {e}")
-                self._policy = None
-                self._initialized = True
             except Exception as e:
                 logger.error(f"🔐 ALE initialization failed: {e}")
                 self._policy = None
                 self._initialized = True
+                return
+
+            if not self._policy.enabled:
+                logger.debug("🔐 ALE disabled (no encryption policy active)")
+                self._initialized = True
+                return
+
+            reason, always = None, False
+            try:
+                reason, always = self._prepare_keys()
+            except ImportError as e:
+                reason = str(e)
+            except Exception as e:
+                reason = f"initialization failed: {type(e).__name__}: {e}"
+
+            # Mark initialized BEFORE self-test so encrypt()/decrypt()
+            # don't re-enter _initialize() and deadlock on self._lock.
+            self._initialized = True
+
+            if reason is None and not self._self_test():
+                reason = "the encrypt/decrypt self-test failed"
+            if reason is not None:
+                self._cannot_encrypt(reason, always)
+                return
+
+            # First-time activation: snapshot existing data before any writes
+            self._backup_on_first_activation()
+
+            active = self._keyring.get_active_dek()
+            logger.info(f"🔐 ALE initialized: {self._policy.kek_source} KEK, "
+                        f"active DEK: {active.dek_id if active else 'none'}")
+
+    def _cannot_encrypt(self, reason: str, always: bool = False) -> None:
+        """Encryption is on by policy and cannot be done, for ``reason``.
+
+        Under a policy that requires encryption (and, with ``always``, under
+        any policy) the encryptor stays enabled and refuses to encrypt, so
+        nothing is written in plaintext.  Under an optional policy it turns
+        itself off, as it always did.
+        """
+        if always or getattr(self._policy, "required", True):
+            self._unavailable_reason = reason
+            why = getattr(self._policy, "policy_reason", "") or "policy"
+            logger.error(
+                f"🔐 ALE: encryption is required ({why}) but cannot be done: {reason}. "
+                "Data that must be encrypted will NOT be written until this is fixed; "
+                "nothing is written in plaintext.")
+            return
+        logger.warning(f"🔐 ALE: {reason} — encryption is optional here, falling back to plaintext")
+        self._policy.enabled = False
+
+    def is_required(self) -> bool:
+        """True when the policy in force requires encryption: a write that
+        cannot be encrypted must then be refused, not made in plaintext."""
+        self._initialize()
+        if self._unavailable_reason:
+            return True
+        return bool(self._policy and self._policy.enabled
+                    and getattr(self._policy, "required", True))
+
+    def unavailable_reason(self) -> Optional[str]:
+        """Why required encryption cannot be done, or None."""
+        self._initialize()
+        return self._unavailable_reason
+
+    def _prepare_keys(self):
+        """Load the keyring, resolve the KEK and make sure there is an active
+        DEK it unwraps.  Returns ``(reason, always)``: ``reason`` is None when
+        the keys are usable; ``always`` marks a reason that refuses writes
+        under an optional policy too (a replaced KEK, an unreadable keyring:
+        going on would orphan data, not merely leave it unencrypted)."""
+        _ensure_cryptography()
+        self._keyring = Keyring()
+        if self._keyring.load_error:
+            return (f"the keyring {self._keyring.path} exists but cannot be read "
+                    f"({self._keyring.load_error}); it was left untouched. Restore it from "
+                    f"{self._keyring.path.parent / 'keyring_backups'}"), True
+
+        self._kek = self._resolve_kek()
+        if self._kek is None:
+            return ("the key encryption key (KEK) is unavailable: no encryption provider "
+                    "supplied one and ZIYA_ENCRYPTION_KEY is not set"), False
+
+        found = self._keyring.reconcile(self._kek, self._kek_id, self._previous_keks)
+        orphaned = {w.dek_id: w for w in found["orphaned"]}
+        active = self._keyring.get_active_dek()
+        if active is not None and active.dek_id in orphaned:
+            return (f"the KEK has been replaced: the keyring's active DEK {active.dek_id} was "
+                    f"wrapped under KEK '{active.kek_id}' and the current KEK '{self._kek_id}' "
+                    "does not unwrap it. Everything already encrypted is unreadable with this "
+                    "KEK, and no new key was generated. Restore the previous KEK; or supply it "
+                    "alongside the new one so the DEKs are re-wrapped (ZIYA_ENCRYPTION_KEY_PREVIOUS "
+                    "for a passphrase, previous_keks() for a provider); or, to give up the data "
+                    f"encrypted so far, move {self._keyring.path} aside"), True
+        if orphaned:
+            logger.warning(
+                f"🔑 {len(orphaned)} decrypt-only DEK(s) in the keyring were wrapped under a KEK "
+                f"that is no longer supplied ({', '.join(sorted({w.kek_id for w in orphaned.values()}))}); "
+                "files encrypted with them stay unreadable until that KEK is supplied alongside "
+                "the current one.")
+
+        if active is None:
+            self._generate_dek()
+        elif self._policy.dek_rotation_interval:
+            age = time.time() - active.created_at
+            max_age = self._policy.dek_rotation_interval.total_seconds()
+            if age > max_age:
+                logger.info(f"🔑 DEK age ({age/86400:.1f} days) exceeds rotation interval ({max_age/86400:.1f} days)")
+                self._generate_dek()
+        return None, False
+
+    def _previous_keks(self) -> list:
+        """KEKs that may have wrapped DEKs before the current one: what the
+        providers name as previous, and for a passphrase the legacy
+        static-salt derivation and ``ZIYA_ENCRYPTION_KEY_PREVIOUS``."""
+        keks = []
+        from app.plugins import get_encryption_providers
+        for provider in get_encryption_providers():
+            fn = getattr(provider, "previous_keks", None)
+            if fn is None:
+                continue
+            try:
+                if not provider.should_apply():
+                    continue
+                keks += [k for k in (fn() or []) if isinstance(k, (bytes, bytearray)) and len(k) == 32]
+            except Exception as e:
+                logger.warning(f"🔑 previous_keks() failed for {getattr(provider, 'provider_id', '?')}: {e}")
+        current = self._migration_passphrase
+        if current:
+            # T1-4 migration: DEKs wrapped before per-install salts.
+            keks.append(self._derive_passphrase_kek(current, self._LEGACY_STATIC_SALT))
+            previous = os.environ.get("ZIYA_ENCRYPTION_KEY_PREVIOUS")
+            if previous:
+                keks.append(self._derive_passphrase_kek(previous, self._get_or_create_passphrase_salt()))
+                keks.append(self._derive_passphrase_kek(previous, self._LEGACY_STATIC_SALT))
+        return [bytes(k) for k in keks]
 
     def _self_test(self) -> bool:
         """Encrypt and decrypt a canary value to verify the full pipeline works."""
         try:
             canary = b"ZIYA_CANARY_" + os.urandom(16)
-            encrypted = self.encrypt(canary, "self_test")
-            if encrypted == canary:
-                # encrypt() returned plaintext — means is_enabled was false,
-                # which shouldn't happen here. Treat as failure.
-                logger.error("🔐 Self-test: encrypt() returned plaintext unexpectedly")
+            # _seal, not encrypt(): the canary has no category, and a policy
+            # that names its categories would otherwise hand it back as
+            # plaintext and fail the test.
+            encrypted = self._seal(canary)
+            if not is_encrypted(encrypted):
+                logger.error("🔐 Self-test: no envelope was produced")
                 return False
             decrypted = self.decrypt(encrypted)
             if decrypted != canary:
@@ -373,8 +533,8 @@ class DataEncryptor:
         if passphrase:
             salt = self._get_or_create_passphrase_salt()
             kek = self._derive_passphrase_kek(passphrase, salt)
-            # Stash so _initialize()'s KEK-rotation path can migrate any DEKs
-            # that were wrapped under the legacy static-salt KEK.
+            # Stash so _previous_keks() can re-derive the KEKs that may have
+            # wrapped existing DEKs (legacy static salt, a previous passphrase).
             self._migration_passphrase = passphrase
             self._kek_id = f"passphrase-{hashlib.sha256(kek).hexdigest()[:12]}"
             logger.info("🔑 KEK derived from ZIYA_ENCRYPTION_KEY passphrase")
@@ -430,24 +590,12 @@ class DataEncryptor:
         )
         return kdf.derive(passphrase.encode())
 
-    def _try_legacy_salt_migration(self, active: "WrappedDEK") -> bool:
-        """Re-wrap DEKs from the legacy static-salt KEK to the new salted KEK.
-
-        Returns True iff the existing active DEK was wrapped with a KEK derived
-        from the legacy static salt and we re-wrapped successfully. Otherwise
-        False (caller falls back to its normal KEK-change handling).
-        """
-        passphrase = getattr(self, "_migration_passphrase", None)
-        if not passphrase or not active.kek_id.startswith("passphrase-"):
-            return False
-        old_kek = self._derive_passphrase_kek(passphrase, self._LEGACY_STATIC_SALT)
-        if f"passphrase-{hashlib.sha256(old_kek).hexdigest()[:12]}" != active.kek_id:
-            return False  # not derived from the legacy static salt
-        self._keyring.rewrap_all(old_kek, self._kek, self._kek_id)
-        return True
-
     def _generate_dek(self):
         """Generate a new DEK, wrap it, and store in keyring."""
+        if self._unavailable_reason:
+            # e.g. the periodic rotation check (app/server.py): a new DEK
+            # under a KEK that does not unwrap the others would hide the fault.
+            raise EncryptionUnavailableError(f"No new DEK: {self._unavailable_reason}.")
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         raw_dek = os.urandom(32)
@@ -484,15 +632,29 @@ class DataEncryptor:
         return True
 
     def encrypt(self, plaintext: bytes, category: str = "") -> bytes:
-        """Encrypt data, returning the binary envelope."""
+        """Encrypt data, returning the binary envelope.
+
+        Returns ``plaintext`` unchanged when the policy does not ask for this
+        category to be encrypted.  Raises ``EncryptionUnavailableError`` when
+        it does and encryption cannot be done: the caller writes nothing.
+        """
         self._initialize()
         if not self.is_enabled(category):
             return plaintext
+        if self._unavailable_reason:
+            raise EncryptionUnavailableError(
+                f"Refusing to write unencrypted data: {self._unavailable_reason}.")
+        return self._seal(plaintext)
 
+    def _seal(self, plaintext: bytes) -> bytes:
+        """The envelope for ``plaintext`` under the active DEK."""
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        active = self._keyring.get_active_dek()
+        active = self._keyring.get_active_dek() if self._keyring is not None else None
         if not active:
+            if getattr(self._policy, "required", True):
+                raise EncryptionUnavailableError(
+                    "Refusing to write unencrypted data: the keyring has no active DEK.")
             logger.error("🔐 No active DEK — cannot encrypt")
             return plaintext
 
@@ -569,9 +731,11 @@ class DataEncryptor:
             return gcm.decrypt(nonce, ciphertext, None)
         except Exception as e:
             raise ValueError(
-                f"Decryption failed for DEK {dek_id}: {e}. "
-                f"This usually means the KEK (passphrase or Midway cert) has changed. "
-                f"Check ~/.ziya/keyring_backups/ for recovery options."
+                f"Decryption failed for DEK {dek_id} (wrapped under KEK '{wrapped.kek_id}', "
+                f"current KEK '{self._kek_id}'): {e}. "
+                f"This usually means the KEK (passphrase or key file) has been replaced: "
+                f"restore the previous one, or supply it alongside the new one "
+                f"(ZIYA_ENCRYPTION_KEY_PREVIOUS for a passphrase) so the DEKs are re-wrapped."
             ) from e
 
 

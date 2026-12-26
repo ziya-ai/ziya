@@ -219,6 +219,7 @@ unconditional path, a conversation the regex would have skipped.
 | Variable | Type | Default | Description |
 |---|---|---|---|
 | `ZIYA_ENCRYPTION_KEY` | str | — | Passphrase for at-rest encryption of stored conversations |
+| `ZIYA_ENCRYPTION_KEY_PREVIOUS` | str | — | The passphrase used before `ZIYA_ENCRYPTION_KEY` was changed. Set it for one start so the stored keys are re-wrapped under the new one. Without it, a changed passphrase is reported at start and writes are refused until the old passphrase is restored or supplied here |
 | `ZIYA_DISABLE_AUDIT_LOG` | bool | `false` | Disable the MCP tool audit log |
 | `ZIYA_DEVELOPER_MODE` | bool | `false` | Developer mode: lets the model read Ziya's own stored state under the Ziya home, decrypted, through `state_list`, `state_read` and `state_query` (read-only). Read once when the server starts; there is no CLI flag and no UI switch. A value that comes from a `.env` file is ignored. An enterprise encryption provider can forbid it. See [SECURITY.md](SECURITY.md#developer-mode). |
 | `ZIYA_AUDIT_CONTEXT_SNAPSHOT` | bool | `false` | Add a co-presence `context` snapshot (active memory ids + recent tool-result ids) to each MCP tool audit entry, for forensic prompt-injection incident reconstruction (ASR NF-006/008/010). Records what was in context at decision time — correlation, not causation. Off by default; also enableable via an enterprise `ConfigProvider.should_capture_audit_context()`. When set, this env var overrides the plugin policy. |

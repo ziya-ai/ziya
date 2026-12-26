@@ -212,10 +212,13 @@ class WritePolicyManager:
     def _write_json_ale_aware(filepath: Path, data: Dict[str, Any]) -> None:
         """Write a JSON file, applying ALE encryption when enabled.
 
-        Mirrors the pattern in ``BaseStorage._write_json``.
+        Mirrors the pattern in ``BaseStorage._write_json``.  When the policy
+        requires encryption and it fails, the error is raised and nothing is
+        written; plaintext is the fallback only where encryption is optional.
         """
         filepath.parent.mkdir(parents=True, exist_ok=True)
         plaintext = json.dumps(data, indent=2).encode("utf-8")
+        encryptor = None
         try:
             from app.utils.encryption import get_encryptor
             encryptor = get_encryptor()
@@ -225,6 +228,8 @@ class WritePolicyManager:
         except ImportError:
             pass  # Encryption module not available — write plaintext
         except Exception as e:
+            if encryptor is None or encryptor.is_required():
+                raise
             logging.getLogger(__name__).warning(
                 "Encryption enabled but encrypt() failed for %s: %s — writing plaintext",
                 filepath.name, e,

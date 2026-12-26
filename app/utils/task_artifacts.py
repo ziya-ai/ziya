@@ -912,12 +912,20 @@ def save_artifact_blob(filename: str, blob: bytes) -> Tuple[Optional[str], Optio
             counter += 1
 
         payload = blob
+        encryptor = None
         try:
             from app.utils.encryption import get_encryptor
             encryptor = get_encryptor()
             if encryptor.is_enabled("session_data"):
                 payload = encryptor.encrypt(blob, "session_data")
-        except Exception as e:  # noqa: BLE001 — encryption layer optional
+        except Exception as e:  # noqa: BLE001 — plaintext only where encryption is optional
+            required = True
+            try:
+                required = encryptor is None or encryptor.is_required()
+            except Exception:  # noqa: BLE001
+                pass
+            if required and not isinstance(e, ImportError):
+                return None, f"could not write artifact blob: it must be encrypted and was not ({e})"
             logger.debug(f"artifact blob encryption skipped: {e}")
 
         path.write_bytes(payload)

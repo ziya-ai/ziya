@@ -332,6 +332,9 @@ _VARS: List[EnvVar] = [
     # ── Security ──────────────────────────────────────────────────────────
     EnvVar("ZIYA_ENCRYPTION_KEY", str, None, EnvCategory.SECURITY,
            "Passphrase for at-rest encryption of stored conversations."),
+    EnvVar("ZIYA_ENCRYPTION_KEY_PREVIOUS", str, None, EnvCategory.SECURITY,
+           "The passphrase used before ZIYA_ENCRYPTION_KEY was changed. Set it "
+           "for one start so the stored keys are re-wrapped under the new one."),
     EnvVar("ZIYA_RETENTION_OVERRIDE_DAYS", float, None, EnvCategory.SECURITY,
            "Minimum retention TTL in days, overriding stricter plugin policies."),
     EnvVar("ZIYA_AUTO_RECONCILE_CHATS", bool, False, EnvCategory.SECURITY,
