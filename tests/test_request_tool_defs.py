@@ -21,6 +21,7 @@ from pathlib import Path
 from app.utils import request_tool_defs as rtd
 from app.utils.mcp_ondemand import ALL, LOADER_TOOL, SEARCH_TOOL, mcp_filter
 
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -227,14 +228,8 @@ def test_route_helper_delegates_to_the_resolver():
     assert "get_all_tools()" not in body
 
 
-def test_executor_records_the_names_with_the_baseline():
-    src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
-    start = src.index("if should_establish_baseline:")
-    block = src[start:src.index("calibrator.request_save()", start)]
-    assert "calibrator.record_baseline_tool_names(model_family, _baseline_tools)" in block
-    # The decision is the calibrator's, per tool set (recall_baseline).
-    check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
-    assert "should_establish_baseline = not calibrator.recall_baseline(" in check
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_baseline_is_decided_per_in_context_tool_set).
 
 
 def test_a_baseline_measured_before_names_were_kept_is_measured_again(tmp_path):

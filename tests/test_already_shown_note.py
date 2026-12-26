@@ -18,6 +18,7 @@ import inspect
 from app.streaming_tool_executor import StreamingToolExecutor
 from app.utils.handoff_prelude import render_draft_prelude
 
+
 LONG = "x" * StreamingToolExecutor.ALREADY_SHOWN_MIN_CHARS
 SHORT = "Let me read that file."
 
@@ -68,19 +69,8 @@ class TestNote:
         assert "already displayed" in blocks[-1]["text"]
 
 
-class TestSeam:
-    """The helpers exist; this pins that the loop actually calls them at the
-    point where the tool_result turn has just been appended."""
-
-    def test_executor_appends_note_after_tool_results(self):
-        src = inspect.getsource(StreamingToolExecutor)
-        anchor = src.index("tool_msg = self.provider.build_tool_result_message(")
-        # The next repeat-block recovery comment bounds the region.
-        end = src.index("Cross-iteration repeat-block recovery", anchor)
-        region = src[anchor:end]
-        assert "_should_note_already_shown(assistant_text, tools_executed_this_iteration)" in region
-        assert "_append_to_last_user_turn(" in region
-        assert "_already_shown_note(" in region
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_already_shown_note_follows_the_tool_results).
 
 
 class TestPreludeWording:

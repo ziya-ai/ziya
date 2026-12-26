@@ -11,6 +11,7 @@ import os
 import sys
 import pytest
 from unittest.mock import MagicMock, AsyncMock, patch, PropertyMock
+from tests.turn_loop_source import run_turn_source
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -204,7 +205,7 @@ class TestIntentionallyBroadHandlers:
         # pending_feedback refcounts and the CancelledError log, so the test
         # would have passed even if the documented handler were deleted
         # outright.  Assert against the method that actually contains it.
-        source = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
+        source = run_turn_source()
         # Look for the documented broad handler
         assert 'Intentionally broad' in source or 'intentionally broad' in source
 

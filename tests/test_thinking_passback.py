@@ -34,6 +34,7 @@ These tests pin the parts that are cheap to get wrong and expensive to notice:
 import json
 import sys
 from typing import Any, Dict, List, Optional
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -812,15 +813,9 @@ class TestOrchestratorPassbackWiring:
             StreamEnd(stop_reason="end_turn"),
         ])
         exe = _make_executor(provider)
-        import app.streaming_tool_executor as mod
-        _real = mod.ziya_env
-
-        def _fake(name, *a, **kw):
-            if name == "ZIYA_DISABLE_THINKING_PASSBACK":
-                return "1"
-            return _real(name, *a, **kw)
-
-        with patch.object(mod, "ziya_env", _fake):
+        # Set where the turn loop reads it (ziya_env reads the environment),
+        # not patched into one module: the loop is several modules.
+        with patch.dict(os.environ, {"ZIYA_DISABLE_THINKING_PASSBACK": "1"}):
             await _run_once(exe, "tp-killswitch")
 
         assert provider.calls[-1]["thinking_blocks"] is None, (

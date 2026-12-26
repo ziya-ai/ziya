@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.utils import mcp_ondemand as od
+from tests.turn_loop_source import executor_module_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,28 +65,13 @@ def test_moving_a_server_within_reach_changes_the_count_the_baseline_is_keyed_on
 
 
 def _executor_source():
-    src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
+    src = executor_module_source()
     return "\n".join(l for l in src.split("\n") if not l.strip().startswith("#"))
 
 
-def test_executor_baseline_is_keyed_and_measured_on_in_context_tools():
-    src = _executor_source()
-    # Invalidation check.
-    check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
-    assert "calibrator.recall_baseline(" in check
-    assert "_in_context_tools = in_context_tools(bedrock_tools)" in check
-    assert "model_family, _in_context_tools)" in check
-    # The usage handler reads the stream's baseline by this same tool set.
-    assert "throttle_state['baseline_tools'] = _in_context_tools" in check
-    assert "len(bedrock_tools)" not in check
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_baseline_is_decided_per_in_context_tool_set).
 
-    # Measurement block.
-    start = src.index("if should_establish_baseline:")
-    block = src[start:src.index("calibrator.request_save()", start)]
-    assert "_baseline_tools = in_context_tools(bedrock_tools)" in block
-    assert "mcp_tool_count = len(_baseline_tools)" in block
-    assert "_measure(baseline_system_text, _baseline_tools)" in block
-    assert "len(json.dumps(_baseline_tools))" in block
-    assert "calibrator.baseline_tool_counts[model_family] = mcp_tool_count" in block
-    # Nothing in the block still reads the full array except the one filter call.
-    assert re.findall(r"bedrock_tools", block) == ["bedrock_tools"]
+    # The measurement itself (probe and count on the in-context tools only)
+    # is tested by running it: test_turn_loop_baseline.py
+    # (test_measured_and_keyed_on_the_tools_in_context).

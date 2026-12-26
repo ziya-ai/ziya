@@ -26,6 +26,7 @@ from app.providers.base import (StreamEnd, ThinkingBlock, ToolUseEnd,  # noqa: E
                                 ToolUseInput, ToolUseStart)
 from app.utils import mcp_ondemand as od  # noqa: E402
 from app.utils.thinking_signature import tools_fingerprint  # noqa: E402
+from tests.turn_loop_source import executor_module_source
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +135,7 @@ async def test_without_a_tools_change_thinking_is_still_echoed():
 # refusal with empty content, so the continuation keeps the signed blocks.
 
 def _continuation_src():
-    src = open("app/streaming_tool_executor.py").read()
+    src = executor_module_source()
     start = src.index("async def _continue_incomplete_code_block")
     import re
     nxt = re.compile(r"\n    (?:async )?def ").search(src, start + 10)
@@ -152,9 +153,9 @@ def test_continuation_keeps_the_turns_tools_and_thinking_for_echoed_blocks():
         "the continuation is sent without the tools its echoed thinking is bound to")
     assert "_strip_thinking_blocks(continuation_conversation)" not in fn, (
         "the continuation must keep the turn's reasoning, not drop it")
-    # What it re-sends is recorded next to the main request.
-    main = src.index("_provider_stream = StoppableStream(self.provider.stream_response(")
-    assert "self._turn_request_tools = bedrock_tools" in src[main - 1500:main]
+    # That the main request records what it re-sends is run in
+    # tests/test_turn_loop_tool_calls.py
+    # (test_the_request_records_the_tools_a_continuation_must_resend).
 
 
 def test_tool_choice_reaches_both_anthropic_payloads():

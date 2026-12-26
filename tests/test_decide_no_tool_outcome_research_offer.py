@@ -17,6 +17,7 @@ import pytest
 from app.streaming_tool_executor import StreamingToolExecutor
 from app.utils.research_offer import RESEARCH_OFFER_STALL_CAP
 
+
 OFFER_Q = ("The lease expiry explains two of the three failures.\n\n"
            "Want me to dig into where the third one comes from?")
 OFFER_STATEMENT = ("The lease expiry explains two of the three failures.\n\n"
@@ -78,18 +79,5 @@ def test_prefill_models_are_not_rerouted(decide):
     assert decide(assistant_text=OFFER_Q, supports_prefill=True)[0] != 'judge_offer'
 
 
-def test_caller_resolves_the_verdict_and_injects_the_offer_note():
-    """The decider's verdict is provisional; the streaming loop must call the
-    judge, continue on yes with the research-offer note, and end on no."""
-    src = inspect.getsource(StreamingToolExecutor)
-    assert "_verdict == 'judge_offer'" in src
-    branch = src.split("_verdict == 'judge_offer'", 1)[1].split("_assistant_turn_pending = (", 1)[0]
-    assert "await judge_research_offer(assistant_text)" in branch
-    assert "'inject_intent_continue', 'no_prefill_offer_continue'" in branch
-    assert "'end', 'no_prefill_end'" in branch
-    inject = src.split("if _verdict == 'inject_intent_continue':", 1)[1].split(
-        "if _verdict == 'block_continue':", 1)[0]
-    assert "RESEARCH_OFFER_CONTINUE_NOTE" in inject
-    assert "_reason == 'no_prefill_offer_continue'" in inject
-    # the intent path keeps its own note
-    assert "You described an action you intend to take" in inject
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_an_offer_to_investigate_is_judged_and_continued_only_on_yes).

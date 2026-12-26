@@ -76,6 +76,9 @@ TIME_BUDGET_GRACE_FRACTION = 0.10
 TIME_BUDGET_GRACE_MIN_S = 60
 TIME_BUDGET_GRACE_MAX_S = 300
 TIME_BUDGET_FAILURE_SIGNATURE = "time_budget_exceeded"
+from app.utils.repeated_calls import (  # noqa: E402 -- next to the sibling signature
+    FAILURE_SIGNATURE as _REPEAT_FAILURE_SIGNATURE, STOP_REASON as _REPEAT_STOP_REASON,
+)
 TIME_BUDGET_CLOSING_MESSAGE = (
     "[System: this task's time budget is exhausted. Stop querying. Tools "
     "other than emit_artifact are withheld for this final turn. Write your "
@@ -697,6 +700,10 @@ async def execute_task_block(
     # False at end of stream means the response stopped at a tool boundary
     # — see the truncated_summary guard below.
     _text_since_last_tool = False
+    # Set when the turn loop ended the stream because one call kept
+    # returning results it had already returned (app/utils/repeated_calls.py).
+    # Filled in place (it is written from the nested stream wrappers too).
+    _repeat_stop: Dict[str, Any] = {}
     decisions: List[str] = []
     # Run-level consecutive-failure breaker.  The per-call breakers in
     # MCPManager.call_tool (turn ceiling, repetitive-call) do NOT protect
@@ -1217,10 +1224,14 @@ async def execute_task_block(
         async with aclosing(_stream(messages)) as _first:
             async for c in _first:
                 if c.get("type") == "stream_end":
+                    if c.get("reason") == _REPEAT_STOP_REASON:
+                        _repeat_stop.update(c.get("detail") or {}, stopped=True)
                     break
                 yield c
         missing = missing_required(contracts, collected_parts()) if contracts else []
-        if not missing:
+        # A turn ended for repeating itself gets no correction turn: that
+        # would be another full turn of the same model on the same blocker.
+        if not missing or _repeat_stop:
             return
         names = ", ".join(c.name for c in missing)
         decisions.append(f"output_contract: correction turn requested for {names}")
@@ -1601,6 +1612,8 @@ async def execute_task_block(
                         })
                         _heartbeat(_note)
                 elif ctype == "stream_end":
+                    if chunk.get("reason") == _REPEAT_STOP_REASON:
+                        _repeat_stop.update(chunk.get("detail") or {}, stopped=True)
                     break
                 elif ctype == "error":
                     # The kind lives in ``error_type``/``error``; ``type`` is
@@ -1867,6 +1880,21 @@ async def execute_task_block(
         )
         assessment_failed = True
         assessment_signature = TIME_BUDGET_FAILURE_SIGNATURE
+        _executor_imposed_failure = True
+
+    # The turn was ended for repeating one call that kept returning results
+    # it had already returned.  Whatever prose came before the stop is not
+    # a deliberate result, so the task fails; a satisfied contract does not
+    # rescue it.
+    if _repeat_stop:
+        decisions.append(
+            f"{_REPEAT_FAILURE_SIGNATURE}: stopped after "
+            f"{_repeat_stop.get('calls')} runs of `{_repeat_stop.get('label')}`, "
+            f"{_repeat_stop.get('stale')} of them repeating an earlier result; "
+            "recorded as failed"
+        )
+        assessment_failed = True
+        assessment_signature = _REPEAT_FAILURE_SIGNATURE
         _executor_imposed_failure = True
 
     # Required contracted outputs still missing after the correction turn.

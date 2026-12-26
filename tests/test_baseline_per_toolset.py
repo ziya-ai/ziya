@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.utils.token_calibrator import TokenCalibrator
 
+
 ROOT = Path(__file__).resolve().parents[1]
 
 A = [{"name": "mcp_run_shell_command"}, {"name": "file_read"}]
@@ -130,15 +131,7 @@ def test_malformed_persisted_entries_are_dropped(tmp_path):
     assert TokenCalibrator._valid_toolsets(None) == {}
 
 
-def test_executor_decides_with_recall_and_records_with_remember():
-    src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
-    check = src[src.index("should_establish_baseline = False"):src.index("hallucination_retries = 0")]
-    assert "calibrator.recall_baseline(" in check
-    assert "in_context_tools(bedrock_tools)" in check
-    # The count comparison that made tool sets evict each other is gone.
-    assert "previous_tool_count" not in check
-    start = src.index("if should_establish_baseline:")
-    block = src[start:src.index("# WARNING: Approaching iteration limit", start)]
-    probe = block.index("_measure(baseline_system_text, _baseline_tools)")
-    remember = block.index("calibrator.remember_baseline(model_family, _baseline_tools, baseline_tokens)")
-    assert probe < remember < block.index("calibrator.request_save()")
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_baseline_is_decided_per_in_context_tool_set).
+    # Probe, then remember, then save: test_turn_loop_baseline.py
+    # (test_probe_then_remember_then_save).

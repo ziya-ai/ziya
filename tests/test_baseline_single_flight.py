@@ -22,6 +22,13 @@ def setup_function(_fn):
         bsf.release(fam)
 
 
+def teardown_function(_fn):
+    # A claim left behind makes every later turn in this process skip its
+    # baseline probe (seen: the stream-loop characterisation scenario).
+    for fam in bsf.in_flight():
+        bsf.release(fam)
+
+
 def test_only_one_of_many_concurrent_turns_gets_the_claim():
     n = 22
     start = threading.Barrier(n)
@@ -52,18 +59,6 @@ def test_release_lets_the_next_turn_probe_and_families_are_independent():
     assert bsf.in_flight() == {"claude", "nova"}
 
 
-def test_executor_claims_before_the_probe_and_releases_in_finally():
-    src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
-    start = src.index("if should_establish_baseline:")
-    end = src.index("# WARNING: Approaching iteration limit", start)
-    block = src[start:end]
-    # The probe is still there (the path this guards exists).
-    probe = block.index("_measure(baseline_system_text, _baseline_tools)")
-    claim = block.index("_bsf.try_claim(model_family)")
-    assert claim < probe
-    # The measuring part runs only for the claimant.
-    assert block.index("if _baseline_claimed:") < probe
-    # Released on every exit, cancellation included.
-    tail = block[probe:]
-    assert "finally:" in tail
-    assert tail.index("finally:") < tail.index("_bsf.release(model_family)")
+# The seam half (claim before the probe, probe only for the claimant, release
+# on every exit including cancellation) is tested by running the probe:
+# tests/test_turn_loop_baseline.py.

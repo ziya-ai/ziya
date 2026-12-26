@@ -10,13 +10,12 @@ must reach the answer untouched.
 
 Tags are constructed from TAG_NAMES rather than written literally.
 """
-import ast
-import pathlib
 
 from app.text_delta_processor import process_text_delta
 from app.utils.inline_thinking import TAG_NAMES
 
 from tests.test_text_delta_processor import _make_executor, _make_state
+
 
 OPEN = '<' + TAG_NAMES[-1] + '>'
 CLOSE = '</' + TAG_NAMES[-1] + '>'
@@ -62,17 +61,5 @@ def test_diff_quoting_a_tag_survives_when_native_thinking_seen():
     assert st.inline_thinking.open is False
 
 
-def test_executor_sets_flag_where_native_content_arrives():
-    """Seam: the executor must actually set the flag, at the one branch all
-    native reasoning paths converge on.  Asserted structurally so a refactor
-    that drops the assignment fails here rather than in production."""
-    src = pathlib.Path('app/streaming_tool_executor.py').read_text()
-    tree = ast.parse(src)
-    hits = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Assign)
-        and any(isinstance(t, ast.Attribute) and t.attr == 'native_thinking_seen'
-                for t in n.targets)
-        and isinstance(n.value, ast.Constant) and n.value.value is True
-    ]
-    assert hits, "executor never sets _td_state.native_thinking_seen = True"
+# The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+# (test_after_native_reasoning_a_tag_in_the_text_is_content).

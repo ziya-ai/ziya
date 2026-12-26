@@ -225,32 +225,8 @@ class TestExecutorSeam:
             asyncio.run(ex._load_and_prepare_tools(conversation_id="conv-42"))
         assert seen.get("cid") == "conv-42"
 
-    def test_stream_impl_forwards_allowlist_and_conversation_id(self):
-        """The task-scope bug was two correct halves that never met:
-        task_executor passed tool_allowlist into stream_with_tools, and
-        _load_and_prepare_tools enforced it, but the call between them
-        dropped the argument.  Pin the call site's keywords via the AST
-        (identifier-anchored, not line-anchored)."""
-        import ast, inspect
-        import app.streaming_tool_executor as mod
-        tree = ast.parse(inspect.getsource(mod))
-        impl = next(
-            n for n in ast.walk(tree)
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_stream_with_tools_impl"
-        )
-        calls = [
-            n for n in ast.walk(impl)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "_load_and_prepare_tools"
-        ]
-        assert calls, "_stream_with_tools_impl must call _load_and_prepare_tools"
-        for call in calls:
-            kws = {k.arg: k.value for k in call.keywords}
-            assert isinstance(kws.get("tool_allowlist"), ast.Name) and \
-                kws["tool_allowlist"].id == "tool_allowlist"
-            assert isinstance(kws.get("conversation_id"), ast.Name) and \
-                kws["conversation_id"].id == "conversation_id"
+    # The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+    # (test_the_tool_set_is_loaded_with_the_allowlist_and_the_conversation).
 
 
 # ── Hysteresis ───────────────────────────────────────────────────────

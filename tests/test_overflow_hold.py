@@ -23,6 +23,7 @@ from app.utils import overflow_hold as oh  # noqa: E402
 from app.utils import overflow_resend as orr  # noqa: E402
 from app.utils import tool_history_rewrite as thr  # noqa: E402
 
+
 SYSTEM = ("Intro.\nFile: <filepath>\nexample\n\n"
           "File: a.py\n[001 ] aaa\n[002 ] File: not a header\n\n"
           "File: dir/b c.py\n[001 ] bbb\n\n"
@@ -282,14 +283,10 @@ async def test_a_held_turn_that_is_not_resumed_ends(action, errors):
         assert got[0]["recovery"]["outcome"] == "card"           # the card stays, as before
 
 
-def test_the_executor_holds_before_it_surfaces_the_error():
-    """Fails until the executor and server diffs are applied."""
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    at = src.index("overflow_hold.hold_turn(")
-    assert src.index("overflow_collect.error_chunk(") < at
-    after = src[at:at + 1800]
-    assert "overflow_hold.DECISION" in after and "non_retryable_error_surfaced = False" in after
-    assert "thinking_signature_retry_pending = True" in after
+def test_the_server_relays_the_hold():
+    """The executor's side (hold after the record is built, apply and re-send
+    on a resume) is run in tests/test_turn_loop_error_paths.py
+    (test_a_mid_turn_refusal_is_held_and_the_choice_is_applied_and_sent,
+    test_a_declined_hold_shows_the_card_unless_quiet)."""
     import app.server as server
     assert "'context_recovery'" in inspect.getsource(server)

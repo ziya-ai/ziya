@@ -168,8 +168,12 @@ def test_openai_bedrock_family_does_not_probe_with_anthropic_body():
 
 def test_executor_source_contains_no_provider_body_format():
     import app.streaming_tool_executor as ste
+    import app.agents.turn_loop.baseline as probe
+    import app.agents.turn_loop.loop as loop
 
-    src = inspect.getsource(ste)
+    # The executor, the turn loop it hands over to and the probe the loop
+    # calls: the layering rule covers all three.
+    src = inspect.getsource(ste) + inspect.getsource(loop) + inspect.getsource(probe)
     assert "anthropic_version" not in src, "executor is building an Anthropic body again"
     assert ".invoke_model(" not in src, "executor is calling a Bedrock client directly again"
     assert "messages.count_tokens" not in src, "executor duplicates the Anthropic count_tokens path"

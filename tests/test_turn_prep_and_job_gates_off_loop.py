@@ -13,6 +13,7 @@ import pytest
 
 import app.agents.system_jobs as sj
 from app import streaming_tool_executor as ste
+from tests.turn_loop_source import run_turn_source
 
 
 @pytest.fixture
@@ -47,6 +48,6 @@ def test_a_declining_gate_still_declines(home):
 
 
 def test_the_conversation_is_built_on_the_turn_pool():
-    src = inspect.getsource(ste.StreamingToolExecutor._stream_with_tools_impl)
-    assert "await run_on_turn_executor(\n            self._build_conversation_from_messages, messages)" in src
-    assert "= self._build_conversation_from_messages(messages)" not in src
+    src = run_turn_source()
+    assert "await run_on_turn_executor(\n        executor._build_conversation_from_messages, messages)" in src
+    assert "= executor._build_conversation_from_messages(messages)" not in src

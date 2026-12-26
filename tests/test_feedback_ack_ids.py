@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.utils.feedback_directives import delivered_feedback_ids
+from tests.turn_loop_source import executor_module_source
 
 EXECUTOR = "app/streaming_tool_executor.py"
 TOOL_EXEC = "app/tool_execution.py"
@@ -32,6 +33,8 @@ STORE = "frontend/src/utils/feedbackRetention.ts"
 
 
 def _read(path: str) -> str:
+    if path == EXECUTOR:          # with the turn loop (app/agents/turn_loop/loop.py)
+        return executor_module_source()
     return open(path).read()
 
 
@@ -64,15 +67,26 @@ def test_ids_are_strings():
 # ── hop 1: the monitor keeps the id on the pending item ───────────────────
 
 def test_monitor_keeps_the_feedback_id():
-    src = _read(EXECUTOR)
-    start = src.index("async def _feedback_monitor")
-    monitor = src[start:src.index("def _drain_pending_feedback", start)]
-    appended = monitor[monitor.index("_pending_feedback.append({'type': 'feedback'"):]
-    appended = appended[:appended.index("})") + 2]
-    assert "'feedback_id': data.get('feedback_id'" in appended, (
-        "the monitor drops the sender's feedback_id when it stages the "
-        "message, so no delivery ack can name it"
-    )
+    """Run the monitor (app/agents/turn_loop/feedback.py): the staged item
+    carries the sender's id, so a delivery ack can name it."""
+    import asyncio
+    from app.agents.turn_loop.feedback import FeedbackInbox
+
+    async def run():
+        queues = {}
+        inbox = FeedbackInbox("c-ack", [])
+        inbox.start(lambda k: queues.setdefault(k, asyncio.Queue()), queues, {})
+        queues.setdefault("c-ack", asyncio.Queue()).put_nowait(
+            {"type": "tool_feedback", "message": "hello", "feedback_id": "fb-42"})
+        for _ in range(200):
+            if inbox.pending:
+                break
+            await asyncio.sleep(0.01)
+        inbox.stop()
+        return list(inbox.pending)
+
+    assert asyncio.run(run()) == [
+        {"type": "feedback", "message": "hello", "feedback_id": "fb-42"}]
 
 
 # ── hop 2: every ack names ids ────────────────────────────────────────────
@@ -101,22 +115,8 @@ def test_tool_boundary_does_not_ack():
     )
 
 
-def test_staged_feedback_is_acked_where_it_is_injected():
-    src = _read(EXECUTOR)
-    inject = src.index('"[User feedback during tool execution]: {fb_msg}"')
-    block = src[inject:src.index("SAFETY CHECK", inject)]
-    ack = block.find("'type': 'feedback_delivered'")
-    assert ack != -1, "injecting staged feedback sends no delivery ack at all"
-    assert "for _fb_item in deferred_feedback_items" in block[:ack]
-    assert "delivered_feedback_ids(_fb_item)" in block[ack:]
-    assert "deferred_feedback_items.clear()" in block[ack:], (
-        "acked items are not cleared, so the next iteration acks them again"
-    )
-    # The items reach that point from the batch, and teardown forgets them.
-    assert "deferred_feedback_items.extend(_batch_outcome.deferred_feedback_items)" in src
-    teardown = src[src.index("_staged = list(deferred_feedback_messages)"):]
-    teardown = teardown[:teardown.index("FEEDBACK_STAGED_RECOVERY")]
-    assert "deferred_feedback_items.clear()" in teardown
+# The loop's side of this is run, not read: tests/test_turn_loop_feedback_delivery.py
+# (test_staged_at_a_tool_boundary_is_acked_where_it_is_injected_and_once, test_staged_feedback_the_turn_never_injected_is_recovered_not_acked).
 
 
 def test_batch_carries_staged_items_out():
@@ -131,19 +131,8 @@ def test_batch_carries_staged_items_out():
     assert outcome.deferred_feedback_items == [item]
 
 
-def test_batched_acks_name_the_whole_batch():
-    """The pre-end paths join several messages into one injection."""
-    src = _read(EXECUTOR)
-    for joined, items in (("_combined_halluc_fb[:80]", "_halluc_items"),
-                          ("combined_feedback[:80]", "_pre_end_items")):
-        at = src.index(joined)
-        assert f"delivered_feedback_ids({items})" in src[at:at + 200], (
-            f"the ack for {joined} does not name every item of its batch"
-        )
-        # The batch is the drained items themselves, ids included.
-        assert re.search(rf"{items} = \[\s*fb for fb in ", src), (
-            f"{items} is not built from the drained items"
-        )
+# The loop's side of this is run, not read: tests/test_turn_loop_feedback_delivery.py
+# (test_before_the_turn_ends_one_ack_names_the_whole_batch, test_before_giving_up_on_fabricated_output_one_ack_names_the_batch).
 
 
 @pytest.mark.asyncio

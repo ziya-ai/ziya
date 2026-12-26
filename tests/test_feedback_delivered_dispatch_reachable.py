@@ -25,7 +25,7 @@ connection instead of the endpoints.
 import re
 
 CHAT_API = "frontend/src/apis/chatApi.ts"
-EXECUTOR = "app/streaming_tool_executor.py"
+EXECUTOR = "app/agents/turn_loop/loop.py"   # the turn loop: where the acks are emitted
 TOOL_EXEC = "app/tool_execution.py"
 SERVER = "app/server.py"
 COMPOSER = "frontend/src/components/SendChatContainer.tsx"

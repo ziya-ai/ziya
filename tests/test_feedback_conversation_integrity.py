@@ -15,6 +15,7 @@ injected AFTER the assistant message + tool results are built.
 """
 
 from typing import List, Dict, Any
+from tests.turn_loop_source import run_turn_source
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -702,7 +703,7 @@ class TestExecutorAssistantTextDedup:
     def test_every_append_of_the_response_is_guarded(self):
         import inspect
         from app.streaming_tool_executor import StreamingToolExecutor
-        lines = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl).splitlines()
+        lines = run_turn_source().splitlines()
         target = 'conversation.append({"role": "assistant", "content": assistant_text})'
         guards = ("_assistant_text_in_conversation(", "_assistant_turn_pending",
                   "conversation[-1].get('role') == 'assistant'")

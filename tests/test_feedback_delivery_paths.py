@@ -224,20 +224,8 @@ async def test_await_still_times_out():
 
 # ── 4. Staged-feedback recovery ───────────────────────────────────────────
 
-def test_staged_recovery_block_reads_deferred_messages():
-    """The teardown recovery must cover deferred_feedback_messages.
-
-    ``_drain_pending_feedback()`` cannot see staged items: the tool-boundary
-    drain already popped them out of the shared list.  A turn ending between
-    staging and the end-of-iteration injection therefore lost them silently.
-    """
-    src = open("app/streaming_tool_executor.py").read()
-    tail = src[src.index("FEEDBACK_STAGED_RECOVERY") - 2000:]
-    assert "deferred_feedback_messages" in tail, (
-        "teardown recovery does not inspect deferred_feedback_messages, so "
-        "feedback staged at a tool boundary is still lost when the turn ends "
-        "before the injection point"
-    )
+# The loop's side of this is run, not read: tests/test_turn_loop_feedback_delivery.py
+# (test_staged_feedback_the_turn_never_injected_is_recovered_not_acked).
 
 
 def test_stop_scans_are_centralised():
@@ -248,7 +236,8 @@ def test_stop_scans_are_centralised():
     """
     pattern = re.compile(
         r"""for\s+w\s+in\s+\[\s*['"]stop['"]\s*,\s*['"]halt['"]""")
-    for path in ("app/streaming_tool_executor.py", "app/tool_execution.py"):
+    for path in ("app/streaming_tool_executor.py", "app/agents/turn_loop/loop.py",
+                 "app/tool_execution.py"):
         assert not pattern.search(open(path).read()), (
             f"{path} re-inlines the stop-word substring scan; use "
             f"app.utils.feedback_directives.is_stop_directive instead"

@@ -22,6 +22,7 @@ from app.streaming_tool_executor import StreamingToolExecutor  # noqa: E402
 from app.utils import chat_spawn  # noqa: E402
 from app.utils import credential_preflight as cp  # noqa: E402
 
+
 HELP = "AWS credentials have expired.\n\nRun 'mwinit' to refresh your Midway credentials and try again.\n\nMore."
 DECISION = StreamingToolExecutor._AUTH_WAIT_DECISION
 
@@ -130,22 +131,5 @@ def test_only_a_persons_turn_that_has_done_work_waits(ex):
         chat_spawn._reset_for_tests()
 
 
-def test_both_places_the_loop_meets_an_auth_failure_use_the_wait():
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    assert src.count("self._hold_for_credentials(") == 2
-    assert src.count("self._auth_wait_applies(") == 2
-    # A provider ErrorEvent: resumed through the re-send path, before the
-    # error chunk is built.
-    event = src[src.index("if stream_event.error_type == ErrorType.AUTH:"):]
-    event = event[:event.index("_install_msg = missing_install_message")]
-    assert event.index("self._hold_for_credentials(") < event.index("'error': 'authentication_error'")
-    resumed = event[event.index("if _auth_resumed:"):event.index("from app.plugins import")]
-    assert "non_retryable_error_surfaced = False" in resumed
-    assert "thinking_signature_retry_pending = True" in resumed
-    # A raised error: resumed by repeating the iteration, before the chunk.
-    raised = src[src.index("# Non-retryable: yield error chunk and return"):]
-    raised = raised[:raised.index("yield error_info['error_chunk']")]
-    assert "error_info['type'] == 'auth' and self._auth_wait_applies(" in raised
-    assert "continue  # Repeat the same iteration" in raised
-    # A completed model call gives later failures a fresh allowance.
-    assert "throttle_state['auth_waits'] = 0" in src
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_an_auth_event_waits_for_the_credential_and_sends_again, test_a_raised_auth_failure_waits_and_repeats_the_call, test_a_completed_call_gives_a_later_auth_failure_a_fresh_allowance).

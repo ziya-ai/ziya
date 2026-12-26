@@ -191,17 +191,5 @@ def test_discard_cancels_untaken_calls():
     assert ("cancelled", "1") in log and ids == []
 
 
-def test_executor_offers_each_queued_call_and_hands_the_prestarter_to_the_batch():
-    from app import streaming_tool_executor as ste
-    src = inspect.getsource(ste.StreamingToolExecutor._stream_with_tools_impl)
-    q = src.index("pending_tool_ctxs.append(_exec_ctx)")
-    assert "_prestart.offer(_exec_ctx)" in src[q:q + 300]
-    d = src.index("async for _evt in run_tool_batch(")
-    # Scoped to the call's argument list (up to its closing "):"), and the
-    # keyword must appear exactly once in the function: a misapplied hunk once
-    # left a second copy in the loop body, where Python parses it as a
-    # harmless-looking assignment `prestarted = (_prestart,)`.
-    call_args = src[d:src.index("):", d)]
-    assert "prestarted=_prestart" in call_args, call_args
-    assert src.count("prestarted=_prestart") == 1
-    assert src.count("await _prestart.discard()") >= 3  # retry, mid-stream stop, after batch
+# The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+# (test_each_queued_call_is_offered_and_the_batch_gets_that_prestarter).

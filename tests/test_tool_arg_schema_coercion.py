@@ -12,9 +12,7 @@ not, and the executor's own validation ran on the raw values.
 and the seam in the executor's stream loop.
 """
 
-import inspect
 import json
-import re
 
 import pytest
 
@@ -23,6 +21,7 @@ from app.streaming_tool_executor import (
     coerce_tool_args_to_schema,
     validate_tool_args_against_schema,
 )
+
 
 SEQ_SCHEMA = {
     "type": "object",
@@ -206,29 +205,5 @@ class TestPassthrough:
 # Seam: the executor applies coercion before validation, on the same schema
 # ---------------------------------------------------------------------------
 
-class TestExecutorSeam:
-    def _source(self):
-        # The validation/dispatch block lives in _stream_with_tools_impl
-        # (stream_chunks is a module-level wrapper elsewhere).
-        return inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-
-    def test_coercion_runs_before_validation_with_same_schema(self):
-        src = self._source()
-        m_c = re.search(r"args = coerce_tool_args_to_schema\(args, (\w+)\)", src)
-        m_v = re.search(r"validate_tool_args_against_schema\(\s*tool_name, args, (\w+)\s*\)", src)
-        assert m_c, "_stream_with_tools_impl must coerce args via coerce_tool_args_to_schema"
-        assert m_v, "_stream_with_tools_impl must validate via validate_tool_args_against_schema"
-        assert m_c.start() < m_v.start(), "coercion must precede validation"
-        assert m_c.group(1) == m_v.group(1), "coercion and validation must use the same schema"
-
-    def test_coerced_args_are_what_execute(self):
-        """The rebinding `args = coerce(...)` must sit in the same scope the
-        EXECUTING_TOOL log reads from, so the typed values reach the tool
-        (builtin tools have no other repair step)."""
-        src = self._source()
-        i_c = src.find("args = coerce_tool_args_to_schema(")
-        i_e = src.find("EXECUTING_TOOL")
-        assert 0 < i_c < i_e
-        between = src[i_c:i_e]
-        # No reassignment of `args` from a stale source in between.
-        assert not re.search(r"\n\s*args = json\.loads", between)
+# The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+# (test_a_quoted_integer_is_repaired_before_validation_and_runs_typed, test_arguments_that_fail_the_schema_are_not_run_and_the_model_is_told).

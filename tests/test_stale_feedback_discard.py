@@ -17,6 +17,7 @@ the new turn is kept.
 import time
 
 import pytest
+from tests.turn_loop_source import executor_module_source
 
 srv = pytest.importorskip("app.server")
 
@@ -140,8 +141,8 @@ def test_stream_chunks_discards_before_the_first_generator():
 def test_executor_records_the_exit_instant_when_the_last_generator_unbinds():
     """Without the exit instant the queue gate has nothing to compare
     against and would keep every stale item."""
-    src = open("app/streaming_tool_executor.py").read()
-    fn = src[src.index("async def stream_with_tools("):src.index("async def _stream_with_tools_impl(")]
+    src = executor_module_source()
+    fn = src[src.index("async def stream_with_tools("):src.index("    def _stream_with_tools_impl(")]
     fin = fn[fn.index("finally:"):]
     assert "last_generator_exit[_fb_key] = time.monotonic()" in fin
     # Recorded inside the refcount-reached-zero branch, not on every exit:

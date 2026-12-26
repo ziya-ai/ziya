@@ -623,12 +623,11 @@ def test_auto_restart_counts_an_apply_as_activity(monkeypatch):
     assert left_alone is True
 
 
-def test_the_executor_announces_the_hold_in_frames_the_relay_reads():
+def test_the_server_forwards_the_hold_frames_whole():
+    """The loop's ``diff_wait`` frames (waiting, then done) are run in
+    tests/test_diff_wait_segment.py; the server forwards the chunk whole, so
+    those keys are the frame's."""
     app_dir = Path(uw.__file__).parents[1]
-    executor = (app_dir / "streaming_tool_executor.py").read_text()
-    assert "'type': 'diff_wait', 'state': 'waiting'" in executor
-    assert "'type': 'diff_wait', 'state': 'done'" in executor
-    # app/server.py forwards the chunk whole, so those keys are the frame's.
     assert "chunk.get('type') == 'diff_wait'" in (app_dir / "server.py").read_text()
 
 

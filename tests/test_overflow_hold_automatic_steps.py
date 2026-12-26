@@ -24,6 +24,7 @@ from tests.test_overflow_tool_move import ALL_TOOLS, PAYLOAD, withheld, world  #
 from tests.test_overflow_resend import _two_quests
 from tests.test_tributary_fold import GATED
 
+
 CID = "conv-hold-automatic"
 
 
@@ -106,9 +107,5 @@ async def test_control_a_record_without_steps_and_no_choice_resumes_nothing():
     assert "tributary tb-" not in flat(conv)
 
 
-def test_the_executor_passes_its_tools_and_rebuilds_after_a_resume():
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    call = src[src.index("overflow_hold.hold_turn("):]
-    assert "all_tools=all_tools, tools=bedrock_tools" in call[:600]
-    assert "if _ov_retool:" in call[:2400] and "_load_and_prepare_tools(" in call[:2400]
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_a_mid_turn_refusal_is_held_and_the_choice_is_applied_and_sent).

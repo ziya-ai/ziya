@@ -101,8 +101,12 @@ def test_synchronous_save_still_writes_immediately(cal, tmp_path):
 
 def test_streaming_executor_does_not_save_calibration_inline():
     """The baseline path in _stream_with_tools_impl runs on the event loop."""
-    tree = ast.parse((ROOT / "app/streaming_tool_executor.py").read_text())
-    inline = [n.lineno for n in ast.walk(tree)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-              and n.func.attr == "_save_calibration_data"]
+    # The executor, the turn loop it hands over to, and the baseline probe.
+    inline = []
+    for rel in ("app/streaming_tool_executor.py", "app/agents/turn_loop/loop.py",
+                "app/agents/turn_loop/baseline.py"):
+        tree = ast.parse((ROOT / rel).read_text())
+        inline += [f"{rel}:{n.lineno}" for n in ast.walk(tree)
+                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr == "_save_calibration_data"]
     assert inline == [], f"_save_calibration_data called inline at L{inline}; use request_save()"

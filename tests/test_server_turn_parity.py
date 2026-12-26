@@ -13,6 +13,8 @@ browser-started ones").  Server half:
 """
 import asyncio
 import re
+
+import pytest
 from pathlib import Path
 
 import app.agents.chat_turn_relay as relay
@@ -22,6 +24,7 @@ from app.utils.chat_message_ops import merge_messages
 from tests.test_server_turn import (  # noqa: F401 -- env is a fixture
     B, DONE, _answer, _disk, env, factory, resolve, text, wait_done, wait_for,
 )
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -131,13 +134,36 @@ def test_hold_is_requested_only_when_the_executor_gates_it_on_a_viewer(monkeypat
     assert st.viewer_gated_hold() is False
 
 
-def test_executor_ends_the_hold_for_an_unwatched_turn():
-    """Seam: the flag server_turn reads and the relay question behind it."""
-    src = (ROOT / "app" / "streaming_tool_executor.py").read_text()
-    assert re.search(r"^\s+DIFF_HOLD_NEEDS_VIEWER\s*=\s*True", src, re.M)
-    start = src.index("⧗ DIFF_WAIT: holding turn")
-    loop = src[src.rindex("if _dw_expected", 0, start):src.index("⧗ DIFF_WAIT: ended", start)]
-    assert "has_viewer(conversation_id)" in loop
+@pytest.mark.parametrize("watched", [True, False])
+def test_the_hold_needs_a_viewer(watched):
+    """The flag server_turn reads, and the loop's side of it run: a turn
+    nobody is watching does not wait for its diffs to be applied."""
+    import asyncio
+    from unittest.mock import patch
+    from app.streaming_tool_executor import StreamingToolExecutor
+    from app.utils import apply_ledger as al
+    from tests.test_await_diff_apply import CONV, _diffs_then_end, _final, _ok, _run, _until_waiting
+    assert StreamingToolExecutor.DIFF_HOLD_NEEDS_VIEWER is True
+
+    async def user(provider):
+        if watched:
+            await _until_waiting(provider)
+            al.record(CONV, "app/x.py", _ok())
+            al.record(CONV, "tests/test_x.py", _ok(("1",)))
+
+    async def go():
+        al.reset_for_tests()
+        try:
+            with patch("app.agents.chat_turn_relay.has_viewer", lambda cid: watched):
+                return await _run([_diffs_then_end(), _final()], user, hold_for_diff_apply=True)
+        finally:
+            al.reset_for_tests()
+    provider, events = asyncio.run(go())
+    waits = [e for e in events if e.get("type") == "diff_wait"]
+    if watched:                                         # control: the hold ran and resumed
+        assert waits and waits[-1]["state"] == "done" and len(provider.calls) == 2
+    else:
+        assert waits == [] and len(provider.calls) == 1
 
 
 def test_server_exposes_the_running_turns():

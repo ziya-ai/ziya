@@ -28,6 +28,7 @@ import pytest
 
 from app.utils import mcp_ondemand as od
 
+
 PID, CID = "proj1", "chat1"
 
 
@@ -240,9 +241,8 @@ def test_executor_defers_within_reach_on_native_providers():
     src = inspect.getsource(StreamingToolExecutor._load_and_prepare_tools)
     assert "supports_feature('tool_search')" in src or 'supports_feature("tool_search")' in src
     assert "native_tool_payload(" in src
-    # the loader rebuild is gated off on the native path
-    loop = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    assert "PassbackBlock" in loop
+    # That the loop echoes the provider's passback blocks is run in
+    # tests/test_turn_loop_iteration_and_end.py (test_a_passback_block_is_echoed_on_the_assistant_turn).
 
 
 # -- Bedrock Invoke API (BedrockProvider) -------------------------------------

@@ -15,6 +15,7 @@ from app.utils.serial_reads_nudge import (
     FIRST_NOTE_AT, REPEAT_EVERY, SerialReadTracker, serial_reads_note, should_note,
 )
 
+
 RO_SHELL = ("run_shell_command", {"command": "grep -n foo app/x.py"})
 RO_SEARCH = ("InternalSearch", {"query": "x"})
 WRITE = ("file_write", {"path": ".ziya/x", "content": "y"})
@@ -85,19 +86,5 @@ def test_note_wording_and_ordinals():
     assert serial_reads_note(2).startswith("[System:") and serial_reads_note(2).endswith("]")
 
 
-def test_executor_constructs_a_tracker_per_stream_and_routes_the_note():
-    """The hop into the executor: a tracker is created where the other
-    per-stream counters live, fed the iteration's (normalized name, args)
-    pairs after the tool-result turn is appended, and its note goes through
-    _append_to_last_user_turn like the already-shown note."""
-    from app import streaming_tool_executor as ste
-    # stream_with_tools is a thin wrapper; the iteration loop (and the
-    # per-stream counters this tracker sits beside) is in _stream_with_tools_impl.
-    src = inspect.getsource(ste.StreamingToolExecutor._stream_with_tools_impl)
-    assert "SerialReadTracker()" in src
-    assert "_serial_reads.observe(" in src
-    i_obs = src.index("_serial_reads.observe(")
-    i_note = src.index("_append_to_last_user_turn", i_obs)
-    assert i_note - i_obs < 1500, "the observed note must be attached right where it is produced"
-    # Constructed before the iteration loop, i.e. once per stream, not per iteration.
-    assert src.index("SerialReadTracker()") < src.index("tools_executed_this_iteration = False")
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_one_serial_read_tracker_per_turn_sees_each_round_and_its_note_is_sent).

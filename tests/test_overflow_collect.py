@@ -15,6 +15,7 @@ from app.utils.tool_history_rewrite import rewrite_tool_history
 
 from tests.test_tributary_fold import A, GATED, H, _quest
 
+
 CID = "conv-overflow-collect"
 REFUSED = "prompt is too long: 100000 tokens > 90000 maximum"
 
@@ -147,12 +148,12 @@ def test_previews_cannot_hide_the_error_frame_from_the_client():
     assert inp.turns[0].preview == "look at \'\'\'this\'\'\' and <that>"
 
 
-def test_the_executor_and_the_server_carry_the_record_to_the_client():
-    """Fails until the executor and server diffs are applied."""
+def test_the_server_carries_the_record_to_the_client():
+    """The executor's side (both error paths build the record) is run in
+    tests/test_turn_loop_error_paths.py
+    (test_when_nothing_recovers_the_error_carries_the_recovery_record,
+    test_a_raised_overflow_that_cannot_recover_carries_the_record)."""
     import inspect
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    assert src.count("overflow_collect.error_chunk(") == 2
     import app.server as server
     assert "relay_fields(chunk)" in inspect.getsource(server)
 

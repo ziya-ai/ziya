@@ -34,6 +34,7 @@ These tests pin the seams that behavioural tests cannot see:
 """
 
 import re
+from tests.turn_loop_source import executor_module_source
 
 EXECUTOR = "app/streaming_tool_executor.py"
 COMPOSER = "frontend/src/components/SendChatContainer.tsx"
@@ -48,7 +49,7 @@ def _read(path: str) -> str:
 
 def _straggler_region() -> str:
     """The teardown recovery block, located by name rather than line number."""
-    src = _read(EXECUTOR)
+    src = executor_module_source()
     # From the teardown drain that opens the block, not a fixed number of
     # characters before the log line: one added line pushed the drain out of
     # a 2000-character window.

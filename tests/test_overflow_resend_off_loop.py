@@ -8,13 +8,13 @@ same recovery on the store's pool, and the streaming executor must call that.
 """
 import asyncio
 import pathlib
-import re
 import threading
 import time
 
 import pytest
 
 from app.utils import overflow_resend as orr
+
 
 EXECUTOR = pathlib.Path(__file__).resolve().parents[1] / "app" / "streaming_tool_executor.py"
 
@@ -96,8 +96,5 @@ def test_trimming_the_tables_keeps_a_recovery_in_flight(monkeypatch):
     assert orr._attempts["busy"] == 0 and "busy" in orr._history
 
 
-def test_the_streaming_executor_recovers_off_the_loop():
-    """The seam: both refusal branches (ErrorEvent and a raised refusal)."""
-    src = EXECUTOR.read_text(encoding="utf-8")
-    assert len(re.findall(r"await overflow_resend\.recover_async\(", src)) == 2
-    assert not re.findall(r"overflow_resend\.recover\(", src)
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (every test there: overflow_resend.recover raises if the loop calls it).

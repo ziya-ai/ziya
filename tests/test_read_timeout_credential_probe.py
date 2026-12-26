@@ -27,6 +27,7 @@ import test_await_diff_apply as h  # noqa: E402
 from app.providers.base import StreamEnd, TextDelta  # noqa: E402
 from app.utils import credential_preflight as cp  # noqa: E402
 
+
 TIMEOUT = ("AWSHTTPSConnectionPool(host='bedrock-runtime.us-west-2.amazonaws.com', "
            "port=443): Read timed out.")
 HELP = "Your Midway session has expired.\nRun mwinit -o and try again."
@@ -195,15 +196,5 @@ def test_endpoints_without_a_credential_check_answer_none(monkeypatch):
     assert cp.credential_failure("anthropic") is None
 
 
-def test_the_probe_runs_after_classification_and_only_for_read_timeouts():
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    at = src.index("_credential_failure_behind_timeout(")
-    handler = src.rindex("except Exception as e:  # Intentionally broad", 0, at)
-    assert src.rindex("self._classify_and_handle_error(", 0, at) > handler
-    assert "error_info['type'] == 'read_timeout'" in src[at - 200:at]
-    # The traceback is not printed before the failure is classified.
-    assert "exc_info=True" not in src[handler:at]
-    # And a failure that is retried never gets it at ERROR.
-    tail = src[at:at + 900]
-    assert "exc_info=e" in tail and "error_info['type'] == 'generic'" in tail
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_a_read_timeout_behind_an_expired_credential_is_not_retried, test_only_a_read_timeout_asks_the_credential_probe, test_a_retried_failure_logs_no_traceback_and_a_final_one_logs_it_once).

@@ -1,0 +1,4609 @@
+{
+ "baseline_probe_with_conversation": {
+  "baseline": {
+   "measured": [
+    "claude"
+   ],
+   "overhead_tokens": {
+    "claude": 4321
+   },
+   "probes": [
+    [
+     "system prompt",
+     []
+    ]
+   ],
+   "recalled_for_same_tools": true,
+   "tool_counts": {
+    "claude": 0
+   }
+  },
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Measured.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "budget_exhausted_cap_3": {
+  "events": [
+   {
+    "tool_id": "x0",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "x1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 2,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 2,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "x2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 3,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 3,
+    "type": "iteration_continue"
+   },
+   {
+    "reason": "max_iterations",
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "x0"
+        },
+        "tool_use": "x0"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:x0\n</tool_result>",
+        "tool_result": "x0"
+       },
+       {
+        "text": "[System: ⚠️ **Iteration Limit Warning:** You have only 2 iterations remaining in this cycle. Please conclude your current work and provide a summary of what you've discovered. Focus on completing your current task rather than starting new explorations.]"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "x1"
+        },
+        "tool_use": "x1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:x1\n</tool_result>",
+        "tool_result": "x1"
+       },
+       {
+        "text": "[System: 🚨 **FINAL ITERATION:** This is your last iteration in this cycle. You must provide your final response now. Summarize what you've accomplished and any remaining recommendations. Do not attempt to use tools in this iteration.]"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "budget_notices_cap_40": {
+  "events": [
+   {
+    "tool_id": "b0",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 2,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 2,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 3,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 3,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b3",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 4,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 4,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b4",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 5,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 5,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b5",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 6,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 6,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b6",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 7,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 7,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b7",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 8,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 8,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b8",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 9,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 9,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b9",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 10,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 10,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b10",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 11,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 11,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b11",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 12,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 12,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b12",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 13,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 13,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b13",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 14,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 14,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b14",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 15,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 15,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b15",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 16,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 16,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b16",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 17,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 17,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b17",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 18,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 18,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b18",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 19,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 19,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b19",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 20,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 20,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b20",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 21,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 21,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b21",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 22,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 22,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b22",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 23,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 23,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b23",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 24,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 24,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b24",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 25,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 25,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b25",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 26,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 26,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b26",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 27,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 27,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b27",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 28,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 28,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b28",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 29,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 29,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b29",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 30,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 30,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b30",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 31,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 31,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b31",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 32,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 32,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b32",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 33,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 33,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b33",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 34,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 34,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b34",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 35,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 35,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b35",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 36,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 36,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b36",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 37,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 37,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b37",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 38,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 38,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "b38",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 39,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 39,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Wrapped up.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 40,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b0"
+        },
+        "tool_use": "b0"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b0\n</tool_result>",
+        "tool_result": "b0"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b1"
+        },
+        "tool_use": "b1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b1\n</tool_result>",
+        "tool_result": "b1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 5,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b2"
+        },
+        "tool_use": "b2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b2\n</tool_result>",
+        "tool_result": "b2"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 7,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b3"
+        },
+        "tool_use": "b3"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b3\n</tool_result>",
+        "tool_result": "b3"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 9,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b4"
+        },
+        "tool_use": "b4"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b4\n</tool_result>",
+        "tool_result": "b4"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 11,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b5"
+        },
+        "tool_use": "b5"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b5\n</tool_result>",
+        "tool_result": "b5"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 13,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b6"
+        },
+        "tool_use": "b6"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b6\n</tool_result>",
+        "tool_result": "b6"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 15,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b7"
+        },
+        "tool_use": "b7"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b7\n</tool_result>",
+        "tool_result": "b7"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 17,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b8"
+        },
+        "tool_use": "b8"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b8\n</tool_result>",
+        "tool_result": "b8"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 19,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b9"
+        },
+        "tool_use": "b9"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b9\n</tool_result>",
+        "tool_result": "b9"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 21,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b10"
+        },
+        "tool_use": "b10"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b10\n</tool_result>",
+        "tool_result": "b10"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 23,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b11"
+        },
+        "tool_use": "b11"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b11\n</tool_result>",
+        "tool_result": "b11"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 25,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b12"
+        },
+        "tool_use": "b12"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b12\n</tool_result>",
+        "tool_result": "b12"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 27,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b13"
+        },
+        "tool_use": "b13"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b13\n</tool_result>",
+        "tool_result": "b13"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 29,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b14"
+        },
+        "tool_use": "b14"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b14\n</tool_result>",
+        "tool_result": "b14"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 31,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b15"
+        },
+        "tool_use": "b15"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b15\n</tool_result>",
+        "tool_result": "b15"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 33,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b16"
+        },
+        "tool_use": "b16"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b16\n</tool_result>",
+        "tool_result": "b16"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 35,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b17"
+        },
+        "tool_use": "b17"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b17\n</tool_result>",
+        "tool_result": "b17"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 37,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b18"
+        },
+        "tool_use": "b18"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b18\n</tool_result>",
+        "tool_result": "b18"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 39,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b19"
+        },
+        "tool_use": "b19"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b19\n</tool_result>",
+        "tool_result": "b19"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 41,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b20"
+        },
+        "tool_use": "b20"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b20\n</tool_result>",
+        "tool_result": "b20"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 43,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b21"
+        },
+        "tool_use": "b21"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b21\n</tool_result>",
+        "tool_result": "b21"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 45,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b22"
+        },
+        "tool_use": "b22"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b22\n</tool_result>",
+        "tool_result": "b22"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 47,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b23"
+        },
+        "tool_use": "b23"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b23\n</tool_result>",
+        "tool_result": "b23"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 49,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b24"
+        },
+        "tool_use": "b24"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b24\n</tool_result>",
+        "tool_result": "b24"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 51,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b25"
+        },
+        "tool_use": "b25"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b25\n</tool_result>",
+        "tool_result": "b25"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 53,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b26"
+        },
+        "tool_use": "b26"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b26\n</tool_result>",
+        "tool_result": "b26"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 55,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b27"
+        },
+        "tool_use": "b27"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b27\n</tool_result>",
+        "tool_result": "b27"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 57,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b28"
+        },
+        "tool_use": "b28"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b28\n</tool_result>",
+        "tool_result": "b28"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 59,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b29"
+        },
+        "tool_use": "b29"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b29\n</tool_result>",
+        "tool_result": "b29"
+       },
+       {
+        "text": "[System: ⚠️ **Iteration Budget:** You have used 75% of this cycle's iteration budget (30 of 40); 10 remain. Consider narrowing your remaining investigation to what matters most.]"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 61,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b30"
+        },
+        "tool_use": "b30"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b30\n</tool_result>",
+        "tool_result": "b30"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 63,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b31"
+        },
+        "tool_use": "b31"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b31\n</tool_result>",
+        "tool_result": "b31"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 65,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b32"
+        },
+        "tool_use": "b32"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b32\n</tool_result>",
+        "tool_result": "b32"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 67,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b33"
+        },
+        "tool_use": "b33"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b33\n</tool_result>",
+        "tool_result": "b33"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 69,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b34"
+        },
+        "tool_use": "b34"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b34\n</tool_result>",
+        "tool_result": "b34"
+       },
+       {
+        "text": "[System: ⚠️ **Iteration Limit Notice:** You have 5 iterations remaining in this cycle. Please begin wrapping up your current discovery and prepare to summarize your findings.]"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 71,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b35"
+        },
+        "tool_use": "b35"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b35\n</tool_result>",
+        "tool_result": "b35"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 73,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b36"
+        },
+        "tool_use": "b36"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b36\n</tool_result>",
+        "tool_result": "b36"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 75,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b37"
+        },
+        "tool_use": "b37"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b37\n</tool_result>",
+        "tool_result": "b37"
+       },
+       {
+        "text": "[System: ⚠️ **Iteration Limit Warning:** You have only 2 iterations remaining in this cycle. Please conclude your current work and provide a summary of what you've discovered. Focus on completing your current task rather than starting new explorations.]"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 77,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "b38"
+        },
+        "tool_use": "b38"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:b38\n</tool_result>",
+        "tool_result": "b38"
+       },
+       {
+        "text": "[System: 🚨 **FINAL ITERATION:** This is your last iteration in this cycle. You must provide your final response now. Summarize what you've accomplished and any remaining recommendations. Do not attempt to use tools in this iteration.]"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "cancel_before_the_next_model_call": {
+  "events": [
+   {
+    "content": "A reply that was cut",
+    "type": "text"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "cancel_before_tools_run": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "dropped_stream_after_tool_is_reissued": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Recovered.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": []
+   }
+  ]
+ },
+ "duplicate_tool_call_is_not_run_twice": {
+  "events": [
+   {
+    "tool_id": "d1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Done.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "first"
+        },
+        "tool_use": "d1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:d1\n</tool_result>",
+        "tool_result": "d1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "empty_after_tool_is_nudged": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Answer.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 2,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       },
+       {
+        "text": "[System: You did not provide an answer after a series of tool calls, which usually indicates you did not synthesize an answer from the tool results above. Would you like to continue with additional tool calls, or present a summary of your findings to the user?]"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "empty_first_completion": {
+  "events": [
+   {
+    "content": "Second try.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": []
+   }
+  ]
+ },
+ "error_event_after_text": {
+  "events": [
+   {
+    "content": "Partial ",
+    "type": "text"
+   },
+   {
+    "content": "backend refused the request",
+    "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "error_event_before_any_output": {
+  "events": [
+   {
+    "content": "backend refused the request",
+    "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "events_after_an_error_are_not_read": {
+  "events": [
+   {
+    "content": "Partial ",
+    "type": "text"
+   },
+   {
+    "content": "backend refused the request",
+    "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "events_after_the_message_end_are_not_read": {
+  "events": [
+   {
+    "content": "Whole answer.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "fabricated_tool_output_is_corrected": {
+  "events": [
+   {
+    "message": "Model attempted to fabricate tool output — retrying.",
+    "pattern": "SECURITY BLOCK:.{0,200}not allowed",
+    "reason": "fabricated_tool_output",
+    "type": "hallucination_recovery"
+   },
+   {
+    "content": "A real answer.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "SECURITY BLOCK: command rm is not allowed"
+       }
+      ]
+     ],
+     [
+      "user",
+      "STOP. You just tried to fabricate tool output in your text instead of using the tool calling API. Do NOT generate fake tool results, shell prompts, or simulated command output. If you need to run a command, use the run_shell_command tool properly. Continue your response normally without fabricating any tool output."
+     ],
+     [
+      "user",
+      "IMPORTANT: Your previous response contained text that described running commands or viewing their output, but you did not actually invoke any tools. You MUST use the tool calling API (tool_use blocks) to execute commands — do not write prose describing what a command would return, and do not write raw <invoke> XML tags in your response text. If you need to run a command, call the tool. If you need to read a file, call the tool. Never fabricate or imagine tool output, and never use XML tag syntax as a substitute for the tool_use API."
+     ]
+    ]
+   }
+  ]
+ },
+ "fabricated_tool_output_three_times_ends": {
+  "events": [
+   {
+    "message": "Model attempted to fabricate tool output — retrying.",
+    "pattern": "SECURITY BLOCK:.{0,200}not allowed",
+    "reason": "fabricated_tool_output",
+    "type": "hallucination_recovery"
+   },
+   {
+    "message": "Model attempted to fabricate tool output — retrying.",
+    "pattern": "SECURITY BLOCK:.{0,200}not allowed",
+    "reason": "fabricated_tool_output",
+    "type": "hallucination_recovery"
+   },
+   {
+    "message": "Model attempted to fabricate tool output — retrying.",
+    "pattern": "SECURITY BLOCK:.{0,200}not allowed",
+    "reason": "fabricated_tool_output",
+    "type": "hallucination_recovery"
+   },
+   {
+    "content": "\n\n⚠️ Model repeatedly fabricated tool output after 3 attempts. Ending response.\n\n",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "SECURITY BLOCK: command rm is not allowed"
+       }
+      ]
+     ],
+     [
+      "user",
+      "STOP. You just tried to fabricate tool output in your text instead of using the tool calling API. Do NOT generate fake tool results, shell prompts, or simulated command output. If you need to run a command, use the run_shell_command tool properly. Continue your response normally without fabricating any tool output."
+     ],
+     [
+      "user",
+      "IMPORTANT: Your previous response contained text that described running commands or viewing their output, but you did not actually invoke any tools. You MUST use the tool calling API (tool_use blocks) to execute commands — do not write prose describing what a command would return, and do not write raw <invoke> XML tags in your response text. If you need to run a command, call the tool. If you need to read a file, call the tool. Never fabricate or imagine tool output, and never use XML tag syntax as a substitute for the tool_use API."
+     ]
+    ]
+   },
+   {
+    "keep": 4,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "SECURITY BLOCK: command rm is not allowed"
+       }
+      ]
+     ],
+     [
+      "user",
+      "STOP. You just tried to fabricate tool output in your text instead of using the tool calling API. Do NOT generate fake tool results, shell prompts, or simulated command output. If you need to run a command, use the run_shell_command tool properly. Continue your response normally without fabricating any tool output."
+     ],
+     [
+      "user",
+      "IMPORTANT: Your previous response contained text that described running commands or viewing their output, but you did not actually invoke any tools. You MUST use the tool calling API (tool_use blocks) to execute commands — do not write prose describing what a command would return, and do not write raw <invoke> XML tags in your response text. If you need to run a command, call the tool. If you need to read a file, call the tool. Never fabricate or imagine tool output, and never use XML tag syntax as a substitute for the tool_use API."
+     ]
+    ]
+   }
+  ]
+ },
+ "feedback_between_iterations": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "t2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "\n\n**📝 Feedback received:** use the other file\n\n",
+    "type": "text"
+   },
+   {
+    "feedback_ids": [
+     "f-1"
+    ],
+    "message": "use the other file",
+    "type": "feedback_delivered"
+   },
+   {
+    "iteration": 2,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 2,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Adjusted.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t2"
+        },
+        "tool_use": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t2\n</tool_result>",
+        "tool_result": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      "[User feedback]: use the other file"
+     ]
+    ]
+   }
+  ]
+ },
+ "feedback_through_the_monitor": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "t2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "\n\n**📝 Feedback received:** narrow it down\n\n",
+    "type": "text"
+   },
+   {
+    "feedback_ids": [
+     "f-5"
+    ],
+    "message": "narrow it down",
+    "type": "feedback_delivered"
+   },
+   {
+    "iteration": 2,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 2,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Adjusted.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 3,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t2"
+        },
+        "tool_use": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t2\n</tool_result>",
+        "tool_result": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      "[User feedback]: narrow it down"
+     ]
+    ]
+   }
+  ]
+ },
+ "fenced_block_across_deltas": {
+  "events": [
+   {
+    "content": "Here:\n```python\n",
+    "type": "text"
+   },
+   {
+    "content": "x = 1\n",
+    "type": "text"
+   },
+   {
+    "content": "```\nDone.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "heartbeat_usage_and_unknown_events": {
+  "events": [
+   {
+    "phase": "thinking",
+    "type": "processing"
+   },
+   {
+    "content": "Hello ",
+    "type": "text"
+   },
+   {
+    "content": "there.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "interrupt_ends_turn": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "t2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "\n\n**User requested stop.**\n\n",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "interrupt_mid_stream": {
+  "events": [
+   {
+    "content": "w0 ",
+    "type": "text"
+   },
+   {
+    "content": "w1 ",
+    "type": "text"
+   },
+   {
+    "content": "w2 ",
+    "type": "text"
+   },
+   {
+    "content": "w3 ",
+    "type": "text"
+   },
+   {
+    "content": "w4 ",
+    "type": "text"
+   },
+   {
+    "content": "w5 ",
+    "type": "text"
+   },
+   {
+    "content": "w6 ",
+    "type": "text"
+   },
+   {
+    "content": "w7 ",
+    "type": "text"
+   },
+   {
+    "content": "w8 ",
+    "type": "text"
+   },
+   {
+    "content": "w9 ",
+    "type": "text"
+   },
+   {
+    "content": "w10 ",
+    "type": "text"
+   },
+   {
+    "content": "w11 ",
+    "type": "text"
+   },
+   {
+    "content": "w12 ",
+    "type": "text"
+   },
+   {
+    "content": "w13 ",
+    "type": "text"
+   },
+   {
+    "content": "w14 ",
+    "type": "text"
+   },
+   {
+    "content": "w15 ",
+    "type": "text"
+   },
+   {
+    "content": "w16 ",
+    "type": "text"
+   },
+   {
+    "content": "w17 ",
+    "type": "text"
+   },
+   {
+    "content": "w18 ",
+    "type": "text"
+   },
+   {
+    "content": "w19 ",
+    "type": "text"
+   },
+   {
+    "content": "w20 ",
+    "type": "text"
+   },
+   {
+    "content": "w21 ",
+    "type": "text"
+   },
+   {
+    "content": "w22 ",
+    "type": "text"
+   },
+   {
+    "content": "w23 ",
+    "type": "text"
+   },
+   {
+    "content": "w24 ",
+    "type": "text"
+   },
+   {
+    "content": "w25 ",
+    "type": "text"
+   },
+   {
+    "content": "w26 ",
+    "type": "text"
+   },
+   {
+    "content": "w27 ",
+    "type": "text"
+   },
+   {
+    "content": "w28 ",
+    "type": "text"
+   },
+   {
+    "content": "w29 ",
+    "type": "text"
+   },
+   {
+    "content": "w30 ",
+    "type": "text"
+   },
+   {
+    "content": "w31 ",
+    "type": "text"
+   },
+   {
+    "content": "w32 ",
+    "type": "text"
+   },
+   {
+    "content": "w33 ",
+    "type": "text"
+   },
+   {
+    "content": "w34 ",
+    "type": "text"
+   },
+   {
+    "content": "w35 ",
+    "type": "text"
+   },
+   {
+    "content": "w36 ",
+    "type": "text"
+   },
+   {
+    "content": "w37 ",
+    "type": "text"
+   },
+   {
+    "content": "w38 ",
+    "type": "text"
+   },
+   {
+    "content": "w39 ",
+    "type": "text"
+   },
+   {
+    "content": "w40 ",
+    "type": "text"
+   },
+   {
+    "content": "w41 ",
+    "type": "text"
+   },
+   {
+    "content": "w42 ",
+    "type": "text"
+   },
+   {
+    "content": "w43 ",
+    "type": "text"
+   },
+   {
+    "content": "w44 ",
+    "type": "text"
+   },
+   {
+    "content": "w45 ",
+    "type": "text"
+   },
+   {
+    "content": "w46 ",
+    "type": "text"
+   },
+   {
+    "content": "w47 ",
+    "type": "text"
+   },
+   {
+    "content": "w48 ",
+    "type": "text"
+   },
+   {
+    "content": "\n\n**User requested stop.**\n\n",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "max_tokens_text": {
+  "events": [
+   {
+    "content": "Partial answer that was cut",
+    "type": "text"
+   },
+   {
+    "content": " and its continuation.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "Partial answer that was cut"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "model_call_raises_transient_then_answers": {
+  "events": [
+   {
+    "heartbeat": true,
+    "type": "heartbeat"
+   },
+   {
+    "content": "Answer after the ",
+    "type": "text"
+   },
+   {
+    "content": "retry.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": []
+   }
+  ]
+ },
+ "model_call_raises_unrecoverable": {
+  "events": [
+   {
+    "content": "Error: backend exploded",
+    "type": "error"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "one_tool_then_text": {
+  "events": [
+   {
+    "content": "Looking.",
+    "type": "text"
+   },
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Done.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "Looking."
+       },
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "pre_end_feedback_is_delivered": {
+  "events": [
+   {
+    "content": "w0 ",
+    "type": "text"
+   },
+   {
+    "content": "w1 ",
+    "type": "text"
+   },
+   {
+    "content": "w2 ",
+    "type": "text"
+   },
+   {
+    "content": "w3 ",
+    "type": "text"
+   },
+   {
+    "content": "w4 ",
+    "type": "text"
+   },
+   {
+    "content": "w5 ",
+    "type": "text"
+   },
+   {
+    "content": "w6 ",
+    "type": "text"
+   },
+   {
+    "content": "w7 ",
+    "type": "text"
+   },
+   {
+    "content": "w8 ",
+    "type": "text"
+   },
+   {
+    "content": "w9 ",
+    "type": "text"
+   },
+   {
+    "content": "w10 ",
+    "type": "text"
+   },
+   {
+    "content": "w11 ",
+    "type": "text"
+   },
+   {
+    "content": "w12 ",
+    "type": "text"
+   },
+   {
+    "content": "w13 ",
+    "type": "text"
+   },
+   {
+    "content": "w14 ",
+    "type": "text"
+   },
+   {
+    "content": "w15 ",
+    "type": "text"
+   },
+   {
+    "content": "w16 ",
+    "type": "text"
+   },
+   {
+    "content": "w17 ",
+    "type": "text"
+   },
+   {
+    "content": "w18 ",
+    "type": "text"
+   },
+   {
+    "content": "w19 ",
+    "type": "text"
+   },
+   {
+    "content": "w20 ",
+    "type": "text"
+   },
+   {
+    "content": "w21 ",
+    "type": "text"
+   },
+   {
+    "content": "w22 ",
+    "type": "text"
+   },
+   {
+    "content": "w23 ",
+    "type": "text"
+   },
+   {
+    "content": "w24 ",
+    "type": "text"
+   },
+   {
+    "content": "w25 ",
+    "type": "text"
+   },
+   {
+    "content": "w26 ",
+    "type": "text"
+   },
+   {
+    "content": "w27 ",
+    "type": "text"
+   },
+   {
+    "content": "w28 ",
+    "type": "text"
+   },
+   {
+    "content": "w29 ",
+    "type": "text"
+   },
+   {
+    "content": "w30 ",
+    "type": "text"
+   },
+   {
+    "content": "w31 ",
+    "type": "text"
+   },
+   {
+    "content": "w32 ",
+    "type": "text"
+   },
+   {
+    "content": "w33 ",
+    "type": "text"
+   },
+   {
+    "content": "w34 ",
+    "type": "text"
+   },
+   {
+    "content": "w35 ",
+    "type": "text"
+   },
+   {
+    "content": "w36 ",
+    "type": "text"
+   },
+   {
+    "content": "w37 ",
+    "type": "text"
+   },
+   {
+    "content": "w38 ",
+    "type": "text"
+   },
+   {
+    "content": "w39 ",
+    "type": "text"
+   },
+   {
+    "content": "w40 ",
+    "type": "text"
+   },
+   {
+    "content": "w41 ",
+    "type": "text"
+   },
+   {
+    "content": "w42 ",
+    "type": "text"
+   },
+   {
+    "content": "w43 ",
+    "type": "text"
+   },
+   {
+    "content": "w44 ",
+    "type": "text"
+   },
+   {
+    "content": "w45 ",
+    "type": "text"
+   },
+   {
+    "content": "w46 ",
+    "type": "text"
+   },
+   {
+    "content": "w47 ",
+    "type": "text"
+   },
+   {
+    "content": "w48 ",
+    "type": "text"
+   },
+   {
+    "content": "w49 ",
+    "type": "text"
+   },
+   {
+    "content": "w50 ",
+    "type": "text"
+   },
+   {
+    "content": "w51 ",
+    "type": "text"
+   },
+   {
+    "content": "w52 ",
+    "type": "text"
+   },
+   {
+    "content": "w53 ",
+    "type": "text"
+   },
+   {
+    "content": "w54 ",
+    "type": "text"
+   },
+   {
+    "content": "w55 ",
+    "type": "text"
+   },
+   {
+    "content": "w56 ",
+    "type": "text"
+   },
+   {
+    "content": "w57 ",
+    "type": "text"
+   },
+   {
+    "content": "w58 ",
+    "type": "text"
+   },
+   {
+    "content": "w59 ",
+    "type": "text"
+   },
+   {
+    "content": "\n\n**📝 Feedback received:** also cover B\n\n",
+    "type": "text"
+   },
+   {
+    "feedback_ids": [
+     "f-3"
+    ],
+    "message": "also cover B",
+    "type": "feedback_delivered"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "content": "Revised.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31 w32 w33 w34 w35 w36 w37 w38 w39 w40 w41 w42 w43 w44 w45 w46 w47 w48 w49 w50 w51 w52 w53 w54 w55 w56 w57 w58 w59 "
+       }
+      ]
+     ],
+     [
+      "user",
+      "[User feedback]: also cover B"
+     ]
+    ]
+   }
+  ]
+ },
+ "provider_missing": {
+  "events": [
+   {
+    "content": "LLM provider failed to initialize. Check endpoint configuration and credentials.",
+    "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 0,
+  "sent": []
+ },
+ "reasoning_content_block_is_not_displayed": {
+  "events": [
+   {
+    "content": "Answer.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "refusal_after_text": {
+  "events": [
+   {
+    "content": "Here is the first part",
+    "type": "text"
+   },
+   {
+    "can_retry": false,
+    "content": "Stopped by the model provider (category: not given). The response was stopped under a second in, after 22 characters of the answer had streamed; that text is incomplete. Ziya did not retry: the response had already started. Options: remove or mute large recent messages or files, reword the request, or send it to a different model.",
+    "error": "refusal",
+    "error_type": "refusal",
+    "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "shell_call_without_a_command": {
+  "events": [
+   {
+    "display_header": "Shell Command",
+    "tool_id": "s1",
+    "tool_name": "run_shell_command",
+    "type": "tool_start"
+   },
+   {
+    "content": "TOOL CALL FAILED - MISSING 'command' PARAMETER\n\nYou called: run_shell_command\nYou provided: {\"cmd\": \"ls\"}\n\nPROBLEM: 'command' parameter is REQUIRED but missing.\n\nCORRECT FORMAT:\n{\n  \"command\": \"your_shell_command_here\"\n}\n\nEXAMPLE:\n{\n  \"command\": \"find . -name '*.md' -type f\"\n}\nRetry with the 'command' parameter included.",
+    "is_error": true,
+    "tool_id": "s1",
+    "tool_name": "run_shell_command",
+    "type": "tool_display"
+   },
+   {
+    "content": "TOOL CALL FAILED - MISSING 'command' PARAMETER\n\nYou called: run_shell_command\nYou provided: {\"cmd\": \"ls\"}\n\nPROBLEM: 'command' parameter is REQUIRED but missing.\n\nCORRECT FORMAT:\n{\n  \"command\": \"your_shell_command_here\"\n}\n\nEXAMPLE:\n{\n  \"command\": \"find . -name '*.md' -type f\"\n}\nRetry with the 'command' parameter included.",
+    "tool_use_id": "s1",
+    "type": "tool_result_for_model"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "With command.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {},
+        "tool_use": "s1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"high\">\nTOOL CALL FAILED - MISSING 'command' PARAMETER\n\nYou called: run_shell_command\nYou provided: {\"cmd\": \"ls\"}\n\nPROBLEM: 'command' parameter is REQUIRED but missing.\n\nCORRECT FORMAT:\n{\n  \"command\": \"your_shell_command_here\"\n}\n\nEXAMPLE:\n{\n  \"command\": \"find . -name '*.md' -type f\"\n}\nRetry with the 'command' parameter included.\n</tool_result>",
+        "tool_result": "s1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "stop_directive_ends_turn": {
+  "events": [
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "t2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "\n\n**User feedback:** stop\n**Stopping execution as requested.**\n\n",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "stop_directive_mid_stream": {
+  "events": [
+   {
+    "content": "w0 ",
+    "type": "text"
+   },
+   {
+    "content": "w1 ",
+    "type": "text"
+   },
+   {
+    "content": "w2 ",
+    "type": "text"
+   },
+   {
+    "content": "w3 ",
+    "type": "text"
+   },
+   {
+    "content": "w4 ",
+    "type": "text"
+   },
+   {
+    "content": "w5 ",
+    "type": "text"
+   },
+   {
+    "content": "w6 ",
+    "type": "text"
+   },
+   {
+    "content": "w7 ",
+    "type": "text"
+   },
+   {
+    "content": "w8 ",
+    "type": "text"
+   },
+   {
+    "content": "w9 ",
+    "type": "text"
+   },
+   {
+    "content": "w10 ",
+    "type": "text"
+   },
+   {
+    "content": "w11 ",
+    "type": "text"
+   },
+   {
+    "content": "w12 ",
+    "type": "text"
+   },
+   {
+    "content": "w13 ",
+    "type": "text"
+   },
+   {
+    "content": "w14 ",
+    "type": "text"
+   },
+   {
+    "content": "w15 ",
+    "type": "text"
+   },
+   {
+    "content": "w16 ",
+    "type": "text"
+   },
+   {
+    "content": "w17 ",
+    "type": "text"
+   },
+   {
+    "content": "w18 ",
+    "type": "text"
+   },
+   {
+    "content": "w19 ",
+    "type": "text"
+   },
+   {
+    "content": "w20 ",
+    "type": "text"
+   },
+   {
+    "content": "w21 ",
+    "type": "text"
+   },
+   {
+    "content": "w22 ",
+    "type": "text"
+   },
+   {
+    "content": "w23 ",
+    "type": "text"
+   },
+   {
+    "content": "w24 ",
+    "type": "text"
+   },
+   {
+    "content": "w25 ",
+    "type": "text"
+   },
+   {
+    "content": "w26 ",
+    "type": "text"
+   },
+   {
+    "content": "w27 ",
+    "type": "text"
+   },
+   {
+    "content": "w28 ",
+    "type": "text"
+   },
+   {
+    "content": "w29 ",
+    "type": "text"
+   },
+   {
+    "content": "w30 ",
+    "type": "text"
+   },
+   {
+    "content": "w31 ",
+    "type": "text"
+   },
+   {
+    "content": "w32 ",
+    "type": "text"
+   },
+   {
+    "content": "w33 ",
+    "type": "text"
+   },
+   {
+    "content": "w34 ",
+    "type": "text"
+   },
+   {
+    "content": "w35 ",
+    "type": "text"
+   },
+   {
+    "content": "w36 ",
+    "type": "text"
+   },
+   {
+    "content": "w37 ",
+    "type": "text"
+   },
+   {
+    "content": "w38 ",
+    "type": "text"
+   },
+   {
+    "content": "w39 ",
+    "type": "text"
+   },
+   {
+    "content": "w40 ",
+    "type": "text"
+   },
+   {
+    "content": "w41 ",
+    "type": "text"
+   },
+   {
+    "content": "w42 ",
+    "type": "text"
+   },
+   {
+    "content": "w43 ",
+    "type": "text"
+   },
+   {
+    "content": "w44 ",
+    "type": "text"
+   },
+   {
+    "content": "w45 ",
+    "type": "text"
+   },
+   {
+    "content": "w46 ",
+    "type": "text"
+   },
+   {
+    "content": "w47 ",
+    "type": "text"
+   },
+   {
+    "content": "w48 ",
+    "type": "text"
+   },
+   {
+    "content": "\n\n**User feedback:** stop\n**Stopping as requested.**\n\n",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "text_after_fabricated_output_is_not_read": {
+  "events": [
+   {
+    "message": "Model attempted to fabricate tool output — retrying.",
+    "pattern": "SECURITY BLOCK:.{0,200}not allowed",
+    "reason": "fabricated_tool_output",
+    "type": "hallucination_recovery"
+   },
+   {
+    "content": "A real answer.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "SECURITY BLOCK: command rm is not allowed"
+       }
+      ]
+     ],
+     [
+      "user",
+      "STOP. You just tried to fabricate tool output in your text instead of using the tool calling API. Do NOT generate fake tool results, shell prompts, or simulated command output. If you need to run a command, use the run_shell_command tool properly. Continue your response normally without fabricating any tool output."
+     ],
+     [
+      "user",
+      "IMPORTANT: Your previous response contained text that described running commands or viewing their output, but you did not actually invoke any tools. You MUST use the tool calling API (tool_use blocks) to execute commands — do not write prose describing what a command would return, and do not write raw <invoke> XML tags in your response text. If you need to run a command, call the tool. If you need to read a file, call the tool. Never fabricate or imagine tool output, and never use XML tag syntax as a substitute for the tool_use API."
+     ]
+    ]
+   }
+  ]
+ },
+ "text_only": {
+  "events": [
+   {
+    "content": "Hello.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "thinking_signature_error_is_resent_without_thinking": {
+  "events": [
+   {
+    "content": "Recovered.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 4,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ],
+     [
+      "assistant",
+      [
+       {
+        "type": "thinking"
+       },
+       {
+        "text": "Looking."
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "text": "keep at it"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "text": "Looking."
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "text": "keep at it"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": []
+   },
+   {
+    "keep": 3,
+    "then": []
+   }
+  ]
+ },
+ "thinking_then_a_tool_round": {
+  "events": [
+   {
+    "content": "plan ",
+    "type": "thinking"
+   },
+   {
+    "content": "more",
+    "type": "thinking"
+   },
+   {
+    "done": true,
+    "type": "thinking"
+   },
+   {
+    "tool_id": "t1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Done.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "t1"
+        },
+        "tool_use": "t1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:t1\n</tool_result>",
+        "tool_result": "t1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "three_tool_rounds": {
+  "events": [
+   {
+    "tool_id": "r1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "r2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 2,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 2,
+    "type": "iteration_continue"
+   },
+   {
+    "tool_id": "r3",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 3,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 3,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Finished.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 4,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "r1"
+        },
+        "tool_use": "r1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:r1\n</tool_result>",
+        "tool_result": "r1"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 3,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "r2"
+        },
+        "tool_use": "r2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:r2\n</tool_result>",
+        "tool_result": "r2"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 5,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "r3"
+        },
+        "tool_use": "r3"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:r3\n</tool_result>",
+        "tool_result": "r3"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "tool_call_with_cut_off_json": {
+  "events": [
+   {
+    "display_header": "Fake Tool",
+    "tool_id": "c1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "TOOL CALL FAILED - INCOMPLETE JSON\n\nYou called: fake_tool\nYou provided incomplete JSON: {\"value\": \"x\n\nPROBLEM: The JSON arguments were truncated or malformed.\n\nThis usually means:\n- The JSON string is incomplete (missing closing braces)\n- The tool call was cut off during generation\n- The output reached the max output token limit before the arguments were complete\n\nIf the arguments are large, do NOT resend the same call: it will be cut off\nagain at the same limit. Split the work into several smaller tool calls or\nreduce the payload. Otherwise, retry with complete, valid JSON parameters.",
+    "is_error": true,
+    "tool_id": "c1",
+    "tool_name": "fake_tool",
+    "type": "tool_display"
+   },
+   {
+    "content": "TOOL CALL FAILED - INCOMPLETE JSON\n\nYou called: fake_tool\nYou provided incomplete JSON: {\"value\": \"x\n\nPROBLEM: The JSON arguments were truncated or malformed.\n\nThis usually means:\n- The JSON string is incomplete (missing closing braces)\n- The tool call was cut off during generation\n- The output reached the max output token limit before the arguments were complete\n\nIf the arguments are large, do NOT resend the same call: it will be cut off\nagain at the same limit. Split the work into several smaller tool calls or\nreduce the payload. Otherwise, retry with complete, valid JSON parameters.",
+    "tool_use_id": "c1",
+    "type": "tool_result_for_model"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Trying again.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {},
+        "tool_use": "c1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nTOOL CALL FAILED - INCOMPLETE JSON\n\nYou called: fake_tool\nYou provided incomplete JSON: {\"value\": \"x\n\nPROBLEM: The JSON arguments were truncated or malformed.\n\nThis usually means:\n- The JSON string is incomplete (missing closing braces)\n- The tool call was cut off during generation\n- The output reached the max output token limit before the arguments were complete\n\nIf the arguments are large, do NOT resend the same call: it will be cut off\nagain at the same limit. Split the work into several smaller tool calls or\nreduce the payload. Otherwise, retry with complete, valid JSON parameters.\n</tool_result>",
+        "tool_result": "c1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "tool_call_with_no_arguments": {
+  "events": [
+   {
+    "display_header": "Fake Tool",
+    "tool_id": "n1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "TOOL CALL FAILED - EMPTY ARGUMENTS\n\nYou called: fake_tool\nYou provided: {} (empty)\n\nThis tool requires arguments but received none.\nCheck the tool schema for required parameters and retry.",
+    "is_error": true,
+    "tool_id": "n1",
+    "tool_name": "fake_tool",
+    "type": "tool_display"
+   },
+   {
+    "content": "TOOL CALL FAILED - EMPTY ARGUMENTS\n\nYou called: fake_tool\nYou provided: {} (empty)\n\nThis tool requires arguments but received none.\nCheck the tool schema for required parameters and retry.",
+    "tool_use_id": "n1",
+    "type": "tool_result_for_model"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "With arguments next time.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {},
+        "tool_use": "n1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nTOOL CALL FAILED - EMPTY ARGUMENTS\n\nYou called: fake_tool\nYou provided: {} (empty)\n\nThis tool requires arguments but received none.\nCheck the tool schema for required parameters and retry.\n</tool_result>",
+        "tool_result": "n1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "tool_call_with_unparsable_json": {
+  "events": [
+   {
+    "display_header": "Fake Tool",
+    "tool_id": "p1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "TOOL CALL FAILED - JSON PARSE ERROR\n\nYou called: fake_tool\nYou provided malformed JSON: {\"value\": nope}\n\nParse error: Expecting value: line 1 column 11 (char 10)\n\nPROBLEM: The JSON is syntactically invalid and cannot be parsed.\n\nPlease retry the tool call with valid JSON. Ensure:\n- All strings are properly quoted\n- No trailing commas\n- Braces and brackets are balanced",
+    "is_error": true,
+    "tool_id": "p1",
+    "tool_name": "fake_tool",
+    "type": "tool_display"
+   },
+   {
+    "content": "TOOL CALL FAILED - JSON PARSE ERROR\n\nYou called: fake_tool\nYou provided malformed JSON: {\"value\": nope}\n\nParse error: Expecting value: line 1 column 11 (char 10)\n\nPROBLEM: The JSON is syntactically invalid and cannot be parsed.\n\nPlease retry the tool call with valid JSON. Ensure:\n- All strings are properly quoted\n- No trailing commas\n- Braces and brackets are balanced",
+    "tool_use_id": "p1",
+    "type": "tool_result_for_model"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Fixed it.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {},
+        "tool_use": "p1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nTOOL CALL FAILED - JSON PARSE ERROR\n\nYou called: fake_tool\nYou provided malformed JSON: {\"value\": nope}\n\nParse error: Expecting value: line 1 column 11 (char 10)\n\nPROBLEM: The JSON is syntactically invalid and cannot be parsed.\n\nPlease retry the tool call with valid JSON. Ensure:\n- All strings are properly quoted\n- No trailing commas\n- Braces and brackets are balanced\n</tool_result>",
+        "tool_result": "p1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "tool_input_wrapper_is_unwrapped": {
+  "events": [
+   {
+    "tool_id": "w1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Done.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "w1"
+        },
+        "tool_use": "w1"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:w1\n</tool_result>",
+        "tool_result": "w1"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "two_tools_in_one_message": {
+  "events": [
+   {
+    "tool_id": "a1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "tool_id": "a2",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Both read.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "a1"
+        },
+        "tool_use": "a1"
+       },
+       {
+        "input": {
+         "value": "a2"
+        },
+        "tool_use": "a2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:a1\n</tool_result>",
+        "tool_result": "a1"
+       },
+       {
+        "content": "<tool_result trust=\"medium\">\nok:a2\n</tool_result>",
+        "tool_result": "a2"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ }
+}

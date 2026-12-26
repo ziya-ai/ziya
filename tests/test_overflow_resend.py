@@ -21,6 +21,7 @@ from tests.test_tributary_fold import (
     A, FINAL, GATED, H, _big, _quest, _read, _shell,
 )
 
+
 CID = "conv-overflow-resend"
 
 
@@ -223,14 +224,5 @@ def test_a_background_turn_does_not_replace_the_stash():
 
 # ── the executor calls it ─────────────────────────────────────────────────
 
-def test_the_executor_tries_recovery_before_the_handoff_path_and_resends():
-    """Fails until the executor diff is applied."""
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    call = src.index("overflow_resend.recover_async(")
-    assert "conversation_id, conversation, iteration" in src[call:call + 200]
-    assert call < src.index("auto_handoff.on_rejection(")
-    assert "ErrorType.CONTEXT_LIMIT" in src[call - 500:call]
-    after = src[call:src.index("auto_handoff.on_rejection(", call)]
-    assert "_recovered['line']" in after and "thinking_signature_retry_pending = True" in after
-    assert "break" in after
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_overflow_event_is_recovered_in_place_first_and_sent_again, test_a_raised_overflow_is_recovered_in_place_and_sent_again).

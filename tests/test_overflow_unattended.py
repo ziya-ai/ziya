@@ -33,6 +33,7 @@ from tests.test_server_turn import B, _disk, _write, env, wait_done  # noqa: E40
 from tests.test_spawn_join import _spawn_reporting  # noqa: E402
 from tests.test_tributary_fold import A, GATED, H, _quest  # noqa: E402
 
+
 REFUSED = "prompt is too long: {tokens} tokens > 1000 maximum"
 
 
@@ -300,13 +301,5 @@ def _disk_or_none(cid):
         return None
 
 
-def test_the_executor_runs_the_ladder_between_recovery_and_the_handoff_path():
-    """Fails until the executor diff is applied."""
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    at = src.index("overflow_unattended.recover(")
-    assert src.rindex("overflow_resend.recover_async(", 0, at) < at < src.index("auto_handoff.on_rejection(")
-    after = src[at:src.index("auto_handoff.on_rejection(", at)]
-    assert "_un['action'] == 'resume'" in after and "thinking_signature_retry_pending = True" in after
-    # A stopped turn is reported, not handed off.
-    assert "_un['action'] == 'stop'" in src[at:src.index("auto_handoff.on_rejection(", at) + 200]
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_the_unattended_ladder_comes_second_and_its_plan_is_sent, test_a_stopped_ladder_is_not_handed_off_and_the_error_is_shown).

@@ -12,6 +12,7 @@ import pytest
 
 from app.utils import infra_errors as ie
 
+
 REQ = "18a82a43-0000-4000-8000-0123456789ab"
 ROLE = "arn:aws:iam::111122223333:role/model-user"
 # The shape a credential_process broker writes, as botocore wraps it.
@@ -146,14 +147,10 @@ def test_a_startup_exception_carrying_the_denial_keeps_its_own_text():
 
 
 def test_a_denial_is_not_waited_out_as_a_lapsed_credential():
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor)
     # The wait is entered only for type 'auth'; a denial's type is 'authz'.
-    assert "error_info['type'] == 'auth' and self._auth_wait_applies(" in src
+    # That the loop does not wait one out is run in
+    # tests/test_turn_loop_error_paths.py (test_a_denied_role_is_not_waited_out).
     assert _classify(Exception(BROKER_403))['type'] != 'auth'
-    # The provider-event path asks the same question before its AUTH branch.
-    at = src.index("_authz = authorization_denial(stream_event.message or \"\")")
-    assert at < src.index("elif stream_event.error_type == ErrorType.AUTH:", at)
 
 
 def test_every_other_surface_checks_for_a_denial_before_auth():

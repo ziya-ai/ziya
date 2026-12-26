@@ -27,6 +27,7 @@ frontend/src/components/__tests__/feedbackChipLifecycle.test.ts.
 
 import re
 
+
 COMPOSER = "frontend/src/components/SendChatContainer.tsx"
 WATCHER = "frontend/src/components/FeedbackRecoveryWatcher.tsx"
 EXECUTOR = "app/streaming_tool_executor.py"
@@ -163,11 +164,11 @@ def test_a_second_ack_restarts_the_delivered_timer():
 
 
 def test_teardown_names_the_component_that_recovers():
-    """The executor's comment sent readers to the composer, which no longer
-    recovers anything."""
-    src = open(EXECUTOR).read()
-    start = src.index("FEEDBACK_STRAGGLER")
-    region = src[start:src.index("Autocompaction hook", start)]
+    """The teardown's comment sent readers to the composer, which no longer
+    recovers anything.  (That the log line names FeedbackRecoveryWatcher is
+    run in tests/test_turn_loop_feedback_delivery.py.)"""
+    src = open("app/agents/turn_loop/end.py").read()
+    region = src[src.index("FEEDBACK_STRAGGLER"):src.index("Autocompaction hook")]
     assert "FeedbackRecoveryWatcher" in region
     assert "composer owns the recovery" not in region and "composer auto-submits" not in region
 
@@ -175,10 +176,34 @@ def test_teardown_names_the_component_that_recovers():
 # ── the WebSocket queued ack must be attributable ─────────────────────────
 
 def test_ws_queued_ack_carries_its_conversation_id():
-    src = open(EXECUTOR).read()
-    idx = src.index("'type': 'feedback_status'")
-    payload = src[idx:idx + 400]
-    assert "'conversation_id': conv_id" in payload, (
+    # Run the monitor (app/agents/turn_loop/feedback.py, moved out of the
+    # executor) and read the ack it sends.
+    import asyncio
+    from app.agents.turn_loop.feedback import FeedbackInbox
+
+    class _Socket:
+        sent = []
+
+        async def send_json(self, payload):
+            self.sent.append(payload)
+
+    async def run():
+        queues, sock = {}, _Socket()
+        inbox = FeedbackInbox("conv-7", [])
+        inbox.start(lambda k: queues.setdefault(k, asyncio.Queue()), queues,
+                    {"conv-7": [{"websocket": sock}]})
+        queues.setdefault("conv-7", asyncio.Queue()).put_nowait(
+            {"type": "tool_feedback", "message": "hi", "feedback_id": "f"})
+        for _ in range(200):
+            if sock.sent:
+                break
+            await asyncio.sleep(0.01)
+        inbox.stop()
+        return sock.sent
+
+    acks = asyncio.run(run())
+    assert acks and acks[0]["type"] == "feedback_status"      # the ack was sent
+    assert acks[0].get("conversation_id") == "conv-7", (
         "the feedback_status ack has no conversation id, so the frontend "
         "cannot tell an ack for the viewed conversation from one for a "
         "conversation the user has already left"

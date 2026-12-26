@@ -144,12 +144,8 @@ def test_a_csv_whose_delimiter_cannot_be_sniffed_uses_the_python_engine(tmp_path
 
 # ── the event loop's tool-input deltas ────────────────────────────────────
 
-def test_no_log_line_formats_the_accumulated_tool_input():
-    import app.streaming_tool_executor as ste
-    src = inspect.getsource(ste)
-    assert "JSON_DELTA" in src                                      # control: the branch is there
-    assert "JSON_ACCUMULATED" not in src
-    assert "['partial_json']}'" not in src
+# The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+# (test_argument_pieces_are_logged_one_at_a_time_not_accumulated).
 
 
 # ── garbage collection: wall time against the collector's CPU ─────────────

@@ -32,6 +32,7 @@ from tests.test_server_turn import (  # noqa: F401 -- env is a fixture
 )
 from tests.test_spawn_join import _spawn_reporting
 
+
 DRAFT = "## Objective\nfind X\n\n## State\nhalf done; Y is ruled out"
 
 
@@ -730,34 +731,9 @@ async def test_a_server_turn_that_was_not_rejected_is_left_alone(env, monkeypatc
 
 # ── the executor calls it ─────────────────────────────────────────────────
 
-def test_the_streaming_executor_asks_before_each_model_call():
-    """The check runs inside the iteration loop and its 'handoff' verdict
-    ends the turn.  Fails until the executor diff is applied."""
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    loop = src[src.index("for iteration in range(max_iterations):"):]
-    # The call also passes background= (tests/test_background_turn_shared_state.py).
-    assert "auto_handoff.at_iteration(" in loop
-    call = loop.index("auto_handoff.at_iteration(")
-    assert "conversation_id, iteration" in loop[call:call + 120]
-    after = loop[call:call + 1500]
-    assert "_auto_step.action == 'handoff'" in after and "'stream_end'" in after
-    assert "_auto_step.notice" in after
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_handoff_check_is_asked_before_every_model_call_and_can_end_the_turn).
 
 
-def test_the_streaming_executor_hands_a_refused_request_to_on_rejection():
-    """A CONTEXT_LIMIT error goes to on_rejection before it is surfaced, and
-    a True answer re-sends.  Fails until the executor diff is applied."""
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    assert "auto_handoff.on_rejection(" in src
-    call = src.index("auto_handoff.on_rejection(")
-    assert "conversation_id, conversation, iteration" in src[call:call + 160]
-    # The call sits in the CONTEXT_LIMIT check, after the in-place recovery
-    # (overflow_resend.recover) has declined.
-    check = src.rindex("if stream_event.error_type == ErrorType.CONTEXT_LIMIT:", 0, call)
-    assert src[check:call].count("if stream_event.error_type ==") == 1
-    assert check < src.index("overflow_resend.recover_async(") < call
-    after = src[call:call + 1000]
-    assert "thinking_signature_retry_pending = True" in after
-    assert after.index("break") < after.index("non_retryable_error_surfaced = True")
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_the_handoff_path_comes_third_and_a_yes_sends_again, test_a_stopped_ladder_is_not_handed_off_and_the_error_is_shown).

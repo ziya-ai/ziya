@@ -23,6 +23,7 @@ from app.utils import overflow_tool_move as otm
 from app.utils import tool_history_rewrite as thr
 from app.utils.overflow_tool_move import Move, plan
 
+
 F4 = "`" * 4
 
 
@@ -188,17 +189,5 @@ def test_recover_without_a_tool_list_or_when_not_allowed_moves_nothing(world):
     assert out and out["retool"]
 
 
-def test_the_executor_passes_its_tools_and_rebuilds_after_a_move():
-    """Fails until the executor diff is applied."""
-    import inspect
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor._stream_with_tools_impl)
-    assert src.count("overflow_resend.recover_async(") == 2
-    # Each recover() call passes the tool list (error_chunk passes it too,
-    # so the string is scoped to the call, not counted in the file).
-    for at in (i for i in range(len(src)) if src.startswith("overflow_resend.recover_async(", i)):
-        assert "all_tools=all_tools, tools=bedrock_tools" in src[at:at + 500]
-    assert src.count("allow_tool_move=not tool_allowlist") == 2
-    assert src.count("_recovered.get('retool')") == 2
-    for at in (i for i in range(len(src)) if src.startswith("_recovered.get('retool')", i)):
-        assert "self._load_and_prepare_tools(" in src[at:at + 500]
+# The loop's side of this is run, not read: tests/test_turn_loop_error_paths.py
+# (test_a_task_allowlist_forbids_moving_tools_out_of_reach, test_a_recovery_that_moved_tools_rebuilds_the_tool_list_before_sending).

@@ -27,6 +27,7 @@ from app.utils import handoff_prelude as hp
 from app.utils import tool_history_rewrite as thr
 from app.utils.tool_history_rewrite import rewrite_tool_history
 from tests.test_tributary_fold import GATED, _quest, _two_quests, _n_folded, _texts
+from tests.turn_loop_source import executor_module_source
 
 REAL = 2.5       # chars/token the payload is actually billed at
 LEARNED = 13.4   # what the calibrator had learned (poisoned by image bytes)
@@ -172,26 +173,12 @@ def _src(rel):
     return (ROOT / rel).read_text()
 
 
-def test_executor_records_the_rejection_as_pressure_on_both_surfaces():
-    """Bedrock YIELDS a non-retryable ErrorEvent(CONTEXT_LIMIT); it never
-    raises, so a record living only in the ``except`` handler never fires on
-    the reporter's path.  Both surfaces must call the one helper."""
-    src = _src("app/streaming_tool_executor.py")
-    # The raise path.
-    i = src.index('"prompt is too long" in error_str')
-    assert "_record_overflow_pressure(conversation_id, error_str)" in src[i:i + 3000]
-    # The ErrorEvent path: the non-retryable branch that surfaces the error.
-    # The record sits in the CONTEXT_LIMIT check directly above it (it moved
-    # there when auto_handoff.on_rejection was added between the two), and
-    # runs before on_rejection can re-send.
-    j = src.index("# Non-retryable (e.g. CONTEXT_LIMIT)")
-    c = src.rindex("if stream_event.error_type == ErrorType.CONTEXT_LIMIT:", 0, j)
-    branch = src[c:j]
-    assert branch.count("if stream_event.error_type ==") == 1, \
-        "the CONTEXT_LIMIT check is the one feeding the non-retryable branch"
-    record = branch.index("_record_overflow_pressure(conversation_id, stream_event.message)")
-    assert record < branch.index("auto_handoff.on_rejection(")
-    # And the helper itself does the recording.
+def test_the_pressure_helper_records_the_rejection():
+    """Both error paths call ``_record_overflow_pressure`` before any
+    recovery: run in tests/test_turn_loop_error_paths.py
+    (test_overflow_event_is_recovered_in_place_first_and_sent_again,
+    test_a_raised_overflow_is_recovered_in_place_and_sent_again)."""
+    src = executor_module_source()
     k = src.index("def _record_overflow_pressure(")
     assert "record_context_overflow(conversation_id, error_str, int(_ceiling))" in src[k:k + 2500]
 
@@ -218,7 +205,7 @@ def test_overflow_helper_records_the_providers_count_against_the_users_ceiling(g
 
 
 def test_executor_and_server_record_chars_with_tokens():
-    exe = _src("app/streaming_tool_executor.py")
+    exe = executor_module_source()
     m = re.search(r"record_context_pressure\(conversation_id, effective_input,.*?\n.*?\)", exe)
     assert m and "chars=" in m.group(0), "executor pressure record carries the payload's text chars"
     srv = _src("app/server.py")

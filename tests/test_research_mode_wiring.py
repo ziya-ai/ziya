@@ -14,6 +14,7 @@ import inspect
 import re
 from pathlib import Path
 
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -68,22 +69,8 @@ def test_precision_system_accepts_it():
 
 # ── turn end ──────────────────────────────────────────────────────────────
 
-def test_the_executor_asks_the_gate_where_a_turn_ends_with_text():
-    src = _src("app/streaming_tool_executor.py")
-    # One GateState per turn, made before the iteration loop.
-    assert src.index("_research_gate_state = GateState()") < src.index("for iteration in range(max_iterations):")
-    end = _between(src, "# _verdict == 'end'", "yield {'type': 'stream_end'}")
-    assert "research_gate_at_turn_end(" in end
-    assert "getattr(self, 'research_mode', None)" in end
-    # Before the per-reason handling, so every clean end reason passes it.
-    assert end.index("research_gate_at_turn_end(") < end.index("if _reason == 'repetition_stopped':")
-    assert "reason=_reason" in end and "answer=assistant_text" in end
-    # A 'continue' injects the note as a user turn and loops.
-    cont = _between(end, "if _gate.action == 'continue':", "if _reason == 'repetition_stopped':")
-    assert '"role": "user", "content": _gate.note' in cont
-    assert re.search(r"\n\s+continue\n", cont)
-    # The notice is shown on either action.
-    assert "track_yield({'type': 'text', 'content': _gate.notice})" in end
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_the_research_gate_is_asked_at_the_end_and_can_continue_the_turn).
 
 
 def test_the_gate_block_serves_both_the_prefill_and_non_prefill_branch():

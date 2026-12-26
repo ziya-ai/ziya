@@ -237,16 +237,8 @@ def test_raw_reasoning_display_threaded():
         assert ex._build_provider_config(0).thinking is None
 
 
-def test_executor_source_drops_thinking_deltas_when_quiet():
-    # The drop sits inside a 6k-line generator; assert the seam textually
-    # rather than driving a full stream: the ThinkingDelta branch must
-    # consult suppress_thinking_deltas before emitting a display chunk.
-    import inspect
-    from app import streaming_tool_executor as ste
-    src = inspect.getsource(ste)
-    idx = src.index("elif isinstance(stream_event, ThinkingDelta):")
-    window = src[idx: idx + 600]
-    assert "suppress_thinking_deltas" in window
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_quiet_thinking_is_not_shown).
 
 
 # ---------------------------------------------------------------------------

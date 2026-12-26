@@ -92,13 +92,5 @@ def test_stopped_group_emits_no_summary():
     assert not any(e["type"] == "_tool_result" for e in events)
 
 
-def test_executor_forwards_non_result_events_unchanged():
-    """Seam: the executor passes every non-_tool_result event from
-    run_tool_batch straight to the stream, so tool_group_end reaches SSE."""
-    import inspect
-    from app import streaming_tool_executor as ste
-    src = inspect.getsource(ste.StreamingToolExecutor._stream_with_tools_impl)
-    i = src.index("async for _evt in run_tool_batch(")
-    window = src[i:i + 1200]
-    assert "if _evt.get('type') == '_tool_result'" in window
-    assert "yield _evt" in window
+# The loop's side of this is run, not read: tests/test_turn_loop_tool_calls.py
+# (test_what_the_batch_emits_reaches_the_consumer_unchanged).

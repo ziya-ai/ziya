@@ -423,15 +423,5 @@ def test_thinking_only_turn_gets_a_placeholder_and_passback_blocks_stay():
     assert [b["type"] for b in conv[3]["content"]] == ["server_tool_use"]
 
 
-def test_executor_strips_thinking_where_it_compacts_images():
-    """Seam: the helpers are only a fix if the tool loop calls them at the
-    compaction site."""
-    import inspect
-    from app.streaming_tool_executor import StreamingToolExecutor
-    src = inspect.getsource(StreamingToolExecutor)
-    i = src.index("compact_prior_image_results(")
-    j = src.index("_provider_takes_images = ", i)
-    site = src[src.rindex("sanitize_unsupported_images(conversation)", 0, i) - 200:j]
-    assert "image_result_counts(conversation)" in site
-    assert "first_changed_image_message(" in site
-    assert "strip_signed_thinking_after(conversation" in site
+# The loop's side of this is run, not read: tests/test_turn_loop_iteration_and_end.py
+# (test_signed_thinking_is_stripped_from_where_images_were_compacted).

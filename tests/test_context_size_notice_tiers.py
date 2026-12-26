@@ -21,6 +21,7 @@ import pytest
 
 from app.streaming_tool_executor import IterationUsage, StreamingToolExecutor
 from app.utils import handoff_prelude
+from tests.turn_loop_source import executor_module_source
 
 LIMIT = 1_000_000
 
@@ -62,7 +63,7 @@ def test_no_notice_is_staged_at_any_pressure(tokens):
 
 def test_main_loop_no_longer_injects_a_token_budget_warning():
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "app" / "streaming_tool_executor.py").read_text()
+    src = executor_module_source()
     # The rendered form the model was shown, not the bare phrase: the code
     # comment that records WHY the notice was removed quotes the phrase, and
     # a guard that forbids explaining a removal is a guard against comments.

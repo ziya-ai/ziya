@@ -121,6 +121,23 @@ Conversations are stored in the browser's IndexedDB, not on the server filesyste
 8. Text chunks are forwarded to the browser as SSE events (`data: {"content": "..."}`) throughout.
 9. When the model sends a `message_stop` event, `data: {"done": true}` is sent and the browser persists the conversation to IndexedDB.
 
+### The turn loop
+
+Steps 4 to 7 are one turn of the model/tool loop. `stream_with_tools` hands the turn to `run_turn` (`app/agents/turn_loop/loop.py`), which calls one phase function per step and repeats until the model is done:
+
+| Phase module | What it does |
+|---|---|
+| `begin.py` | feedback inbox, tool set, conversation and system prompt |
+| `iteration.py` | per-iteration gates and notices, provider configuration, the open stream |
+| `stream.py`, `stream_tool_call.py`, `stream_error.py` | reads the model call's events, one handler per kind: text and thinking, tool calls, provider errors |
+| `tools.py` | runs the queued tool calls as a batch |
+| `accounting.py` | token usage; the assistant turn and tool results for the next call |
+| `outcome.py` | go round again, wait for diffs to be applied, continue a cut-off reply, or end |
+| `recovery.py` | a model call that raised: context overflow, transient errors, lapsed credentials |
+| `end.py` | undelivered feedback and the turn's records |
+
+The phases share one `TurnState` (`state.py`). The executor still owns the provider, the model configuration and the helper methods the phases call. See `design/stream-loop-decomposition.md`.
+
 ### Stream Resilience
 
 Long-running streams (especially during tool execution) are protected against idle-connection drops by a server-side **SSE keepalive** that emits comment pings (`: keepalive`) every 15 seconds when no data is flowing. On the browser side, the streaming session acquires a **Web Lock** (`navigator.locks`) to signal the browser that the tab is performing important work, preventing it from freezing the page when the screen saver activates or the user switches away. If a stream is still interrupted (e.g. OS-level sleep), the frontend detects whether the tab was hidden at the time and provides a more specific recovery message.
