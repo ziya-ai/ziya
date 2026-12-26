@@ -52,6 +52,42 @@ const ARC_LAYER_SPACING = 25; // spacing between nested arc layers
 const ARC_MIN_OFFSET = 30;    // absolute minimum offset even for single-skip arcs
 
 
+/**
+ * A node's diagram id from its DOM id.  Mermaid 10 wrote `flowchart-A-0`;
+ * Mermaid 11+ prefixes the render id (`m1793-flowchart-A-0`).
+ */
+export function normalizeNodeId(domId: string): string {
+    return domId.replace(/^(?:.*?-)?flowchart-/, '').replace(/-\d+$/, '');
+}
+
+/**
+ * Source and target of a Mermaid 11+ edge id, `L_<src>_<tgt>_<n>`.  Node ids
+ * may contain underscores, so the split is the one where both halves are
+ * known node ids.  Null for another id scheme or unknown ends.
+ */
+export function parseModernEdgeId(
+    edgeId: string,
+    nodeIds: Set<string>
+): { sourceId: string; targetId: string } | null {
+    const m = /^L_(.+)_\d+$/.exec(edgeId);
+    if (!m) return null;
+    const body = m[1];
+    for (let i = body.indexOf('_'); i !== -1; i = body.indexOf('_', i + 1)) {
+        const sourceId = body.slice(0, i);
+        const targetId = body.slice(i + 1);
+        if (nodeIds.has(sourceId) && nodeIds.has(targetId)) {
+            return { sourceId, targetId };
+        }
+    }
+    return null;
+}
+
+/** Mermaid 11+ edge paths (Mermaid 10 wrapped each path in a `.edgePath` group). */
+function modernEdgePaths(svgElement: SVGElement): SVGPathElement[] {
+    return Array.from(svgElement.querySelectorAll<SVGPathElement>('path[data-edge="true"]'))
+        .filter(p => !p.closest('.edgePath'));
+}
+
 function detectLayoutDirection(nodes: NodeBox[]): 'LR' | 'TB' {
     if (nodes.length < 2) return 'LR';
     const xs = nodes.map(n => n.centerX);
@@ -101,7 +137,7 @@ function extractNodes(svgElement: SVGElement): NodeBox[] {
             }
 
             nodes.push({
-                id: id.replace(/^flowchart-/, '').replace(/-\d+$/, ''),
+                id: normalizeNodeId(id),
                 x, y,
                 width: bbox.width,
                 height: bbox.height,
@@ -117,7 +153,7 @@ function extractNodes(svgElement: SVGElement): NodeBox[] {
     return nodes;
 }
 
-function extractEdges(svgElement: SVGElement): EdgeInfo[] {
+function extractEdges(svgElement: SVGElement, nodeIds: Set<string>): EdgeInfo[] {
     const edges: EdgeInfo[] = [];
     const edgeGroups = svgElement.querySelectorAll('.edgePath');
 
@@ -142,8 +178,8 @@ function extractEdges(svgElement: SVGElement): EdgeInfo[] {
             if (match) { sourceId = match[1]; targetId = match[2]; }
         }
 
-        sourceId = sourceId.replace(/^flowchart-/, '').replace(/-\d+$/, '');
-        targetId = targetId.replace(/^flowchart-/, '').replace(/-\d+$/, '');
+        sourceId = normalizeNodeId(sourceId);
+        targetId = normalizeNodeId(targetId);
 
         if (sourceId && targetId) {
             edges.push({
@@ -153,6 +189,16 @@ function extractEdges(svgElement: SVGElement): EdgeInfo[] {
             });
         }
     });
+
+    // Mermaid 11+: a bare path, its ends named only by data-id (or id, which
+    // may carry the render-id prefix).
+    for (const path of modernEdgePaths(svgElement)) {
+        const raw = path.getAttribute('data-id') || path.id || '';
+        const ends = parseModernEdgeId(raw.replace(/^.*?(?=L_)/, ''), nodeIds);
+        if (ends) {
+            edges.push({ element: path, ...ends, pathData: path.getAttribute('d') || '' });
+        }
+    }
 
     return edges;
 }
@@ -265,7 +311,7 @@ export function rerouteSkipEdges(svgElement: SVGElement): RerouteResult {
         `ranks: ${new Set(nodes.map(n => n.rank)).size}`
     );
 
-    const edges = extractEdges(svgElement);
+    const edges = extractEdges(svgElement, new Set(nodeMap.keys()));
     result.totalEdges = edges.length;
 
     if (edges.length === 0) {
@@ -371,6 +417,6 @@ export function rerouteSkipEdges(svgElement: SVGElement): RerouteResult {
  */
 export function shouldRerouteEdges(svgElement: SVGElement): boolean {
     const nodes = svgElement.querySelectorAll('.node');
-    const edges = svgElement.querySelectorAll('.edgePath');
-    return nodes.length >= 4 && edges.length >= nodes.length;
+    const edgeCount = svgElement.querySelectorAll('.edgePath').length + modernEdgePaths(svgElement).length;
+    return nodes.length >= 4 && edgeCount >= nodes.length;
 }

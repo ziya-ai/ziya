@@ -181,3 +181,26 @@ describe('plugin wiring', () => {
         expect(src).toMatch(/svg = await wrapIfExtreme\(mermaid, mermaidId, rawDefinition, diagramType, svg\)/);
     });
 });
+
+describe('the ELK renderer the module loads', () => {
+    // wrapIfExtreme's default loader imports Mermaid's ELK chunk by its
+    // hashed file name.  A Mermaid upgrade renames it, and the import would
+    // then fail (in the bundle: at build time).
+    const src = fs.readFileSync(path.join(__dirname, '..', 'mermaidWrapLayout.ts'), 'utf8');
+    const chunkDir = path.join(__dirname, '..', '..', '..', '..', 'node_modules', 'mermaid', 'dist', 'chunks', 'mermaid.core');
+
+    it('is the one elk chunk the installed mermaid ships', () => {
+        const imported = /import\([^)]*'mermaid\/dist\/chunks\/mermaid\.core\/(elk-[\w-]+\.mjs)'\)/.exec(src);
+        expect(imported).not.toBeNull();
+        const shipped = fs.readdirSync(chunkDir).filter(f => /^elk-[\w-]+\.mjs$/.test(f));
+        // On failure: set the import in mermaidWrapLayout.ts to the shipped name.
+        expect(shipped).toEqual([imported![1]]);
+    });
+
+    it('exports render and forwards rootLayoutOptions to the root graph', () => {
+        const chunk = fs.readFileSync(path.join(chunkDir, /(elk-[\w-]+\.mjs)/.exec(src)![1]), 'utf8');
+        expect(chunk).toMatch(/export \{\s*render\s*\}/);
+        expect(chunk).toMatch(/rootLayoutOptions:\s*context\.options\?\.rootLayoutOptions/);
+        expect(chunk).toMatch(/Object\.assign\(graph\.layoutOptions,\s*rootLayoutOptions\)/);
+    });
+});

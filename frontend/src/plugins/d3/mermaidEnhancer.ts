@@ -2295,9 +2295,19 @@ export function initMermaidEnhancer(): void {
 
       console.log('🔍 CRITICAL-STATE-FIX: Fixing divider syntax errors');
 
-      let result = definition;
-      // Remove problematic -- dividers that cause "No such shape: divider" errors
-      result = result.replace(/^\s*--\s*$/gm, '');
+      // A `--` line separates the concurrent regions of a composite state
+      // and is valid only inside one.  Outside any composite it fails with
+      // "No such shape: divider", so only that one is removed.
+      let depth = 0;
+      const result = definition.split('\n').map(line => {
+        if (/^\s*--\s*$/.test(line)) {
+          return depth > 0 ? line : '';
+        }
+        const code = line.replace(/"[^"]*"/g, '').replace(/%%.*$/, '').replace(/:.*$/, '');
+        depth += (code.match(/\{/g) || []).length;
+        depth = Math.max(0, depth - (code.match(/\}/g) || []).length);
+        return line;
+      }).join('\n');
 
       console.log('🔍 CRITICAL-STATE-FIX: Processing complete');
       return result;
@@ -3546,8 +3556,9 @@ export function initMermaidEnhancer(): void {
   // into the data list, parseData() sees four fields, falls through without
   // setting startTime, and compileTask() throws
   //   TypeError: Cannot read properties of undefined (reading 'type')
-  // which surfaces as an empty SVG. Substitute a fullwidth colon (U+FF1A)
-  // for every colon that precedes the real label/data separator.
+  // which surfaces as an empty SVG. Substitute `#58;` (mermaid's entity
+  // decoding renders it back as ":"), the encoding gantt-task-name-colon-escape
+  // uses, for every colon that precedes the real label/data separator.
   //
   // The separator is the first colon whose remainder is a plausible data
   // section: it contains a comma, and after stripping leading tags the way
@@ -3599,7 +3610,7 @@ export function initMermaidEnhancer(): void {
         return line;
       }
       const indent = line.substring(0, line.indexOf(trimmed));
-      const label = trimmed.substring(0, sep).replace(/:/g, '\uFF1A');
+      const label = trimmed.substring(0, sep).replace(/:/g, '#58;');
       changed = true;
       return indent + label + trimmed.substring(sep);
     });

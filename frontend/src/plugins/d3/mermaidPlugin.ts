@@ -3,6 +3,7 @@ import initMermaidSupport, { enhancePacketDarkMode, buildTimelineDarkThemeVariab
 import { isDiagramDefinitionComplete } from '../../utils/diagramUtils';
 import { extractDefinitionFromYAML } from '../../utils/diagramUtils';
 import { rerouteSkipEdges, shouldRerouteEdges } from './mermaidEdgeRerouter';
+import { wrapIfExtreme } from './mermaidWrapLayout';
 import { getZoomScript, getDownloadSvgScript } from '../../utils/popupScriptUtils';
 import { hexToRgb, enhanceSVGVisibility, calculateContrastRatio } from '../../utils/colorUtils';
 import { escapeHtml } from '../../utils/htmlSanitize';
@@ -1471,6 +1472,9 @@ async function renderSingleDiagram(container: HTMLElement, d3: any, spec: Mermai
                     );
                 },
             );
+            // A long flowchart is a strip in a layered layout; redraw it in
+            // rows when that brings it closer to a readable shape.
+            svg = await wrapIfExtreme(mermaid, mermaidId, rawDefinition, diagramType, svg);
             renderSuccessful = true;
             console.log(`Mermaid render successful, got SVG of length: ${svg.length}`);
         } catch (renderError) {

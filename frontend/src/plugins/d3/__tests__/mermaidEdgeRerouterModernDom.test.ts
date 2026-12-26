@@ -61,3 +61,32 @@ describe('shouldRerouteEdges', () => {
     expect(shouldRerouteEdges(svg)).toBe(false);
   });
 });
+
+describe('rerouteSkipEdges', () => {
+  // jsdom has no layout: give each node a box from a data attribute.
+  const boxed = (id: string, x: number) =>
+    `<g class="node default" id="m1793-flowchart-${id}-0" data-x="${x}"><rect width="40" height="20"></rect></g>`;
+  const proto = (window as any).SVGElement.prototype;
+  const saved = { getBBox: proto.getBBox, getCTM: proto.getCTM };
+  beforeAll(() => {
+    proto.getBBox = function () {
+      const x = Number(this.getAttribute('data-x') ?? 0);
+      return { x, y: 0, width: 40, height: 20 };
+    };
+    proto.getCTM = () => null;
+  });
+  afterAll(() => { proto.getBBox = saved.getBBox; proto.getCTM = saved.getCTM; });
+
+  it('arcs a Mermaid 11/12 edge that skips over nodes, and leaves adjacent ones', () => {
+    const { rerouteSkipEdges } = require('../mermaidEdgeRerouter');
+    const svg = svgOf(
+      `<g class="edgePaths">${edge('A', 'B')}${edge('B', 'C')}${edge('C', 'D')}${edge('A', 'D')}</g>` +
+      `<g class="nodes">${boxed('A', 0)}${boxed('B', 100)}${boxed('C', 200)}${boxed('D', 300)}</g>`);
+    const result = rerouteSkipEdges(svg);
+    expect(result.totalEdges).toBe(4);
+    const skip = svg.querySelector('path[data-id="L_A_D_0"]')!;
+    expect(skip.getAttribute('d')).toMatch(/^M 40 10 C /);
+    expect(result.details.join('\n')).toContain('Rerouted: A → D');
+    expect(svg.querySelector('path[data-id="L_B_C_0"]')!.getAttribute('d')).toBe('M0,0L10,10');
+  });
+});
