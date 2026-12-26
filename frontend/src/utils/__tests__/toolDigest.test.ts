@@ -79,6 +79,24 @@ describe('collection digest (array of homogeneous objects)', () => {
         const camel = digestToolResult('x', JSON.stringify({ openThreads: issues(2) }));
         expect(camel.headline).toBe('2 open threads');
     });
+
+    // git status returns {staged: [{path, change}], unstaged: [...]}; the
+    // headline read "12 stageds".
+    const gitStatus = (key: string, n: number) => JSON.stringify({
+        op: 'status', branch: 'main',
+        [key]: Array.from({ length: n }, (_, i) => ({ path: `src/f${i}.py`, change: 'modified' })),
+    });
+
+    it('does not pluralise a participle key', () => {
+        expect(digestToolResult('git', gitStatus('staged', 12)).headline).toBe('12 staged');
+        expect(digestToolResult('git', gitStatus('staged', 1)).headline).toBe('1 staged');
+        expect(digestToolResult('git', gitStatus('unstaged', 3)).headline).toBe('3 unstaged');
+    });
+
+    it('still pluralises a short noun that ends in "ed"', () => {
+        expect(digestToolResult('x', JSON.stringify({ feed: issues(2) })).headline).toBe('2 feeds');
+        expect(digestToolResult('x', JSON.stringify({ bed: issues(2) })).headline).toBe('2 beds');
+    });
 });
 
 describe('record digest (one nested object)', () => {

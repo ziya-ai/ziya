@@ -125,6 +125,9 @@ function nounForms(key: string): { one: string; many: string } {
     const m = /^(.*?)([a-z]+)$/.exec(words);
     const last = m ? m[2] : words;
     if (IRREGULAR_PLURALS[last]) return { one: (m ? m[1] : '') + IRREGULAR_PLURALS[last], many: words };
+    // A participle key ("staged", "unstaged", "modified") describes the items
+    // rather than naming them, so it takes no plural: "12 staged".
+    if (last.length > 4 && /ed$/.test(last) && !/eed$/.test(last)) return { one: words, many: words };
     return /s$/.test(words) ? { one: words.replace(/s$/, ''), many: words } : { one: words, many: `${words}s` };
 }
 
