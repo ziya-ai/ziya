@@ -172,6 +172,20 @@ describe('formatCompletedAt', () => {
     expect(out).toMatch(/\d/);
   });
 
+  it('reads the epoch milliseconds a run record holds', () => {
+    // TaskRun schema 2 stores completed_at in ms.  Multiplied by 1000 it
+    // became a date in the year 58918, whose clock time is unrelated:
+    // run 994858c7 finished at 4:42:20 PM and showed "2:39:26 AM".
+    const ms = 1_797_122_540_366;
+    expect(formatCompletedAt(ms)).toBe(new Date(ms).toLocaleTimeString());
+    expect(formatCompletedAt(ms)).not.toBe(new Date(ms * 1000).toLocaleTimeString());
+  });
+
+  it('still reads epoch seconds from a record written before schema 2', () => {
+    const s = 1_700_000_000;
+    expect(formatCompletedAt(s)).toBe(new Date(s * 1000).toLocaleTimeString());
+  });
+
   it('returns null for a missing timestamp rather than a fake one', () => {
     expect(formatCompletedAt(null)).toBeNull();
     expect(formatCompletedAt(undefined)).toBeNull();

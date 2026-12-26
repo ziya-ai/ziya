@@ -308,7 +308,7 @@ export interface BlockOrigin {
   replayed: boolean;
   /** Attempt ordinal of the run being viewed (1 for a first launch). */
   attempt: number;
-  /** Epoch seconds the block finished, when recorded. */
+  /** Epoch milliseconds the block finished, when recorded (TaskRun schema 2). */
   completedAt: number | null;
   /**
    * Status to DISPLAY.  Replayed blocks are relabelled: 'skipped' is
@@ -339,13 +339,19 @@ export function blockOrigin(
  * Absolute clock time, not a relative age: the whole point is telling a
  * replayed result apart from a fresh one, and "2 minutes ago" is the
  * same phrase for both when a resume lands quickly.
+ *
+ * Run records hold epoch milliseconds (schema 2).  This multiplied them
+ * by 1000, so a block that finished at 4:42 PM showed the clock time of a
+ * date in the year 58918.  A value below 1e11 is a record from before
+ * schema 2, in seconds (1e11 ms is 1973; 1e11 s is the year 5138).
  */
 export function formatCompletedAt(
-  tsSeconds: number | null | undefined,
+  ts: number | null | undefined,
 ): string | null {
-  if (tsSeconds == null) return null;
+  if (ts == null) return null;
   try {
-    const d = new Date(tsSeconds * 1000);
+    const ms = ts < 1e11 ? ts * 1000 : ts;
+    const d = new Date(ms);
     if (Number.isNaN(d.getTime())) return null;
     return d.toLocaleTimeString();
   } catch {
