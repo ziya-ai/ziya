@@ -5,9 +5,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    fetchBench, fetchBenchDetail, fetchBenchFind, installBenchServer, installBenchSkill, placeBench, reauthorizeBenchServer,
+    fetchBench, fetchBenchDetail, fetchBenchFind, fetchBenchSources, installBenchServer, installBenchSkill, placeBench,
+    reauthorizeBenchServer,
     setBenchEnvironment, setBenchTool, setBenchUpdatePolicy,
-    BenchView, BenchViewItem, BenchItemDetail, ToolDetail, FindResponse, InstallResult, ReauthorizeResult, ServerInstallResult,
+    BenchView, BenchViewItem, BenchItemDetail, ToolDetail, FindResponse, FindSource, InstallResult, ReauthorizeResult, ServerInstallResult,
 } from '../apis/benchApi';
 import * as skillApi from '../api/skillApi';
 import type { Skill, SkillCreate, SkillUpdate } from '../types/skill';
@@ -50,7 +51,7 @@ export interface UseBenchArgs {
 export interface BenchItemView extends BenchViewItem { atLens: LensView; }
 export type { BenchItemDetail, ToolDetail, InstallResult };
 export type { ReauthorizeResult, ReauthorizeVerdict } from '../apis/benchApi';
-export type { FindHome, FindResults, FindColumn, FindHit, FindResponse } from '../apis/benchApi';
+export type { FindHome, FindResults, FindColumn, FindHit, FindResponse, FindSource } from '../apis/benchApi';
 // Renderers never import the API module (benchWiring guard); the two find
 // helpers they need are re-exported from the hook instead.
 export { isFindResults, MCP_FIND_COLUMN } from '../apis/benchApi';
@@ -197,9 +198,15 @@ export function useBench({ projectId, conversationId, legacy }: UseBenchArgs) {
     // files at the lens's layer -- the conversation layer has no files, so it
     // installs to the project -- and places there; the returned view replaces
     // ours like any other write.
-    const find = useCallback((q: string, n = 8, registriesOff?: string[]): Promise<FindResponse> => {
+    const find = useCallback((q: string, n = 8, registriesOff?: string[], source?: string): Promise<FindResponse> => {
         if (!projectId) return Promise.reject(new Error('no project'));
-        return fetchBenchFind(projectId, q, n, registriesOff);
+        return fetchBenchFind(projectId, q, n, registriesOff, source);
+    }, [projectId]);
+    // The sources a query goes to, so the Find view can ask each on its own
+    // and show a fast source's answer without waiting for a slow one.
+    const findSources = useCallback((): Promise<FindSource[]> => {
+        if (!projectId) return Promise.reject(new Error('no project'));
+        return fetchBenchSources(projectId);
     }, [projectId]);
     const install = useCallback(async (source: string, id: string, state: PlacementState | null): Promise<InstallResult> => {
         if (!projectId) throw new Error('no project');
@@ -305,6 +312,7 @@ export function useBench({ projectId, conversationId, legacy }: UseBenchArgs) {
         setUpdatePolicy,
         flash,
         find,
+        findSources,
         install,
         installServer,
         createSkill,

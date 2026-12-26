@@ -82,6 +82,17 @@ the Find view searching for that server; install it from the registry there.
 A server marked "set up by the package" is one the package's own agents
 define, so there is nothing to install from the Bench.
 
+In the Find view each source is asked separately: a column per source appears
+as soon as you stop typing and is filled when that source answers, so the MCP
+registry's results are not held back by a slower skill source. A column still
+waiting shows a spinner (and, after two seconds, how long it has waited), and
+results from the previous query stay dimmed until they are replaced.
+While an install or update runs, a line under the search box names the item
+and its source and counts the seconds, the item's row shows a spinner, and
+the other install buttons are disabled until it finishes; the result line is
+marked ✓ or ✗. The server reports no steps within an install, so the line
+does not say which step it is on.
+
 In the Find view, the MCP column searches server ids, names, descriptions
 and tags across the whole of every registry, and lists name matches first.
 Each result shows its tags and the registry it is listed in, and **install**

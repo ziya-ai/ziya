@@ -5,7 +5,7 @@
  * and palette shells (slices 7, 10) will reuse this panel unchanged.
  */
 import React, { useState } from 'react';
-import type { BenchItemDetail, BenchItemView, FindResponse, ReauthorizeResult, TokenFlash } from '../../hooks/useBench';
+import type { BenchItemDetail, BenchItemView, FindResponse, FindSource, ReauthorizeResult, TokenFlash } from '../../hooks/useBench';
 import type { Layer, PlacementState } from '../../utils/activation';
 import type { Skill, SkillCreate, SkillUpdate } from '../../types/skill';
 import type { Attention } from '../../utils/headerAttention';
@@ -45,10 +45,12 @@ export interface BenchPanelModel {
     /** Lift an MCP server's rug-pull quarantine (authorization gate). */
     reauthorize?: (server: string, force?: boolean) => Promise<ReauthorizeResult>;
     /** What a later definition change does: ask, or follow (per server or per registry provider). */
-    setUpdatePolicy?: (server: string, policy: 'ask' | 'follow', scope?: 'server' | 'publisher') => Promise<BenchItemDetail>;
+    setUpdatePolicy?: (server: string, policy: 'ask' | 'wording' | 'follow', scope?: 'server' | 'publisher') => Promise<BenchItemDetail>;
     flash?: TokenFlash | null;
     /** Find view (slice 8b); absent = no arrange/find toggle. */
-    find?: (q: string, n?: number, registriesOff?: string[]) => Promise<FindResponse>;
+    find?: (q: string, n?: number, registriesOff?: string[], source?: string) => Promise<FindResponse>;
+    /** The sources Find asks; with it each source's column fills as it answers. */
+    findSources?: () => Promise<FindSource[]>;
     install?: (source: string, id: string, state: PlacementState | null) => Promise<unknown>;
     /** Install an MCP server from its registry (Find view). */
     installServer?: (serviceId: string, providerId?: string | null) => Promise<{ server_name?: string; warnings?: string[] }>;
@@ -170,8 +172,8 @@ export const BenchPanel: React.FC<BenchPanelProps> = ({ bench, shellAttention, o
             {!finding && <WithinReachNotice items={bench.items} place={bench.place} />}
             {finding ? (
                 <BenchFind key={findQuery} initialQuery={findQuery}
-                           model={{ find: bench.find!, install: bench.install, installServer: bench.installServer,
-                                    lens: bench.lens }} />
+                           model={{ find: bench.find!, findSources: bench.findSources, install: bench.install,
+                                    installServer: bench.installServer, lens: bench.lens }} />
             ) : (
                 // A floor: at minHeight 0 the row collapsed and the lanes
                 // (minHeight 120) painted under whatever follows the board.

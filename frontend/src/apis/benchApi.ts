@@ -225,10 +225,23 @@ export const isFindResults = (r: FindResponse): r is FindResults => 'per_source'
 /** The MCP registry's column id; its hits link to the registry panel rather than installing here. */
 export const MCP_FIND_COLUMN = 'mcp-servers';
 
-export async function fetchBenchFind(projectId: string, q: string, n = 8, registriesOff?: string[]): Promise<FindResponse> {
+/** A skill source a query goes to. */
+export interface FindSource { id: string; name: string; kind: string; }
+
+export async function fetchBenchSources(projectId: string): Promise<FindSource[]> {
+    const r = await fetch(base(projectId) + '/sources');
+    if (!r.ok) throw new Error(`bench sources failed: ${r.status}`);
+    return (await r.json()).sources ?? [];
+}
+
+/** ``source`` asks that one source (a skill source id, or MCP_FIND_COLUMN):
+ *  the answer then does not wait for the slower sources. */
+export async function fetchBenchFind(projectId: string, q: string, n = 8, registriesOff?: string[],
+                                     source?: string): Promise<FindResponse> {
     const off = registriesOff && registriesOff.length
         ? `&registries_off=${encodeURIComponent(registriesOff.join(','))}` : '';
-    const r = await fetch(base(projectId) + `/browse?q=${encodeURIComponent(q)}&n=${n}${off}`);
+    const only = source ? `&source=${encodeURIComponent(source)}` : '';
+    const r = await fetch(base(projectId) + `/browse?q=${encodeURIComponent(q)}&n=${n}${off}${only}`);
     if (!r.ok) throw new Error(`bench browse failed: ${r.status}`);
     return r.json();
 }

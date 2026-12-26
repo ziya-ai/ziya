@@ -92,7 +92,7 @@ describe('query: per-source columns', () => {
         await screen.findByTestId('find-home');
         await type('jira');
         expect(find).toHaveBeenLastCalledWith('jira', 8);
-        expect(screen.getAllByTestId(/^find-col-/)).toHaveLength(4);
+        expect(screen.getAllByTestId(/^find-col-/).filter(e => e.tagName === 'SECTION')).toHaveLength(4);
         const pkg = screen.getByTestId('find-col-pkg');
         expect(within(pkg).getByTestId('hit-pkg:SetA')).toHaveTextContent('jira-search, jira-write');
         expect(within(pkg).getByTestId('hit-installed-SetA')).toBeInTheDocument();
@@ -229,5 +229,214 @@ describe('BenchPanel arrange/find toggle', () => {
         expect(screen.queryByTestId('bench-find-more')).toBeNull();   // the MCP column carries the registry link
         fireEvent.click(screen.getByTestId('mode-arrange'));
         expect(screen.getByTestId('bench-board')).toBeInTheDocument();
+    });
+});
+
+/**
+ * Reported 2026-12-25: Find was slow to show anything and gave no sign it was
+ * searching.  Measured: the MCP column answers in 0.16 s, the package source
+ * in 2.5 to 19 s, and the one request returned only when both had.
+ *
+ * Hops: key press -> indicator (at once) -> findSources -> a column per
+ * source -> find(q, n, off, source) per source -> that column filled.
+ */
+describe('each source is asked on its own', () => {
+    type Ask = { q: string; source: string; resolve: (r: unknown) => void; reject: (e: unknown) => void };
+    function progressive() {
+        const asks: Ask[] = [];
+        const find = jest.fn((q: string, _n?: number, _off?: string[], source?: string) => (!q
+            ? Promise.resolve(HOME as any)
+            : new Promise<any>((resolve, reject) => { asks.push({ q, source: source ?? '', resolve, reject }); })));
+        const findSources = jest.fn(async () => [
+            { id: 'local', name: 'Local', kind: 'folder' }, { id: 'pkg', name: 'Packages', kind: 'pkg' }]);
+        render(<BenchFind model={{ find, findSources, lens: 'project' }} />);
+        const ask = (q: string, source: string) => asks.find(a => a.q === q && a.source === source)!;
+        const answer = async (q: string, source: string, r: unknown) => { await act(async () => { ask(q, source).resolve(r); }); };
+        const asked = (q: string) => waitFor(() => expect(asks.filter(a => a.q === q)).toHaveLength(3),
+                                             { timeout: DEBOUNCE_MS + 1000 });
+        return { find, findSources, asks, ask, answer, asked };
+    }
+    const only = (source: string, q = 'jira') => ({ q, per_source: RESULTS.per_source.filter(c => c.source === source) });
+
+    it('says it is searching as soon as a key is pressed, before anything is asked', async () => {
+        const { find } = progressive();
+        await screen.findByTestId('find-home');
+        await waitFor(() => expect(screen.queryByTestId('find-loading')).toBeNull());      // home has answered
+        expect(screen.getByTestId('find-progress')).toHaveAttribute('data-active', 'false');
+        fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'jira' } });
+        expect(screen.getByTestId('find-loading')).toHaveTextContent('searching');
+        expect(screen.getByTestId('find-progress')).toHaveAttribute('data-active', 'true');
+        expect(screen.getByTestId('find-home')).toHaveAttribute('data-stale', 'true');     // the old answer is dimmed
+        expect(find).toHaveBeenCalledTimes(1);                                              // only the home ask so far
+    });
+
+    it('a column appears for every source at once and fills when its source answers', async () => {
+        const { find, answer, asked } = progressive();
+        await type('jira');                                    // the columns are there with no answer yet
+        await asked('jira');
+        for (const s of ['local', 'pkg', 'mcp-servers']) {
+            expect(find).toHaveBeenCalledWith('jira', 8, undefined, s);
+            expect(screen.getByTestId(`find-col-pending-${s}`)).toHaveTextContent('searching');
+            expect(screen.getByTestId(`find-col-${s}`)).toHaveAttribute('aria-busy', 'true');
+        }
+        expect(screen.queryByText('no match')).toBeNull();     // not yet known
+        await answer('jira', 'mcp-servers', only('mcp-servers'));
+        expect(screen.getByTestId('hit-mcp-servers:svc-1')).toBeInTheDocument();           // shown while the others wait
+        expect(screen.queryByTestId('find-col-pending-mcp-servers')).toBeNull();
+        expect(screen.getByTestId('find-col-pending-pkg')).toBeInTheDocument();
+        expect(screen.getByTestId('find-loading')).toHaveTextContent('1 of 3 sources answered');
+        await answer('jira', 'local', only('local'));
+        await answer('jira', 'pkg', only('pkg'));
+        expect(screen.getByTestId('hit-pkg:SetA')).toBeInTheDocument();
+        expect(screen.queryByTestId('find-loading')).toBeNull();
+        expect(screen.getByTestId('find-progress')).toHaveAttribute('data-active', 'false');
+    });
+
+    it('a source that fails says so in its own column; one that is unavailable loses its column', async () => {
+        const { ask, answer, asked } = progressive();
+        await type('jira');
+        await asked('jira');
+        await act(async () => { ask('jira', 'pkg').reject(new Error('boom')); });
+        expect(within(screen.getByTestId('find-col-pkg')).getByRole('alert')).toHaveTextContent('unavailable: boom');
+        await answer('jira', 'mcp-servers', { q: 'jira', per_source: [] });
+        expect(screen.queryByTestId('find-col-mcp-servers')).toBeNull();
+        await answer('jira', 'local', only('local'));
+        expect(screen.getByTestId('hit-local:jira-notes')).toBeInTheDocument();
+        expect(screen.queryByTestId('find-loading')).toBeNull();
+    });
+
+    it('keeps the last hits, dimmed, until the next answer, and drops a late answer to an earlier query', async () => {
+        const { answer, asked, findSources } = progressive();
+        await type('jira');
+        await asked('jira');
+        await answer('jira', 'local', only('local'));
+        expect(screen.getByTestId('find-col-hits-local')).toHaveAttribute('data-stale', 'false');
+        fireEvent.change(screen.getByTestId('find-input'), { target: { value: 'quip' } });
+        await asked('quip');
+        expect(screen.getByTestId('hit-local:jira-notes')).toBeInTheDocument();
+        expect(screen.getByTestId('find-col-hits-local')).toHaveAttribute('data-stale', 'true');
+        await answer('jira', 'pkg', only('pkg'));                                // late: for the query before
+        expect(screen.queryByTestId('hit-pkg:SetA')).toBeNull();
+        expect(screen.getByTestId('find-col-pending-pkg')).toBeInTheDocument();
+        await answer('quip', 'local', { q: 'quip', per_source: [{ source: 'local', name: 'Local', kind: 'folder', total: 0, hits: [] }] });
+        expect(screen.queryByTestId('hit-local:jira-notes')).toBeNull();
+        expect(within(screen.getByTestId('find-col-local')).getByText('no match')).toBeInTheDocument();
+        expect(findSources).toHaveBeenCalledTimes(1);                            // the source list is asked for once
+    });
+
+    it('falls back to one request when the source list cannot be had', async () => {
+        const find = jest.fn(async (q: string) => (q ? RESULTS : HOME));
+        const findSources = jest.fn(async () => { throw new Error('down'); });
+        render(<BenchFind model={{ find, findSources, lens: 'project' }} />);
+        await type('jira');
+        await waitFor(() => expect(screen.getByTestId('hit-local:jira-notes')).toBeInTheDocument());
+        expect(find).toHaveBeenCalledWith('jira', 8);
+    });
+
+    it('the panel hands the hook\'s findSources to the view, and the hook asks the API for one source', () => {
+        const fs = require('fs'); const path = require('path');
+        const read = (...p: string[]) => fs.readFileSync(path.join(__dirname, '..', '..', '..', ...p), 'utf8');
+        expect(read('components', 'Bench', 'BenchPanel.tsx')).toContain('findSources: bench.findSources');
+        const hook = read('hooks', 'useBench.ts');
+        expect(hook).toContain('fetchBenchFind(projectId, q, n, registriesOff, source)');
+        expect(hook).toContain('fetchBenchSources(projectId)');
+        expect(hook).toMatch(/\n\s+findSources,\n/);                            // returned from the hook
+        expect(read('apis', 'benchApi.ts')).toContain('`&source=${encodeURIComponent(source)}`');
+    });
+});
+
+// Reported 2026-12-25: the source headings looked like results (a kind mark
+// and a bold name, as every hit has), so they read as things to pick.
+describe('a source heading is a heading, not a result', () => {
+    it('each column has one heading, styled apart from the hits, and no hit is one', async () => {
+        setup();
+        await type('jira');
+        const heads = screen.getAllByRole('heading');
+        expect(heads.map(h => h.getAttribute('data-testid')))
+            .toEqual(['find-col-head-local', 'find-col-head-pkg', 'find-col-head-mcp-servers', 'find-col-head-dead']);
+        const head = screen.getByTestId('find-col-head-pkg');
+        expect(head).toHaveTextContent('Packages');
+        expect(head.style.background).not.toBe('');
+        // The rule under it is a var() border, which jsdom's style parser drops; the gap is checked instead.
+        expect(head.style.marginBottom).not.toBe('');
+        const name = within(head).getByText('Packages');
+        expect(name.style.textTransform).toBe('uppercase');
+        // Control: a hit's name is bold and not a heading.
+        const hitEl = screen.getByTestId('hit-pkg:SetA');
+        expect(within(hitEl).queryByRole('heading')).toBeNull();
+        expect(within(hitEl).getByText('SetA').style.textTransform).toBe('');
+        expect(head).not.toContainElement(hitEl);
+        // Nothing in a heading can be pressed.
+        expect(within(head).queryByRole('button')).toBeNull();
+    });
+});
+
+// Reported 2026-12-25: a skill install showed nothing until it returned (and
+// a second click started a second one); a server install changed one word.
+describe('an install says what it is doing while it runs', () => {
+    const deferred = () => {
+        let resolve!: (v: unknown) => void; let reject!: (e: unknown) => void;
+        const promise = new Promise<unknown>((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+    };
+
+    it('a skill install names the item and source, marks its row, and blocks a second install', async () => {
+        const d = deferred();
+        const install = jest.fn(() => d.promise);
+        setup({ install });
+        await type('jira');
+        expect(screen.queryByTestId('find-installing')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Install jira-notes on hand' }));
+        const strip = screen.getByTestId('find-installing');
+        expect(strip).toHaveTextContent('Installing jira-notes from Local');
+        expect(strip).toHaveTextContent("this project's skills");                       // where it lands
+        expect(screen.getByTestId('hit-installing-jira-notes')).toHaveTextContent('installing');
+        expect(screen.queryByRole('button', { name: 'Install jira-notes on hand' })).toBeNull();
+        // Another row cannot start one meanwhile.
+        const other = screen.getByRole('button', { name: 'Install SetB within reach' });
+        expect(other).toBeDisabled();
+        fireEvent.click(other);
+        expect(install).toHaveBeenCalledTimes(1);
+        await act(async () => { d.resolve({}); });
+        expect(screen.queryByTestId('find-installing')).toBeNull();
+        expect(screen.queryByTestId('hit-installing-jira-notes')).toBeNull();
+        expect(screen.getByRole('status')).toHaveAttribute('data-outcome', 'ok');
+        expect(screen.getByRole('status')).toHaveTextContent('jira-notes installed → on hand');
+    });
+
+    it('a failed install ends the indicator and is marked as a failure', async () => {
+        const d = deferred();
+        setup({ install: jest.fn(() => d.promise) });
+        await type('jira');
+        fireEvent.click(screen.getByRole('button', { name: 'Install jira-notes on hand' }));
+        expect(screen.getByTestId('find-installing')).toBeInTheDocument();
+        await act(async () => { d.reject(new Error('bench install failed: 500')); });
+        expect(screen.queryByTestId('find-installing')).toBeNull();
+        expect(screen.getByRole('status')).toHaveAttribute('data-outcome', 'failed');
+        expect(screen.getByRole('status')).toHaveTextContent('Could not install jira-notes: bench install failed: 500');
+        expect(screen.getByRole('button', { name: 'Install jira-notes on hand' })).toBeEnabled();   // can be tried again
+    });
+
+    it('a server install and an update say so too', async () => {
+        const d = deferred();
+        const installServer = jest.fn(() => d.promise as any);
+        setup({ installServer });
+        await type('jira');
+        fireEvent.click(screen.getByTestId('hit-install-svc-1'));
+        expect(screen.getByTestId('find-installing')).toHaveTextContent('Installing jira-mcp from MCP registry');
+        expect(screen.getByTestId('hit-install-svc-1')).toHaveTextContent('installing…');
+        await act(async () => { d.resolve({ server_name: 'jira_mcp', warnings: [] }); });
+        expect(screen.queryByTestId('find-installing')).toBeNull();
+    });
+
+    it('an update reads as an update', async () => {
+        const d = deferred();
+        setup({ install: jest.fn(() => d.promise) });
+        await screen.findByTestId('find-updates');
+        fireEvent.click(screen.getByRole('button', { name: 'Update alpha' }));
+        expect(screen.getByTestId('find-installing')).toHaveTextContent('Updating alpha from local');
+        expect(screen.getByRole('button', { name: 'Update alpha' })).toHaveTextContent('updating…');
+        await act(async () => { d.resolve({}); });
+        expect(screen.getByRole('status')).toHaveTextContent('alpha updated');
     });
 });
