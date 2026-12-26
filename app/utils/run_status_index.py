@@ -273,12 +273,14 @@ class RunStatusIndexCache:
 
     def __init__(self, runs_dir: str) -> None:
         self._runs_dir = runs_dir
-        # path -> (mtime, size, summary-or-None).  None records a file that
-        # could not be read or had no status, so a corrupt or undecryptable
-        # record is not re-attempted on every poll.
-        self._entries: Dict[str, Tuple[float, int, Optional[_Summary]]] = {}
+        # path -> (mtime_ns, size, summary-or-None, inode).  None records a
+        # file that could not be read or had no status, so a corrupt or
+        # undecryptable record is not re-attempted on every poll.  Every
+        # writer replaces a run file by rename, so the inode changes with
+        # every write and two writes inside one mtime tick still differ.
+        self._entries: Dict[str, Tuple[int, int, Optional[_Summary], int]] = {}
         # Directory mtime at the last scan, used as a cheap pre-gate.
-        self._dir_mtime: float = -1.0
+        self._dir_mtime: int = -1
         # Last computed index, returned when the pre-gate says nothing moved.
         self._index: Dict[str, Dict[str, int]] = {}
         self.built_at: float = 0.0
@@ -288,11 +290,16 @@ class RunStatusIndexCache:
         self._scan_lock = threading.Lock()
 
     def invalidate(self) -> None:
-        """Drop everything; the next ``get`` re-reads the directory."""
-        self._entries.clear()
-        self._index = {}
-        self._dir_mtime = -1.0
-        self.built_at = 0.0
+        """Make the next ``get`` look at every file again.
+
+        Only the directory pre-gate is dropped.  The per-file entries are
+        kept: a file whose stamp is unchanged is the file they were read
+        from, and a changed one is read again.  This used to drop every
+        entry, so each status, hold, ask or steer write made the next poll
+        decrypt and parse the project's whole run history (187 records,
+        75 MB, in one project of 2026-12-25), on whichever thread polled.
+        """
+        self._dir_mtime = -1
 
     def get(
         self, read_one: Callable[[str], Optional[Any]],
@@ -332,9 +339,9 @@ class RunStatusIndexCache:
         # only the negative is trusted -- unchanged means untouched -- and a
         # change falls through to per-file checks that read just what moved.
         try:
-            dir_mtime = os.stat(self._runs_dir).st_mtime
+            dir_mtime = os.stat(self._runs_dir).st_mtime_ns
         except OSError:
-            dir_mtime = -1.0
+            dir_mtime = -1
         if dir_mtime >= 0 and dir_mtime == self._dir_mtime:
             self.reads_last_scan = 0
             return self._index
@@ -349,7 +356,7 @@ class RunStatusIndexCache:
         except (FileNotFoundError, NotADirectoryError, PermissionError):
             self._entries.clear()
             self._index = {}
-            self._dir_mtime = -1.0
+            self._dir_mtime = -1
             self.built_at = time.time()
             self.reads_last_scan = 0
             return {}
@@ -361,11 +368,11 @@ class RunStatusIndexCache:
             seen.add(path)
             try:
                 st = entry.stat()
-                sig = (st.st_mtime, st.st_size)
+                sig = (st.st_mtime_ns, st.st_size, st.st_ino)
             except OSError:
                 continue
             cached = self._entries.get(path)
-            if cached is not None and (cached[0], cached[1]) == sig:
+            if cached is not None and (cached[0], cached[1], cached[3]) == sig:
                 continue
             # Changed or new: read this ONE file.
             reads += 1
@@ -376,6 +383,7 @@ class RunStatusIndexCache:
             self._entries[path] = (
                 sig[0], sig[1],
                 summarize_run(record) if record is not None else None,
+                sig[2],
             )
 
         # Forget deleted runs, so a purged history does not linger as
@@ -387,7 +395,7 @@ class RunStatusIndexCache:
         self.built_at = time.time()
         self.reads_last_scan = reads
         self._index = count_summaries(
-            s for (_m, _s, s) in self._entries.values() if s is not None
+            e[2] for e in self._entries.values() if e[2] is not None
         )
         return self._index
 
@@ -415,11 +423,10 @@ def invalidate_for(runs_dir: str) -> None:
     Called by status writers.  A no-op for a directory nothing has polled,
     so writers can call it unconditionally.
 
-    Still needed despite per-file mtime checking: a status change rewrites a
-    run in place via temp+rename, and while that does move the file's own
-    mtime, an explicit drop makes the invalidation intent legible at the
-    write site rather than relying on filesystem timestamp granularity --
-    two writes inside one mtime tick would otherwise be indistinguishable.
+    It drops only the directory pre-gate (see ``RunStatusIndexCache.
+    invalidate``), so the next poll stats every file and reads the ones
+    that changed: a status write replaces its file by rename, which gives
+    it a new inode even inside one mtime tick.
     """
     cache = _CACHES.get(runs_dir)
     if cache is not None:

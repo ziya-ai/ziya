@@ -329,13 +329,37 @@ class TestPerFileCache:
         assert cache.get(_reader)["c1"] == {"done": 1}
         assert cache.reads_last_scan == 1
 
-    def test_invalidate_forces_a_full_reread(self, runs_dir):
+    def test_invalidate_rescans_but_reads_only_what_changed(self, runs_dir):
+        """Stall log of 2026-12-25: invalidate dropped every entry, so each
+        status, hold, ask or steer write made the next poll decrypt and
+        parse the whole run history (187 records, 75 MB in one project)."""
+        for i in range(20):
+            _write(runs_dir, f"r{i}", "done")
+        cache = RunStatusIndexCache(str(runs_dir))
+        cache.get(_reader)
+        assert cache.reads_last_scan == 20                   # control: cold
+        cache.invalidate()
+        cache.get(_reader)
+        assert cache.reads_last_scan == 0
+        _write(runs_dir, "r3", "held")
+        cache.invalidate()
+        assert cache.get(_reader)["c1"] == {"done": 19, "held": 1}
+        assert cache.reads_last_scan == 1
+
+    def test_a_rewrite_inside_one_mtime_tick_is_still_read(self, runs_dir):
+        """Why invalidate may keep the entries: every writer replaces a run
+        file by rename, so a rewrite has a new inode even when its mtime
+        and size are the old ones."""
         _write(runs_dir, "r1", "done")
         cache = RunStatusIndexCache(str(runs_dir))
         cache.get(_reader)
+        before = os.stat(runs_dir / "r1.json")
+        _write(runs_dir, "r1", "held")                     # same length: "done"/"held"
+        os.utime(runs_dir / "r1.json", ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = os.stat(runs_dir / "r1.json")
+        assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
         cache.invalidate()
-        cache.get(_reader)
-        assert cache.reads_last_scan == 1
+        assert cache.get(_reader)["c1"] == {"held": 1}
 
     def test_built_at_is_stamped(self, runs_dir):
         _write(runs_dir, "r1", "done")
@@ -576,10 +600,12 @@ class TestSharedRegistry:
 
     def test_invalidate_for_reaches_the_shared_cache(self, runs_dir):
         _write(runs_dir, "r1", "running")
+        _write(runs_dir, "r2", "done")
         cache_for(str(runs_dir)).get(_reader)
+        _write(runs_dir, "r1", "held")
         invalidate_for(str(runs_dir))
-        cache_for(str(runs_dir)).get(_reader)
-        assert cache_for(str(runs_dir)).reads_last_scan == 1
+        assert cache_for(str(runs_dir)).get(_reader)["c1"] == {"held": 1, "done": 1}
+        assert cache_for(str(runs_dir)).reads_last_scan == 1      # r1 only
 
     def test_invalidate_for_an_unknown_dir_is_a_noop(self, tmp_path):
         """Writers call this unconditionally, including for projects nothing
