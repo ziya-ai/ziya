@@ -2409,7 +2409,7 @@ Rules of thumb:
     {
         'id': 'orbit_views',
         'visibility': MODEL_DISCOVERABLE,
-        'catalog_description': 'Render orbital geometry on a 3D globe: objects from TLEs (SGP4), orbital elements or presets (GEO slot, GPS, Molniya, sun-synchronous), Walker constellations, the Moon and Lagrange points; orbits, ground tracks, coverage footprints, links with range and light time, H3 cells with capacity-limited assignment, and a time slider',
+        'catalog_description': 'Orbital geometry on a 3D globe: objects from TLEs (SGP4), elements or presets (GEO slot, GPS, Molniya, sun-synchronous), Walker constellations, the Moon, Lagrange points; orbits, ground tracks, coverage footprints, links with range, light time, H3 cells with capacity-limited assignment, a time slider',
         'name': 'Orbits, Coverage & Links (3D globe)',
         'description': 'Draw anything in or near Earth orbit on a draggable globe: satellites from TLEs or elements, constellations, the Moon and Lagrange points, with orbits, ground tracks, coverage circles, links and hexagon cells',
         'keywords': ['satellite', 'satellites', 'orbit', 'orbits', 'tle', 'two-line element',
