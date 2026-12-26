@@ -56,8 +56,30 @@ def _ts() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _load_redactor():
+    """app/shadow/redaction.py's Redactor, loaded by file path: this wrapper
+    runs with the standard library only and ``app`` may not be importable.
+    That module imports nothing from ``app`` at its top level.  None when it
+    cannot be loaded; the journal is then written as before."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "shadow", "redaction.py")
+        spec = importlib.util.spec_from_file_location("_ziya_job_redaction", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.Redactor()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class _Journal:
-    """Append-only JSONL with the shadow record shape and size rotation."""
+    """Append-only JSONL with the shadow record shape and size rotation.
+
+    Credentials in the command and its output are redacted (strict form, see
+    app/shadow/redaction.py): the journal is what ``job_read`` hands the
+    model.  One redactor per journal, so a private key split across output
+    chunks is removed whole."""
 
     def __init__(self, job_dir: str):
         self.job_dir = job_dir
@@ -70,6 +92,15 @@ class _Journal:
         self._rotations = 0
         open(self.path, "a").close()
         os.chmod(self.path, 0o600)
+        self._redactor = _load_redactor()
+
+    def _redact(self, text: str) -> str:
+        if self._redactor is None:
+            return text
+        try:
+            return self._redactor.redact(text, strict=True)
+        except Exception:  # noqa: BLE001 -- never lose output to the redactor
+            return text
 
     def append(self, rec: dict) -> int:
         with self._lock:
@@ -94,10 +125,10 @@ class _Journal:
             return self._seq
 
     def cmd(self, text: str) -> int:
-        return self.append({"t": "cmd", "text": text})
+        return self.append({"t": "cmd", "text": self._redact(text)})
 
     def output(self, text: str, cmd_seq: int, stream: str = "stdout") -> None:
-        data = text.encode("utf-8", errors="replace")
+        data = self._redact(text).encode("utf-8", errors="replace")
         for i in range(0, len(data), OUTPUT_CHUNK_BYTES):
             chunk = data[i:i + OUTPUT_CHUNK_BYTES]
             self.append({"t": "output", "cmd_seq": cmd_seq, "stream": stream,

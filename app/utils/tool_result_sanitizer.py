@@ -61,6 +61,29 @@ def sanitize_for_context(result_text: str, tool_name: str = '', args: dict | Non
     return _cap_size(normalize_for_context(result_text, tool_name, args), tool_name)
 
 
+# Tools whose output is the content of a project file.  The model edits
+# those files against that text, so it is not redacted.
+_NO_REDACT_TOOLS = frozenset({
+    'file_read', 'file_search', 'file_list', 'show_document', 'context_add_file',
+    'ast_get_tree', 'ast_search', 'ast_references',
+    'pdf_read_pages', 'pdf_search', 'pdf_outline', 'tool_result_read',
+})
+
+
+def _redact_credentials(text: str, tool_name: str) -> str:
+    """``text`` without the credentials app/shadow/redaction.py recognises
+    (strict form).  A command's output (``env``, ``pip config list``, ``curl
+    -v``) otherwise put them in the transcript and the retained-result
+    store.  Never raises."""
+    if not isinstance(text, str) or not text or _base_tool_name(tool_name) in _NO_REDACT_TOOLS:
+        return text
+    try:
+        from app.shadow.redaction import redact_text
+        return redact_text(text, strict=True)
+    except Exception:  # noqa: BLE001 -- a redactor fault must not lose the result
+        return text
+
+
 def normalize_for_context(result_text: str, tool_name: str = '', args: dict | None = None) -> str:
     """Sanitize a tool result for inclusion in conversation context.
 
@@ -75,6 +98,7 @@ def normalize_for_context(result_text: str, tool_name: str = '', args: dict | No
         tool_name: Normalized tool name.
         args: Tool arguments (passed to plugin filters for context).
     """
+    result_text = _redact_credentials(result_text, tool_name)
     if not result_text or len(result_text) < 200:
         return result_text
 

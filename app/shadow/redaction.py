@@ -58,6 +58,20 @@ _PEM_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 # ``ssh -p2222`` survives).  Command lines only.
 _CLI_P_RE = re.compile(r"(?<!\S)-p(?![0-9]+(?!\S))(\S+)")
 
+# ``strict``: for text a model reads (tool results, job journals).  A value
+# after ``password=`` / ``token:`` is redacted only when it looks like a
+# credential: one run of key characters with a letter and a digit, not a
+# dotted name.  Program text a tool printed (``password = request.form.get
+# ("x")``, ``api_key=self.api_key``) is kept, so it still matches its file.
+_CRED_CHARS_RE = re.compile(r"[A-Za-z0-9+/=_.~-]+")
+_DOTTED_NAME_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+
+
+def _credential_like(value: str) -> bool:
+    v = value.strip("\"'").rstrip(",;")
+    return bool(_CRED_CHARS_RE.fullmatch(v) and re.search(r"[A-Za-z]", v)
+                and re.search(r"\d", v) and not _DOTTED_NAME_RE.fullmatch(v))
+
 
 # --- user-supplied patterns (per session / shareable) --------------------------
 #
@@ -150,7 +164,7 @@ class Redactor:
         self._in_pem = False
         self._extra: List[Tuple[str, re.Pattern]] = list(extra or [])
 
-    def redact(self, text: str, *, command: bool = False) -> str:
+    def redact(self, text: str, *, command: bool = False, strict: bool = False) -> str:
         if not text:
             return text
         text = self._pem_state(text)
@@ -159,7 +173,11 @@ class Redactor:
         for kind, rx in self._extra:
             text = rx.sub(REDACTED.format(kind=kind), text)
         text = _BEARER_RE.sub(lambda m: m.group(1) + REDACTED.format(kind="bearer"), text)
-        text = _KV_RE.sub(lambda m: m.group(1) + m.group(2) + REDACTED.format(kind="value"), text)
+        def _kv(m: re.Match) -> str:
+            if strict and not _credential_like(m.group(3)):
+                return m.group(0)
+            return m.group(1) + m.group(2) + REDACTED.format(kind="value")
+        text = _KV_RE.sub(_kv, text)
         if command:
             text = _CLI_P_RE.sub("-p" + REDACTED.format(kind="cli-password"), text)
         return text
@@ -179,9 +197,9 @@ class Redactor:
         return text
 
 
-def redact_text(text: str, *, command: bool = False) -> str:
+def redact_text(text: str, *, command: bool = False, strict: bool = False) -> str:
     """Stateless convenience for one-off strings (labels, argv tokens)."""
-    return Redactor().redact(text, command=command)
+    return Redactor().redact(text, command=command, strict=strict)
 
 
 def redact_argv(argv: List[str]) -> List[str]:
