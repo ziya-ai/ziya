@@ -41,6 +41,7 @@ from typing import Iterable, List, Optional, Tuple
 TARGET_MODULES = (
     "app.memory",
     "app.memory.extractor",
+    "app.memory.extraction_cursor",     # stamps updated_at into the sandbox store (9bd92531)
     "app.memory.lifecycle",
     "app.memory.feedback",
     "app.memory.maintenance",

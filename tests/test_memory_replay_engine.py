@@ -98,6 +98,10 @@ def env(tmp_path, monkeypatch):
     import app.utils.encryption as enc
     monkeypatch.setattr(enc, "_encryptor", FakeEnc())
     monkeypatch.setenv("ZIYA_ENABLE_MEMORY", "true")
+    # The sandbox sizes its embedding cache from ZIYA_EMBEDDING_DIM (default
+    # 256); FakeProvider makes 1024-dim vectors.  Unset, every vector was
+    # refused by the cache and the lifecycle pass ran without embeddings.
+    monkeypatch.setenv("ZIYA_EMBEDDING_DIM", str(FakeProvider.dim))
     home = Path(os.environ["ZIYA_HOME"])
     (home / "memory").mkdir(parents=True, exist_ok=True)
     (home / "memory" / "memories.json").write_bytes(b"REAL-STORE-BYTES")
@@ -168,13 +172,31 @@ def test_sandbox_redirects_seams_and_replayed_events_reach_sandbox_proposals(env
     assert not (env["home"] / "memory" / "activity_counter.json").exists()
     mem, props = _sb_store(env, "seam")
     contents = [p["content"] for p in props.list_all()]
-    assert any("Export Administration" in c for c in contents)       # propose event -> sandbox
+    assert any("service level agreement" in c for c in contents)       # propose event -> sandbox
     assert any(p.get("layer") == "reference" for p in props.list_all())  # extract event -> sandbox
     assert (env["tmp"] / "runs" / "seam" / "home" / "memory" / "domain_clocks.json").exists()
     # the proposal carries the conversation and project the event came from
-    kp = [p for p in props.list_all() if "Export" in p["content"]][0]
+    kp = [p for p in props.list_all() if "service level agreement" in p["content"]][0]
     assert kp["conversation_id"] == "c-prop"
     assert kp["scope"]["project_paths"] == ["/w/ProjB-x"]
+
+
+def test_sandbox_redirects_a_module_bound_before_paths_was_reloaded(env):
+    """tests/test_cli_chat_bridge_storage.py reloads app.utils.paths.  A memory
+    module imported before that keeps the earlier get_ziya_home; the sandbox
+    matched bindings by identity with the current one, so system_jobs wrote
+    system_jobs.tmp into the real home and every engine run ended in
+    SandboxViolation (11 tests, only in a full-suite run)."""
+    import importlib
+    import app.agents.system_jobs as sj
+    import app.utils.paths as paths
+    importlib.reload(paths)
+    assert sj.get_ziya_home is not paths.get_ziya_home          # the stale binding is real
+    out = run(cfg(env, "stale", [ev_propose(T0, "EAR is a regulation."),
+                                 ev_propose(T0 + 40 * MIN, "ITAR is a regulation too.")]))
+    assert out["status"] == "done"
+    assert not (env["home"] / "system_jobs.json").exists()
+    assert (env["tmp"] / "runs" / "stale" / "home" / "system_jobs.json").exists()
 
 
 def test_write_guard_refuses_and_aborts(env):
@@ -409,6 +431,36 @@ def test_hard_delete_attribution_baseline_style(env, tmp_path):
     texts = attribution.EncLog.read(tmp_path / "texts.enc")
     assert {t["id"] for t in texts if t["kind"] == "lost"} == {m.id for m in ms}
     assert b"memory 0" not in (tmp_path / "texts.enc").read_bytes()
+
+
+def test_cleanup_archive_on_a_worker_thread_is_attributed_to_cleanup(env, tmp_path):
+    """cleanup_corpus archives through asyncio.to_thread, so its frame is not
+    on the writing stack; the reason it hands _archive_memory decides."""
+    from app.memory.organizer import _archive_memory
+    from app.storage.memory import MemoryStorage
+    from app.storage.proposals import ProposalsStore
+    from app.models.memory import Memory
+    clock = simclock.SimClock(T0)
+    with S.Sandbox(tmp_path / "h", real_home=env["home"]) as sb:
+        store = sb.stores["memory"]
+        att = attribution.Attribution(tmp_path, clock)
+        att.seed([])
+        att.install(MemoryStorage, ProposalsStore)
+        try:
+            ms = [Memory(content=f"memory {i}") for i in range(3)]
+            for m in ms:
+                store.save(m)
+
+            async def go():
+                await asyncio.to_thread(_archive_memory, store, ms[0].id, "cleanup: junk")
+                await asyncio.to_thread(_archive_memory, store, ms[1].id, f"cleanup_merged_into:{ms[2].id}")
+                await asyncio.to_thread(_archive_memory, store, ms[2].id, "superseded")
+            asyncio.run(go())
+        finally:
+            att.uninstall()
+    rows = [json.loads(l) for l in open(tmp_path / "transitions.jsonl")]
+    losses = {r["id"]: r["cause"] for r in rows if r["to"] == "archived"}
+    assert losses == {ms[0].id: "cleanup_remove", ms[1].id: "cleanup_merge", ms[2].id: "organize"}
 
 
 # ------------------------------------------------------------------- resume

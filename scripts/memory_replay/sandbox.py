@@ -108,6 +108,16 @@ def hash_tree(root: Path) -> Dict[str, str]:
     return out
 
 
+def _is_paths_fn(obj: Any, name: str) -> bool:
+    """``obj`` is app.utils.paths' own function ``name``: the current one or
+    one from before the module was reloaded.  A memory module imported before
+    an ``importlib.reload(app.utils.paths)`` keeps the earlier function, and
+    an identity test against the current one left that module (system_jobs)
+    writing the real home."""
+    return (callable(obj) and getattr(obj, "__module__", None) == "app.utils.paths"
+            and getattr(obj, "__name__", None) == name)
+
+
 # -- write guard ------------------------------------------------------------
 
 class _Guard:
@@ -278,7 +288,8 @@ class Sandbox:
         get_ziya_home.__replay_redirect__ = True
         self._set(paths, "get_ziya_home", get_ziya_home)
         for name, mod in list(sys.modules.items()):
-            if mod is not None and _redirected(name) and getattr(mod, "get_ziya_home", None) is orig:
+            if mod is not None and _redirected(name) and _is_paths_fn(getattr(mod, "get_ziya_home", None),
+                                                                      "get_ziya_home"):
                 self._set(mod, "get_ziya_home", get_ziya_home)
 
         # get_memory_dir builds on paths.get_ziya_home, whose caller is then
@@ -297,7 +308,8 @@ class Sandbox:
 
         self._set(paths, "get_memory_dir", get_memory_dir)
         for name, mod in list(sys.modules.items()):
-            if mod is not None and _redirected(name) and getattr(mod, "get_memory_dir", None) is orig_mem:
+            if mod is not None and _redirected(name) and _is_paths_fn(getattr(mod, "get_memory_dir", None),
+                                                                      "get_memory_dir"):
                 self._set(mod, "get_memory_dir", get_memory_dir)
 
         # Explicit singletons -> sandbox instances.
@@ -352,10 +364,14 @@ class Sandbox:
         self._set(bt, "is_builtin_category_enabled",
                   lambda cat, *a, **k: True if cat == "memory" else orig_enabled(cat, *a, **k))
 
+        # Refusals belong to one sandbox.  Reset them for an unguarded one
+        # too: left over from an earlier sandbox in the process, they made
+        # assert_memory_unchanged attribute another process's write to this
+        # replay (SandboxViolation where ExternalStoreChange was due).
+        _Guard.violations = []
         if self.guard:
             _install_hook()
             _Guard.real_home = str(self.real_home)
-            _Guard.violations = []
             _Guard.active = True
         return self
 

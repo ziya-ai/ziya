@@ -13,8 +13,11 @@ delete).  Every creation and status change is logged, so the active set at
 any simulated time can be rebuilt from this file alone.  ``cause`` comes from
 the call stack:
 
-    cleanup_merge   cleanup_corpus frame whose ``absorb_id`` is this memory
-    cleanup_remove  any other cleanup_corpus frame
+    cleanup_merge   cleanup_corpus frame whose ``absorb_id`` is this memory,
+                    or organizer._archive_memory with a ``cleanup_merged_into:``
+                    reason
+    cleanup_remove  any other cleanup_corpus frame, or _archive_memory with
+                    any other ``cleanup`` reason
     repair          repair_mindmap on the stack
     rem             app.memory.rem
     lifecycle       app.memory.lifecycle (promotion creates; decay)
@@ -89,6 +92,17 @@ def classify(mid: str, lost: bool) -> Tuple[str, str]:
             mod = fi.frame.f_globals.get("__name__", "")
             if not caller and mod.startswith("app.") and mod != "app.storage.memory":
                 caller = f"{mod}:{fi.function}"
+            # cleanup_corpus archives through asyncio.to_thread (46bdd937), so
+            # its own frame is not on the writing thread's stack; the reason
+            # it passed to _archive_memory is.
+            if fi.function == "_archive_memory" and mod == "app.memory.organizer":
+                reason = str(fi.frame.f_locals.get("reason") or "")
+                if reason.startswith("cleanup_merged_into:"):
+                    cause = "cleanup_merge"
+                    break
+                if reason.startswith("cleanup"):
+                    cause = "cleanup_remove"
+                    break
             if fi.function == "cleanup_corpus":
                 cause = "cleanup_merge" if fi.frame.f_locals.get("absorb_id") == mid else "cleanup_remove"
                 break
