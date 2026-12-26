@@ -344,6 +344,27 @@ class TestApplyTemplateToExistingProject:
             json={"templateId": "does-not-exist"},
         )
         assert r.status_code == 404
+        # The route's own answer: a missing route is a 404 too ("Not Found").
+        assert r.json()["detail"] == "Template not found"
+        raw = json.loads((ziya_home / "projects" / pid / "project.json").read_text())
+        assert raw["settings"].get("templateId") is None
+
+    def test_unknown_project_is_404(self, client):
+        r = client.post("/api/v1/projects/no-such-project/apply-template",
+                        json={"templateId": "software_development"})
+        assert r.status_code == 404
+        assert r.json()["detail"] == "Project not found"
+
+    def test_applied_settings_are_persisted(self, client, ziya_home):
+        pid = _make_project(ziya_home, "legacy3", "/tmp/legacy3", settings={
+            "defaultContextIds": ["ctx-1"], "defaultSkillIds": [],
+        })
+        client.post(f"/api/v1/projects/{pid}/apply-template",
+                    json={"templateId": "software_development"})
+        raw = json.loads((ziya_home / "projects" / pid / "project.json").read_text())
+        assert raw["settings"]["templateId"] == "software_development"
+        assert CONT_DOCS_ID in raw["settings"]["defaultSkillIds"]
+        assert raw["settings"]["defaultContextIds"] == ["ctx-1"]
 
 
 # ── 7. Snapshot round trip ───────────────────────────────────────────────

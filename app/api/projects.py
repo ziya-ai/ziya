@@ -52,6 +52,10 @@ class SetDefaultTemplateRequest(BaseModel):
     templateId: Optional[str] = None
 
 
+class ApplyTemplateRequest(BaseModel):
+    templateId: str
+
+
 class SnapshotTemplateRequest(BaseModel):
     """Save an existing project's settings as a reusable template.
 
@@ -383,6 +387,37 @@ def delete_project(project_id: str):
     if not storage.delete(project_id):
         raise HTTPException(status_code=404, detail="Project not found")
     return {"deleted": True, "id": project_id}
+
+
+@router.post("/{project_id}/apply-template", response_model=Project)
+def apply_template_to_project(project_id: str, data: ApplyTemplateRequest):
+    """Apply a template to an existing project, on request.
+
+    The same stamp project creation uses (project_templates.apply_template):
+    the template's skill and context ids are added to the project's own,
+    its other templatable settings replace the project's, and ``templateId``
+    records which template was applied.  Nothing applies a template to an
+    existing project unasked; a project created before templates keeps its
+    settings until this is called.
+    """
+    storage = get_project_storage()
+    project = storage.get(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    from ..models.project import ProjectSettings
+    from ..utils.project_templates import apply_template
+    from ..utils.template_store import get_template
+
+    template = get_template(data.templateId)
+    if template is None:
+        raise HTTPException(status_code=404, detail="Template not found")
+    stamped = apply_template(project.settings.model_dump(), template)
+    updated = storage.update(
+        project_id, ProjectUpdate(settings=ProjectSettings(**stamped)))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return updated
 
 
 @router.post("/{project_id}/save-as-template")
