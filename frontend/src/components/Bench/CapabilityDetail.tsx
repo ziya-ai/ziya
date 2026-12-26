@@ -14,7 +14,7 @@
  * (offered only when the detail says the skill is editable: custom skills;
  * a SKILL.md is edited on disk, "copy path" stands in).  Fetches nothing.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import type { BenchItemDetail, BenchItemView, ReauthorizeResult, ReauthorizeVerdict, ToolDetail } from '../../hooks/useBench';
 import type { Layer, PlacementState } from '../../utils/activation';
 import { useBenchActions } from './BenchActions';
@@ -23,6 +23,7 @@ import { VIA_TEXT } from './LensStrip';
 import { DeltaChip } from './DeltaChip';
 import { KindMark } from './KindMark';
 import { SkillDraft, SkillEditor } from './SkillEditor';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
 const LAYER_LABEL: Record<Layer, string> = { user: 'me', project: 'project', conversation: 'this chat' };
 const LAYERS: Layer[] = ['user', 'project', 'conversation'];
@@ -56,6 +57,28 @@ const border = '1px solid var(--mockup-border, rgba(127,127,127,0.35))';
 const linkBtn: React.CSSProperties = { border: 'none', background: 'none', color: 'inherit', cursor: 'pointer',
                                        textDecoration: 'underline', padding: 0, fontSize: 10 };
 const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : `${n}`);
+
+// MarkdownRenderer is its own chunk (ConsentPanel loads it the same way).
+const Markdown = lazyWithRetry(() => import('../MarkdownRenderer'));
+
+/** Shows ``plain`` in place of children that fail to render. */
+class PlainOnError extends React.Component<{ plain: React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() { return { failed: true }; }
+    render() { return this.state.failed ? this.props.plain : this.props.children; }
+}
+
+/** An item's description as markdown; the plain text stands in while the
+ *  renderer loads, and stays if it cannot load or render. */
+const Description: React.FC<{ text: string }> = ({ text }) => (
+    <div data-testid="detail-description" style={{ opacity: 0.8, marginTop: 6 }}>
+        <PlainOnError plain={text}>
+            <Suspense fallback={text}>
+                <Markdown markdown={text} enableCodeApply={false} />
+            </Suspense>
+        </PlainOnError>
+    </div>
+);
 
 /** Rows for the tool table; a server reporting names only still lists them. */
 export function toolRows(d: BenchItemDetail): ToolDetail[] {
@@ -225,7 +248,7 @@ export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ item, onClos
                     )}
                 </section>
             )}
-            {d?.description && <div style={{ opacity: 0.8, marginTop: 6 }}>{d.description}</div>}
+            {d?.description && <Description text={d.description} />}
 
             {item.kind === 'mcp' && updates && !d?.builtin && onUpdatePolicy && (
                 <section data-testid="detail-updates">
