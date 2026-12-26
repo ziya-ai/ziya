@@ -1,5 +1,6 @@
 {
-  "description": "Test case for CSS padding property incorrectly marked as already applied using real file",
-  "target_file": "frontend/src/components/MarkdownRenderer.tsx",
-  "expected_to_fail": true
+    "description": "Test case for CSS padding property incorrectly marked as already applied using real file",
+    "target_file": "frontend/src/components/MarkdownRenderer.tsx",
+    "expect_error": true,
+    "expect_error_reason": "The hunk removes a line the file does not have; applying it overwrote three unrelated lines. It must be refused."
 }

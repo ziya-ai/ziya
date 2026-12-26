@@ -1,4 +1,6 @@
 {
     "target_file": "test.py",
-    "description": "Test case: simple_three_hunk_insert"
+    "description": "Test case: simple_three_hunk_insert",
+    "expect_error": true,
+    "expect_error_reason": "The diff does not fit the file (see CHANGELOG 2026-12-26): the applier must refuse it and leave the file unchanged."
 }

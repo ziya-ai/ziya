@@ -61,6 +61,24 @@ def _diff_has_indentation_changes(git_diff: str) -> bool:
     
     return False
 
+
+def _partial_changes_file(file_path: str, partial_content) -> bool:
+    """Whether a partial result from the difflib stage differs from the file.
+
+    The applier reports "partial" whenever a hunk fails, also when every hunk
+    failed and its partial content is the file as it was.  Writing that and
+    setting changes_written reported a change where none was made.
+    """
+    if not partial_content:
+        return False
+    try:
+        with open(file_path, "r", encoding="utf-8", newline="") as fh:
+            current = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return True
+    return current.replace("\r\n", "\n") != str(partial_content).replace("\r\n", "\n")
+
+
 def _run_language_validation(pipeline: "DiffPipeline", file_path: str, original_content: str) -> None:
     """
     Run post-patch language-level validation against ``file_path``.
@@ -1090,6 +1108,8 @@ def apply_patch_directly(pipeline: DiffPipeline, user_codebase_dir: str, git_dif
     patch_command.extend(['--verbose', '-i', '-'])
     
     try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            pre_patch_lines = f.read().splitlines()
         with preserved_line_endings(pipeline.file_path):
             patch_result = subprocess.run(
                 patch_command,
@@ -1147,6 +1167,29 @@ def apply_patch_directly(pipeline: DiffPipeline, user_codebase_dir: str, git_dif
                 )
             return False
         
+        # A hunk applied "with fuzz" over a removal line deleted a file line
+        # patch never compared with it (see patch_fuzz_guard).  The file is
+        # put back and every hunk goes to the later stages, which match
+        # removals by content.
+        from ..application.patch_fuzz_guard import unverified_fuzz_removals
+        unsafe_fuzz = unverified_fuzz_removals(git_diff, patch_status, pre_patch_lines)
+        if unsafe_fuzz:
+            logger.warning(
+                f"Patch applied hunk(s) {unsafe_fuzz} with fuzz over a removal line that "
+                f"does not match the file line it deleted - discarding the system patch result")
+            if backup_path and os.path.exists(backup_path):
+                shutil.copy2(backup_path, file_path)
+                os.remove(backup_path)
+                logger.info("Restored original file from backup after unverified fuzz")
+            for hunk_id in pipeline.result.hunks:
+                pipeline.update_hunk_status(
+                    hunk_id=hunk_id,
+                    stage=PipelineStage.SYSTEM_PATCH,
+                    status=HunkStatus.FAILED,
+                    error_details={"error": "fuzz_unverified_removal", "hunks": unsafe_fuzz}
+                )
+            return False
+
         # Update hunk statuses
         any_hunk_succeeded = False
         for hunk_id, status_info in patch_status.items():
@@ -2716,7 +2759,11 @@ def run_difflib_stage(pipeline: DiffPipeline, file_path: str, git_diff: str, ori
                 
             except Exception as e:
                 # Check if this is a partial success case
-                error_details = e.args[1] if len(e.args) > 1 and isinstance(e.args[1], dict) else {}
+                # PatchApplicationError keeps its payload in .details and passes
+                # only the message to Exception, so e.args never holds it.
+                error_details = getattr(e, 'details', None)
+                if not isinstance(error_details, dict):
+                    error_details = e.args[1] if len(e.args) > 1 and isinstance(e.args[1], dict) else {}
                 
                 if hasattr(e, 'details') and getattr(e, 'details', {}).get("type") == "already_applied":
                     # If hybrid mode says already applied, trust it
@@ -2729,7 +2776,8 @@ def run_difflib_stage(pipeline: DiffPipeline, file_path: str, git_diff: str, ori
                                 status=HunkStatus.ALREADY_APPLIED
                             )
                     return False
-                elif error_details.get("status") == "partial":
+                elif error_details.get("status") == "partial" and _partial_changes_file(
+                        file_path, error_details.get("partial_content")):
                     # Partial success - some hunks applied, write the changes
                     logger.info(f"Partial success in hybrid mode: {len(error_details.get('failures', []))} hunks failed")
                     

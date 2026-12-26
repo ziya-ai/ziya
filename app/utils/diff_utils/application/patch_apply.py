@@ -6,6 +6,7 @@ from ..core.exceptions import PatchApplicationError
 from ..core.config import get_max_offset, get_confidence_threshold
 from ..core.utils import clamp
 from ..parsing.diff_parser import parse_unified_diff_exact_plus
+from .phantom_context import reconcile_phantom_blank_context
 from ..validation.validators import normalize_line_for_comparison
 from ..validation.duplicate_detector import verify_no_duplicates
 from .fuzzy_match import find_best_chunk_position
@@ -132,6 +133,35 @@ def _added_block_already_present(
             return False
         search_from = found_at + 1
     return True
+
+def _removed_lines_missing_near(
+    file_lines: List[str],
+    removed_lines: List[str],
+    position: int,
+    before: int = 20,
+    after: int = 60,
+) -> List[str]:
+    """
+    The hunk's removed lines that occur nowhere in the file around
+    ``position`` (whitespace-normalized; blank lines are not counted).
+
+    The window is the one apply_surgical_changes_by_content searches.  Used
+    where a hunk was placed by fuzzy match with mismatching context and
+    neither surgical nor content-based application found anything to remove:
+    a removed line that is absent means the hunk does not describe this part
+    of the file, so writing its new block over the slice would destroy lines
+    the diff never mentions.
+    """
+    start = max(0, position - before)
+    end = min(len(file_lines), position + after)
+    present = {normalize_line_for_comparison(line) for line in file_lines[start:end]}
+    missing = []
+    for line in removed_lines or []:
+        norm = normalize_line_for_comparison(line)
+        if norm and norm not in present:
+            missing.append(line)
+    return missing
+
 
 def _expected_new_block_present(
     file_lines: List[str],
@@ -482,15 +512,40 @@ def _apply_changes_by_structure(original_lines: List[str], hunk: Dict[str, Any],
         lead_rm = [l[1:] for l in raw[:ctx_positions[0]] if l.startswith('-')]
         trail_rm = [l[1:] for l in raw[ctx_positions[-1] + 1:] if l.startswith('-')]
 
+        # Blank file lines may sit between an edge removal run and its anchor
+        # when the diff left them out of its old side (-comment directly
+        # above the context "def f():", where the file has a blank line
+        # between the two).  They are taken into the region only when the
+        # hunk's additions at that edge hold as many blank lines, so the new
+        # side still accounts for every line dropped (the rule the gaps
+        # between anchors follow below).  Without this the rebuild bailed and
+        # the caller flattened every added line of the hunk to the first
+        # removal (multi_chunk_changes: the additions that belong below
+        # line_1 landed above the def).
+        first_ctx = next((i for i, a in enumerate(flags) if not a), len(flags))
+        last_ctx = max((i for i, a in enumerate(flags) if not a), default=-1)
+        lead_blank_adds = sum(1 for l in new_lines[:first_ctx] if not l.strip())
+        trail_blank_adds = sum(1 for l in new_lines[last_ctx + 1:] if not l.strip())
+
+        def _blank(lines: List[str]) -> bool:
+            return all(not l.strip() for l in lines)
+
         if trail_rm:
-            if _matches(original_lines[region_end:region_end + len(trail_rm)], trail_rm):
-                region_end += len(trail_rm)
+            for skipped in range(trail_blank_adds + 1):
+                lo = region_end + skipped
+                if _blank(original_lines[region_end:lo]) and \
+                        _matches(original_lines[lo:lo + len(trail_rm)], trail_rm):
+                    region_end = lo + len(trail_rm)
+                    break
             else:
                 return None
         if lead_rm:
-            lo = region_start - len(lead_rm)
-            if lo >= 0 and _matches(original_lines[lo:region_start], lead_rm):
-                region_start = lo
+            for skipped in range(lead_blank_adds + 1):
+                lo = region_start - skipped - len(lead_rm)
+                if lo >= 0 and _blank(original_lines[lo + len(lead_rm):region_start]) and \
+                        _matches(original_lines[lo:lo + len(lead_rm)], lead_rm):
+                    region_start = lo
+                    break
             else:
                 return None
 
@@ -570,12 +625,20 @@ def apply_surgical_changes_by_content(original_lines: List[str], hunk: Dict[str,
     # that belongs after an 'except:' context line), the flatten-at-one-point
     # logic below would dump every added line at the first removal position,
     # bunching the later run into the wrong block. Use a structure-aware rebuild
-    # that anchors on the file's real context-line positions instead. Falls
-    # through to the original behavior if the structure can't be mapped.
+    # that anchors on the file's real context-line positions instead.
     if _added_lines_straddle_context(hunk):
         structured = _apply_changes_by_structure(original_lines, hunk, position)
         if structured is not None and structured != original_lines:
             return structured
+        if structured is None:
+            # The structure cannot be mapped (a context line of the diff is
+            # not in the file, e.g. a changed line written as context).  The
+            # flatten step below is still wrong for this shape: it put eight
+            # additions that belong at seven places after the first removed
+            # line and reported success (MRE_special_regex_characters).
+            # Change nothing; the caller applies the hunk by position, which
+            # keeps each addition where the hunk has it.
+            return original_lines
     
     # Find each removed line in the file by content
     removed_norm = [normalize_line_for_comparison(l) for l in removed_lines]
@@ -1295,6 +1358,22 @@ def apply_diff_with_difflib_hybrid_forced(
                     break
             if remove_pos == -1:
                 logger.debug(f"Hunk #{hunk_idx}: Truncated diff - could not find removed lines near expected position, falling through to fuzzy")
+        if remove_pos == -1 and not strict_ok:
+            # A whitespace-only context line the file does not have makes the
+            # old side longer than the text it describes, so no window of
+            # len(old_block) lines can match (and none exists at all when the
+            # hunk spans the file).  Match with such lines left out.  After the
+            # truncated-diff replacement above, which touches only the changed
+            # lines and so needs no context to match.
+            phantom_pos = reconcile_phantom_blank_context(
+                h, final_lines_with_endings, initial_pos, normalize_line_for_comparison)
+            if phantom_pos is not None:
+                logger.warning(
+                    f"Hunk #{hunk_idx}: {h['phantom_context_dropped']} blank context line(s) "
+                    f"are not in the file; matched at pos={phantom_pos} without them")
+                strict_ok = True
+                remove_pos = phantom_pos
+
         if remove_pos == -1 and not strict_ok:
             # --- Inlined try_fuzzy_match ---
             fuzzy_initial_pos_search = initial_pos # Use the initially calculated pos to search around
@@ -2477,6 +2556,31 @@ def apply_diff_with_difflib_hybrid_forced(
                                             f"Hunk #{hunk_idx}: Added lines already present near position {insert_pos}; "
                                             f"skipping standard fallback to preserve idempotency"
                                         )
+                                        continue
+                                    # The position is a fuzzy guess whose context does not
+                                    # match, and a line the hunk removes is not in the file
+                                    # anywhere near it.  Overwriting the slice here would
+                                    # delete file lines the diff never names and rewrite
+                                    # its context: fail the hunk instead.
+                                    _missing_removed = _removed_lines_missing_near(
+                                        final_lines_with_endings, h.get('removed_lines', []), insert_pos)
+                                    if _missing_removed:
+                                        msg = (
+                                            f"Hunk #{hunk_idx} => the line it removes is not in the file near "
+                                            f"line {insert_pos + 1} ({_missing_removed[0].strip()!r}) and its "
+                                            f"context does not match (ratio={fuzzy_best_ratio:.2f}), skipping. "
+                                            f"Hint: the diff was written against other content; regenerate it "
+                                            f"from the current file."
+                                        )
+                                        logger.error(msg)
+                                        hunk_failures.append((msg, {
+                                            "status": "error",
+                                            "type": "removed_lines_not_in_file",
+                                            "hunk": hunk_idx,
+                                            "position": insert_pos,
+                                            "confidence": fuzzy_best_ratio,
+                                            "missing_removed_lines": _missing_removed[:5],
+                                        }))
                                         continue
                                     new_lines_with_endings = []
                                     for line in new_lines_content:

@@ -52,6 +52,17 @@ class PythonHandler(LanguageHandler):
             
             return True, None
         except SyntaxError as e:
+            # The file did not parse before the patch and fails the same way
+            # after it: the error is the file's, not the patch's.  Refusing
+            # here made every fuzzy-placed diff to such a file fail (a file
+            # that is not Python under a .py name, or one with a syntax error
+            # the diff does not touch).  The C++, Rust and TypeScript handlers
+            # excuse pre-existing breakage the same way.
+            if cls._same_syntax_error_as_original(original_content, e, file_path):
+                logger.warning(
+                    f"Python validation for {file_path}: the pre-patch file has the same "
+                    f"syntax error ({e.msg}) -- not caused by this patch, accepting.")
+                return True, None
             # Python's parser can chase forward on recovery and report a misleading
             # location (e.g. "unterminated triple-quoted string" pointing at an
             # innocent docstring hundreds of lines away). Try to find the real
@@ -65,6 +76,19 @@ class PythonHandler(LanguageHandler):
             logger.error(f"Python validation failed for {file_path}: {error_msg}")
             return False, error_msg
     
+    @staticmethod
+    def _same_syntax_error_as_original(original_content: str, err: SyntaxError, file_path: str) -> bool:
+        """True when ``original_content`` fails to parse with the same message
+        on the same line text as ``err``.  The line number is not compared: a
+        patch above a pre-existing error moves it."""
+        try:
+            ast.parse(original_content, filename=file_path)
+        except SyntaxError as orig:
+            return (orig.msg, (orig.text or "").strip()) == (err.msg, (err.text or "").strip())
+        except Exception:  # noqa: BLE001 -- unparseable for another reason: not comparable
+            return False
+        return False
+
     @classmethod
     def _refine_syntax_error(cls, content: str, err: SyntaxError) -> Tuple[int, str]:
         """

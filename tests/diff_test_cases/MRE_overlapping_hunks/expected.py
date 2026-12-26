@@ -10,9 +10,9 @@ def process_data(data):
     for item in data:
         # Skip empty items
         # Also skip None values
-        # This is a duplicate comment that will cause conflicts
         if item is None:
             continue
+        # This is a duplicate comment that will cause conflicts
         if not item:
             continue
             

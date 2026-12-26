@@ -6,7 +6,7 @@ to prevent data corruption during patch application.
 """
 
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +106,15 @@ def fix_overlapping_hunks(hunks: List[Dict[str, Any]], original_file_content: st
     result_hunks = []
     processed_indices = set()
     
-    # Add merged hunks for each overlap group
+    # Add merged hunks for each overlap group.  A group that cannot be merged
+    # (a hunk's old side is not in the file as written, or two hunks change
+    # the same lines differently) is left as separate hunks: each is then
+    # located and applied, or refused, by itself.
     for group in overlap_groups:
         merged_hunk = merge_overlapping_hunks(hunks, group, original_file_content)
+        if merged_hunk is None:
+            logger.info(f"Overlapping hunks {group} cannot be merged; leaving them separate")
+            continue
         result_hunks.append(merged_hunk)
         processed_indices.update(group)
     
@@ -124,107 +130,188 @@ def fix_overlapping_hunks(hunks: List[Dict[str, Any]], original_file_content: st
     
     return result_hunks
 
-def merge_overlapping_hunks(hunks: List[Dict[str, Any]], overlap_indices: List[int], original_file_content: str = None) -> Dict[str, Any]:
+def _locate_old_block(file_lines: List[str], old_block: List[str], header_start: int) -> Optional[int]:
+    """0-based index where ``old_block`` is in the file, or None.
+
+    The header's position is used when the block is there.  Model-written
+    headers are often off by a line or more, so otherwise the block is looked
+    for in the whole file and the match nearest the header is taken.
+    """
+    n = len(old_block)
+    if n == 0:
+        # "-N,0": the hunk inserts after line N.
+        return max(0, min(header_start, len(file_lines)))
+    want = [l.rstrip() for l in old_block]
+    have = [l.rstrip() for l in file_lines]
+    at = header_start - 1
+    if 0 <= at and have[at:at + n] == want:
+        return at
+    best = None
+    for pos in range(0, len(have) - n + 1):
+        if have[pos] == want[0] and have[pos:pos + n] == want:
+            if best is None or abs(pos - at) < abs(best - at):
+                best = pos
+    return best
+
+
+def _hunk_edits(hunk: Dict[str, Any], pos: int) -> Optional[List[Tuple[int, int, Tuple[str, ...]]]]:
+    """A hunk as edits on file line indices: ``(start, end, replacement)``
+    replaces file lines ``[start, end)``; ``start == end`` is an insertion
+    before line ``start``.  None when the hunk's diff lines do not add up to
+    its old side."""
+    edits: List[Tuple[int, int, Tuple[str, ...]]] = []
+    cursor = pos
+    start = None
+    added: List[str] = []
+    n_old = 0
+
+    def flush():
+        nonlocal start, added
+        if start is not None:
+            edits.append((start, cursor, tuple(added)))
+        start, added = None, []
+
+    for line in hunk.get('lines', []):
+        if line.startswith('\\'):
+            continue
+        if line.startswith('+'):
+            if start is None:
+                start = cursor
+            added.append(line[1:])
+        elif line.startswith('-'):
+            if start is None:
+                start = cursor
+            cursor += 1
+            n_old += 1
+        else:
+            flush()
+            cursor += 1
+            n_old += 1
+    flush()
+    if n_old != len(hunk.get('old_block', [])):
+        return None
+    return edits
+
+
+def _combine_edits(per_hunk: List[List[Tuple[int, int, Tuple[str, ...]]]]
+                   ) -> Optional[List[Tuple[int, int, Tuple[str, ...]]]]:
+    """All hunks' edits as one ordered list, or None on a conflict.
+
+    The same edit made by two hunks is kept once.  Two different insertions
+    at one place are both kept, in the order the hunks give them.  Two hunks
+    that remove the same line, or an insertion inside lines another hunk
+    removes, cannot both be honoured: that is a conflict.
+    """
+    edits: List[Tuple[int, int, Tuple[str, ...]]] = []
+    for hunk_edits in per_hunk:
+        for e in hunk_edits:
+            if e not in edits:
+                edits.append(e)
+    replacements = [e for e in edits if e[1] > e[0]]
+    for i, (s1, e1, _r1) in enumerate(replacements):
+        for (s2, e2, _r2) in replacements[i + 1:]:
+            if s1 < e2 and s2 < e1:
+                return None
+    for (s, e, _r) in edits:
+        if s == e and any(rs < s < re_ for (rs, re_, _x) in replacements):
+            return None
+    # Stable: at one position an insertion comes before a replacement that
+    # starts there, and insertions keep the hunks' order.
+    order = {id(e): i for i, e in enumerate(edits)}
+    return sorted(edits, key=lambda e: (e[0], 0 if e[0] == e[1] else 1, order[id(e)]))
+
+
+def merge_overlapping_hunks(hunks: List[Dict[str, Any]], overlap_indices: List[int], original_file_content: str = None) -> Optional[Dict[str, Any]]:
     """
     Merge a group of overlapping hunks into a single coherent hunk.
-    
-    This is the core logic that prevents data corruption by ensuring
-    overlapping changes are applied as a single coherent modification.
-    
+
+    Each hunk is first found in the file by its own old side (the header's
+    line number is only where to look first), then turned into edits on file
+    line numbers; the group's edits are combined and applied once to the
+    region of the file they span.
+
+    The merge used to take the region from the header line numbers and to
+    splice each hunk's whole new side over it in turn.  With a header one
+    line off, the region was not the lines the hunks were written against,
+    and of two hunks over the same lines the second splice overwrote the
+    first: lines were dropped and others duplicated, and the result was
+    reported as applied.
+
     Args:
         hunks: List of all hunks
         overlap_indices: Indices of hunks to merge
-        
+        original_file_content: The file the hunks apply to
+
     Returns:
-        A single merged hunk
+        A single merged hunk, or None when the group cannot be merged: a
+        hunk's old side is not in the file, or two hunks change the same
+        lines differently.  The caller then keeps the hunks separate.
     """
     if len(overlap_indices) == 1:
         return hunks[overlap_indices[0]]
-    
-    # Sort hunks by their original start position
-    sorted_indices = sorted(overlap_indices, key=lambda i: hunks[i]['old_start'])
-    
+
+    if original_file_content is None:
+        logger.warning("No original file content provided; overlapping hunks are not merged")
+        return None
+
+    file_lines = original_file_content.split('\n')
+
+    located = []
+    for idx in overlap_indices:
+        hunk = hunks[idx]
+        pos = _locate_old_block(file_lines, hunk.get('old_block', []), hunk['old_start'])
+        if pos is None:
+            logger.info(f"Hunk #{hunk.get('number', idx + 1)}: old side not found in the file; not merging")
+            return None
+        edits = _hunk_edits(hunk, pos)
+        if edits is None:
+            logger.info(f"Hunk #{hunk.get('number', idx + 1)}: diff lines do not match its old side; not merging")
+            return None
+        located.append((pos, idx, edits))
+
+    # File order; hunks at one place keep the order the diff gave them.
+    located.sort(key=lambda t: (t[0], hunks[t[1]].get('number', t[1]), t[1]))
+    sorted_indices = [idx for _pos, idx, _e in located]
+
     logger.info(f"Merging overlapping hunks: {sorted_indices}")
-    
-    # Find the overall range that all hunks affect
+
+    combined = _combine_edits([e for _pos, _idx, e in located])
+    if combined is None:
+        logger.info(f"Hunks {sorted_indices} change the same lines differently; not merging")
+        return None
+
     first_hunk = hunks[sorted_indices[0]]
-    last_hunk = hunks[sorted_indices[-1]]
-    
-    merged_old_start = first_hunk['old_start']
-    # The merged old region must cover every constituent hunk's body, not
-    # just the header-declared range of the hunk that starts last.  A header
-    # can undercount its body (the parser only repairs undercounts of 2+,
-    # and only when both sides are under), and the splice loop below
-    # replaces len(old_block) lines per hunk.  When the region ended at the
-    # header count but a body ran past it, the splice extended the list
-    # instead of replacing, and the lines past the region came out twice
-    # -- reported as success, and "already applied" on re-apply, so the
-    # streaming verifier could not see it either.  Take each hunk's extent
-    # as the larger of its declared and actual old side (a truncated hunk
-    # honestly declares more than it shows; an undercounted one shows more
-    # than it declares) and the region end as the furthest of them.
-    merged_old_end = max(
-        hunks[i]['old_start'] + max(hunks[i]['old_count'], len(hunks[i].get('old_block', []))) - 1
-        for i in sorted_indices
-    )
-    merged_old_count = merged_old_end - merged_old_start + 1
-    
-    # Reconstruct the old_block from the original file content
-    # This ensures the merged hunk's old_block exactly matches what's in the file
-    if original_file_content:
-        logger.debug(f"Reconstructing old_block from original file content (length: {len(original_file_content)})")
-        original_lines = original_file_content.split('\n')
-        start_pos = merged_old_start - 1  # Convert to 0-based
-        end_pos = start_pos + merged_old_count
-        merged_old_block = original_lines[start_pos:end_pos]
-        logger.debug(f"Reconstructed old_block from original file: lines {start_pos}-{end_pos-1}")
-        logger.debug(f"Reconstructed old_block content: {[line[:50] for line in merged_old_block]}")
-    else:
-        # Fallback to using the first hunk's old_block
-        merged_old_block = first_hunk.get('old_block', [])
-        logger.warning("No original file content provided, using hunk's old_block (may cause verification issues)")
-    
-    # Collect all additions and removals from all hunks
+    region_start = min(pos for pos, _idx, _e in located)
+    region_end = max(pos + len(hunks[idx].get('old_block', [])) for pos, idx, _e in located)
+    merged_old_start = region_start + 1
+    merged_old_count = region_end - region_start
+    merged_old_block = file_lines[region_start:region_end]
+
+    merged_new_lines: List[str] = []
+    cursor = region_start
+    for (start, end, replacement) in combined:
+        merged_new_lines.extend(file_lines[cursor:start])
+        merged_new_lines.extend(replacement)
+        cursor = max(cursor, end)
+    merged_new_lines.extend(file_lines[cursor:region_end])
+
     all_additions = []
     all_removals = []
-    
     for idx in sorted_indices:
-        hunk = hunks[idx]
-        additions = hunk.get('added_lines', [])
-        removals = hunk.get('removed_lines', [])
-        
-        # Add additions in order, avoiding exact duplicates
-        for addition in additions:
+        for addition in hunks[idx].get('added_lines', []):
             if addition not in all_additions:
                 all_additions.append(addition)
-        
-        # Add removals, avoiding exact duplicates  
-        for removal in removals:
+        for removal in hunks[idx].get('removed_lines', []):
             if removal not in all_removals:
                 all_removals.append(removal)
-    
-    # Build the new content by reconstructing the final result step by step
-    # We need to apply all the changes from all hunks in the correct order
-    
-    # Apply each constituent hunk's changes onto the merged old_block.
-    # Process in reverse order so that splicing earlier hunks doesn't shift
-    # the offsets of later ones.
-    result_lines = list(merged_old_block)
-    for idx in reversed(sorted_indices):
-        hunk = hunks[idx]
-        h_old_block = hunk.get('old_block', [])
-        h_new_lines = hunk.get('new_lines', [])
-        h_old_start = hunk['old_start']
-        merge_offset = h_old_start - merged_old_start
-        result_lines[merge_offset:merge_offset + len(h_old_block)] = h_new_lines
-    
-    merged_new_lines = result_lines
-    
+
+    merged_new_start = first_hunk['new_start'] + (merged_old_start - first_hunk['old_start'])
+
     # Create the merged hunk with all required fields
     merged_hunk = {
         'old_start': merged_old_start,
         'old_count': merged_old_count,
-        'new_start': first_hunk['new_start'],
+        'new_start': merged_new_start,
         'new_count': len(merged_new_lines),
         'old_block': merged_old_block,
         'new_lines': merged_new_lines,
@@ -232,36 +319,19 @@ def merge_overlapping_hunks(hunks: List[Dict[str, Any]], overlap_indices: List[i
         'added_lines': all_additions,
         'number': first_hunk.get('number', 1),
         'merged_from': sorted_indices,
-        
+
         # Add missing fields that difflib application expects
         'old_lines': merged_old_count,
         'original_hunk': first_hunk.get('original_hunk', first_hunk.get('number', 1)),
-        'header': f"@@ -{merged_old_start},{merged_old_count} +{first_hunk['new_start']},{len(merged_new_lines)} @@",
-        
-        # Reconstruct the 'lines' field from the merged content
-        'lines': []
+        'header': f"@@ -{merged_old_start},{merged_old_count} +{merged_new_start},{len(merged_new_lines)} @@",
     }
-    
-    # Build the 'lines' field which contains the raw diff lines
-    lines = []
-    
-    # Add old lines (with '-' prefix)
-    for line in merged_old_block:
-        lines.append('-' + line)
-    
-    # Add new lines (with '+' prefix)  
-    for line in merged_new_lines:
-        lines.append('+' + line)
-    
-    merged_hunk['lines'] = lines
-    
+
+    # The raw diff lines of the merged hunk
+    merged_hunk['lines'] = ['-' + line for line in merged_old_block] + ['+' + line for line in merged_new_lines]
+
     logger.info(f"Created merged hunk: old_start={merged_old_start}, old_count={merged_old_count}, "
                 f"new_count={len(merged_new_lines)}, merged_from={sorted_indices}")
     logger.debug(f"Merged old_block ({len(merged_old_block)} lines): {[line.strip()[:50] for line in merged_old_block]}")
     logger.debug(f"Merged new_lines ({len(merged_new_lines)} lines): {[line.strip()[:50] for line in merged_new_lines]}")
-    logger.debug(f"Merged additions ({len(all_additions)} lines): {[line.strip()[:50] for line in all_additions]}")
-    logger.debug(f"Merged removals ({len(all_removals)} lines): {[line.strip()[:50] for line in all_removals]}")
-    
+
     return merged_hunk
-
-

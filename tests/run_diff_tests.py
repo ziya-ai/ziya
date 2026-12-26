@@ -757,38 +757,9 @@ class DiffRegressionTest(unittest.TestCase):
         self.run_diff_test('MRE_pure_add_eof_drops_upstream_dup')
 
     def test_MRE_css_padding_real_file(self):
-        """Test case for CSS padding property incorrectly marked as already applied using real file"""
-        test_case = 'MRE_css_padding_real_file'
-        metadata, original, diff, _ = self.load_test_case(test_case)
-        
-        # Set up the test file in the temp directory
-        test_file_path = os.path.join(self.temp_dir, metadata['target_file'])
-        os.makedirs(os.path.dirname(test_file_path), exist_ok=True)
-        
-        with open(test_file_path, 'w', encoding='utf-8') as f:
-            f.write(original)
-        
-        # Apply the diff and get the result - using the normal pipeline, not forcing difflib
-        result_dict = use_git_to_apply_code_diff(diff, test_file_path)
-        
-        # Read the modified content
-        with open(test_file_path, 'r', encoding='utf-8') as f:
-            modified_content = f.read()
-        
-        # Check if the content changed (which would indicate successful application)
-        content_changed = original != modified_content
-        
-        # Log the result for debugging
-        logger.info(f"Result dict: {result_dict}")
-        logger.info(f"Content changed: {content_changed}")
-        
-        # For this test, we want the diff to be applied successfully
-        self.assertTrue(content_changed, "Content should have changed (diff should be applied)")
-        self.assertEqual(result_dict.get('status'), 'success', 
-                      f"Status should be success, got {result_dict.get('status')}")
-        self.assertTrue(result_dict.get('changes_written'), 
-                      f"changes_written should be True")
-        
+        """A hunk whose removed line is not in the file is refused (expect_error)."""
+        self.run_diff_test('MRE_css_padding_real_file')
+
     def test_MRE_hunk_header_parsing_error(self):
         """Test parsing of a multi-hunk diff where the first hunk header includes context, causing it to be skipped."""
         self.run_diff_test('MRE_hunk_header_parsing_error')

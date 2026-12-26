@@ -80,8 +80,6 @@ export const basicChartPlugin: D3RenderPlugin = {
             // Add Y axis
             svg.append('g')
                 .call(d3.axisLeft(y));
-                .attr('transform', `translate(0,${height})`)
-                .call(d3.axisBottom(x));
 
             if (spec.type === 'bar') {
                 // Add bars
@@ -124,4 +122,6 @@ export const basicChartPlugin: D3RenderPlugin = {
         } catch (error) {
             console.error('Basic chart render error:', error);
             throw error;
+        }
+    }
 };
