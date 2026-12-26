@@ -369,6 +369,18 @@ def test_api_lists_turns_on_and_off_and_refuses(client):
     assert r.status_code == 200 and r.json()["active"] is None
 
 
+def test_api_turns_an_agent_on_for_a_conversation_with_no_record_yet(client, tmp_path, monkeypatch):
+    # The route the "/agent" chip calls, over real chat storage: a new
+    # conversation is not a 404 ("not been saved yet") any more.
+    chats = _real_chats(tmp_path, monkeypatch)
+    r = client.put(f"{BASE}/active", json={"conversation_id": "fresh", "name": None})
+    assert r.status_code == 200 and r.json()["active"] is None and chats.get("fresh") is None
+    r = client.put(f"{BASE}/active", json={"conversation_id": "fresh", "name": "helper"})
+    assert r.status_code == 200 and r.json()["active"] == "helper"
+    assert client.get(f"{BASE}?conversation_id=fresh").json()["active"] == "helper"
+    assert chats.get("fresh").activeAgent == "helper"
+
+
 def test_api_import_record(client):
     r = client.get(f"{BASE}/import?name=starter")
     assert r.status_code == 200

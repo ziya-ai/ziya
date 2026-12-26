@@ -13,6 +13,7 @@ from starlette.responses import Response
 
 from app.context import set_project_root
 from app.utils.logging_utils import logger
+from app.utils.user_locale import set_request_locale_from_header
 
 # Projects this middleware has already spawned an indexing thread for.
 # Kept separate from integration._indexing_in_progress deliberately: that set
@@ -56,6 +57,11 @@ class ProjectContextMiddleware(BaseHTTPMiddleware):
                     f"X-Project-Root header contains non-existent path: "
                     f"{project_root!r}, ignoring"
                 )
+
+        # The browser's preferred language, for the Session Context block
+        # of the system prompt (app/utils/user_locale.py).  Set on every
+        # request, also to "none", so one request never reads another's.
+        set_request_locale_from_header(request.headers.get("Accept-Language"))
 
         return await call_next(request)
 

@@ -313,6 +313,11 @@ def set_active(project_id: str, conversation_id: Optional[str],
 
     Writes only ``activeAgent``.  Raises AgentNotFound, AgentNotRunnable,
     bench.ConversationRequired, bench.ChatNotFound; a refusal writes nothing.
+
+    A conversation with no record yet (a new one the browser has not pushed)
+    gets an empty record at its own id when an agent is turned on
+    (app/utils/chat_vivify.py); turning an agent off there is a no-op.  A
+    conversation stored in another project is ChatNotFound.
     """
     if not conversation_id:
         raise svc.ConversationRequired("an agent is turned on for a conversation")
@@ -327,7 +332,17 @@ def set_active(project_id: str, conversation_id: Optional[str],
     storage = svc._chat_storage(project_id)
     with svc._project_store(project_id).locked():
         if storage.get(conversation_id) is None:
-            raise svc.ChatNotFound(conversation_id)
+            if not name:
+                return None             # nothing is on; no record is made to say so
+            try:
+                from app.utils.chat_vivify import vivify_chat
+                made = vivify_chat(storage, project_id, conversation_id)
+            except Exception as e:  # noqa: BLE001 -- a record that cannot be made is not found
+                logger.warning("agent overlay: no record could be created for %s: %r",
+                               conversation_id[:8], e)
+                made = None
+            if made is None:
+                raise svc.ChatNotFound(conversation_id)
         from app.models.chat import ChatUpdate
         storage.update(conversation_id, ChatUpdate(activeAgent=name or None))
     # Rules and tool list follow the record at once; a start-up command runs

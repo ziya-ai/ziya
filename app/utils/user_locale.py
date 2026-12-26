@@ -124,10 +124,15 @@ def locale_from_env(environ: Optional[dict] = None) -> Optional[str]:
 
 
 def set_request_locale_from_header(header: Optional[str]) -> Optional[str]:
-    """Record this request's browser locale.  Returns the tag stored."""
+    """Record this request's browser locale.  Returns the tag stored.
+
+    Called by ``ProjectContextMiddleware`` for every request.  A header
+    with no usable tag stores None, so a request that states no locale
+    falls back to the process locale instead of reading a tag an earlier
+    request left in the same context.
+    """
     tag = parse_accept_language(header)
-    if tag:
-        _request_locale.set(tag)
+    _request_locale.set(tag)
     return tag
 
 
