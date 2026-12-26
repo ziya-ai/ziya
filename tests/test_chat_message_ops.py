@@ -90,6 +90,30 @@ class TestMerge:
         merged, _ = merge_messages(existing, client)
         assert ids(merged) == ["h0", "a0", "uuid-2"]
 
+    def test_push_repeating_one_message_does_not_duplicate_it(self):
+        # 2026-12-24: a tab held one assistant message twice (same id); the
+        # second copy found no unconsumed server message and was appended.
+        client = BASE + [dict(BASE[3])]
+        merged, differs = merge_messages(BASE, client)
+        assert ids(merged) == ids(BASE)
+        assert differs is True        # the client's next pull adopts the single copy
+        # Also when the server has not seen the message yet: stored once.
+        merged, _ = merge_messages(BASE[:3], client)
+        assert ids(merged) == ids(BASE)
+
+    def test_repeated_id_with_different_content_is_kept(self):
+        # Not a repeat of the same message: dropping it would lose text.
+        client = BASE + [M("a1", "assistant", "something else")]
+        merged, _ = merge_messages(BASE, client)
+        assert [m["content"] for m in merged if m["id"] == "a1"] == ["r1", "something else"]
+
+    def test_record_already_holding_an_id_twice_is_left_alone(self):
+        # No server message is removed by a merge.
+        twice = BASE + [dict(BASE[3])]
+        merged, differs = merge_messages(twice, [dict(m) for m in twice])
+        assert ids(merged) == ids(twice)
+        assert differs is False
+
     def test_tombstoned_id_is_not_resurrected(self):
         record = {TOMBSTONE_FIELD: {"ids": ["a1"], "fps": []}}
         merged, _ = merge_messages(BASE[:3], BASE, record)

@@ -317,6 +317,11 @@ def merge_messages(
       * An unmatched client message whose id was tombstoned (deleted or
         rewound away) is dropped, so a stale tab cannot bring it back.  For a
         push-minted id the fingerprint is checked instead.
+      * An unmatched client message that repeats one earlier in the same
+        push (same real id, same role and content) is dropped: a client list
+        that holds one message twice must not make the record hold it twice.
+        A repeat of the id with different content is kept, since dropping it
+        would lose text.
     """
     tomb_ids, tomb_fps = _tombstones(record or {})
     result = [dict(m) for m in existing]
@@ -328,6 +333,8 @@ def merge_messages(
     # (anchor existing index or -1, message) in incoming order.
     additions: List[Tuple[int, Dict[str, Any]]] = []
     anchor = -1
+    # Real id -> fingerprint of the first incoming message that carried it.
+    sent_fps: Dict[str, str] = {}
 
     for inc in incoming:
         if not isinstance(inc, dict):
@@ -346,6 +353,12 @@ def merge_messages(
                      if j not in consumed and message_fingerprint(existing[j]) == fp]
             after = [j for j in cands if j > anchor]
             idx = (after or cands or [None])[0]
+        mid = inc.get("id")
+        if mid and not is_push_minted_id(mid):
+            sent_fp = message_fingerprint(inc)
+            if idx is None and sent_fps.get(mid) == sent_fp:
+                continue                    # the push names this message twice
+            sent_fps.setdefault(mid, sent_fp)
         if idx is not None:
             consumed.add(idx)
             base = result[idx]
