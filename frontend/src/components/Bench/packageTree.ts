@@ -3,15 +3,18 @@
  * lane under where they came from (``item.groups``, supplied by the server:
  * package, then component), so the tree can be asserted without a DOM.
  *
- * An item shipped by several packages is filed under each of them.  It is
- * still ONE item with one placement; moving it anywhere moves it everywhere.
- * Items with no package go under "Ziya" (built-in) or "Not from a package".
+ * An item shipped by one package is filed under it.  An item shipped by
+ * several packages is filed once, under "In several packages": filed under
+ * each of them, one shared server put a row for every package that ships it
+ * into the lane, though nothing else of those packages was there.  Built-in
+ * items go under "Ziya".  An item with no package is in no group: the lane
+ * draws its card directly, beside the package rows (``looseItems``).
  */
 import type { BenchItemView } from '../../hooks/useBench';
 
 export type GroupBy = 'none' | 'package';
 export const BUILTIN_GROUP = 'Ziya';
-export const UNGROUPED = 'Not from a package';
+export const SHARED_GROUP = 'In several packages';
 export const PATH_SEP = ' › ';
 
 export interface GroupNode {
@@ -23,10 +26,18 @@ export interface GroupNode {
     children: GroupNode[];
 }
 
+/** The top-level packages that ship this item, A-Z. */
+export function packageRoots(item: BenchItemView): string[] {
+    const roots = new Set((item.groups ?? []).filter(p => p.length > 0).map(p => p[0]));
+    return Array.from(roots).sort((a, b) => a.localeCompare(b));
+}
+
+/** Where the item is filed; empty for an item with no package. */
 export function groupPaths(item: BenchItemView): string[][] {
     const paths = (item.groups ?? []).filter(p => p.length > 0);
-    if (paths.length > 0) return paths;
-    return [[item.provenance === 'builtin' ? BUILTIN_GROUP : UNGROUPED]];
+    if (paths.length === 0) return item.provenance === 'builtin' ? [[BUILTIN_GROUP]] : [];
+    if (packageRoots(item).length > 1) return [[SHARED_GROUP]];
+    return paths;
 }
 
 /** True when the server attributed at least one item to a package. */
@@ -34,14 +45,12 @@ export function hasPackages(items: BenchItemView[]): boolean {
     return items.some(i => (i.groups ?? []).some(p => p.length > 0));
 }
 
-/** How many OTHER top-level packages also ship this item. */
-export function otherPackageCount(item: BenchItemView, root: string): number {
-    const roots = new Set(groupPaths(item).map(p => p[0]));
-    roots.delete(root);
-    return roots.size;
+/** The cards in no group: drawn in the lane itself, after the package rows. */
+export function looseItems(cards: BenchItemView[]): BenchItemView[] {
+    return cards.filter(i => groupPaths(i).length === 0);
 }
 
-const rank = (label: string) => (label === BUILTIN_GROUP ? 1 : label === UNGROUPED ? 2 : 0);
+const rank = (label: string) => (label === SHARED_GROUP ? 1 : label === BUILTIN_GROUP ? 2 : 0);
 
 function sortNodes(nodes: GroupNode[]): GroupNode[] {
     nodes.sort((a, b) => rank(a.label) - rank(b.label) || a.label.localeCompare(b.label));
@@ -49,7 +58,7 @@ function sortNodes(nodes: GroupNode[]): GroupNode[] {
     return nodes;
 }
 
-/** Packages first (A-Z), then built-ins, then everything unattributed. */
+/** Packages first (A-Z), then the shared items, then built-ins. */
 export function buildPackageTree(cards: BenchItemView[]): GroupNode[] {
     const roots: GroupNode[] = [];
     for (const item of cards) {

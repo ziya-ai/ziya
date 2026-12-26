@@ -42,10 +42,15 @@ shows a **flat / by package** switch next to the lens. *By package* files each
 lane's cards under the package they came from, with the package's components
 nested inside; rows start collapsed and show how many skills and servers they
 hold, their token total, and "3 of 28 here" when the rest of the package sits
-in another lane. Built-in skills go under **Ziya** and everything else under
-**Not from a package**. The switch does not appear when nothing came from a
-package. The board opens *by package* until you choose otherwise; the choice
-and the rows you left open are remembered in the browser.
+in another lane. A skill or server shipped by more than one package is filed
+once, under **In several packages**, and its card names them; it is not
+repeated under each package, so a package has a row in a lane only when
+something that is its alone sits there, and moving a package row leaves the
+shared items where they are. Built-in skills go under **Ziya**. Skills and
+servers that came from no package are not grouped: their cards sit in the
+lane itself, below the rows. The switch does not appear when nothing came from a
+package. The board opens *flat*; choosing *by package* is remembered in the
+browser, as are the rows you left open.
 
 Where a skill's package comes from, with no plugin involved. The first of
 these that answers is used:
@@ -63,11 +68,11 @@ name in a `.ziya` root is yours and is not filed under the repo. A level below
 the package is left out when it holds one skill, or everything its parent
 holds. A package manager plugin's answer for a skill replaces this one.
 
-- An item that several packages ship appears under each of them, marked
-  "also in N other packages". It is still one item: moving it in one place
-  moves it everywhere.
-- Drag a package row to another lane, or use its **move…** menu, to move
-  everything in it. Putting a whole package **On hand** asks first, because
+- An item that several packages ship appears once, under **In several
+  packages**, with the packages named on its card. Moving a package row does
+  not move it.
+- Drag a package row to another lane, or use its **⋯** menu (also on
+  right-click, as on a card), to move everything in it. Putting a whole package **On hand** asks first, because
   those items are then sent with every turn.
 
 A package manager may also set MCP servers to sit **Within reach** by default

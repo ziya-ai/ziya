@@ -127,6 +127,6 @@ describe('in the panel', () => {
         localStorage.setItem(GROUP_PREF_KEY, 'package');
         render(<BenchPanel bench={panelModel()} />);
         expect(screen.getByTestId('group-missing-ondemand|Noc')).toHaveTextContent('3 not installed');
-        expect(screen.queryByTestId('group-missing-always|Not from a package')).toBeNull();
+        expect(screen.queryAllByTestId(/^group-missing-/)).toHaveLength(1);        // and no other row does
     });
 });
