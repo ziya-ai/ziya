@@ -18,7 +18,7 @@ from app.mcp.registry.interface import (
     InstallationResult, ServiceStatus, SupportLevel, InstallationType
 )
 from app.mcp.registry.command_policy import (
-    validate_package_identifier, validate_run_command,
+    git_clone_argv, git_clone_env, validate_package_identifier, validate_run_command,
 )
 from app.mcp.registry.installation_helper import InstallationHelper
 from app.utils.logging_utils import logger
@@ -219,8 +219,9 @@ class OpenMCPProvider(RegistryProvider):
                 # Clone git repository
                 repo_url = service.provider_metadata['repository']
                 result = await asyncio.to_thread(
-                    subprocess.run, ['git', 'clone', repo_url, str(install_dir)],
-                    capture_output=True, text=True, timeout=300)
+                    subprocess.run,
+                    git_clone_argv(repo_url, install_dir, source=f"open-mcp:{service_id}"),
+                    capture_output=True, text=True, timeout=300, env=git_clone_env())
                 if result.returncode != 0:
                     raise RuntimeError(f"Git clone failed: {result.stderr}")
                 

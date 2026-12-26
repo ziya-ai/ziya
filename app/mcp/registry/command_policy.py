@@ -19,7 +19,8 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, FrozenSet, List, Optional, Sequence, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Union
+from urllib.parse import urlparse
 
 from app.utils.logging_utils import logger
 
@@ -403,6 +404,53 @@ def validate_install_argv(
     # previously reported ``pip`` while ``/tmp/evil/pip`` was what executed,
     # so the audit trail disagreed with what actually ran.
     return [head] + clean
+
+
+# Transports git may use for a registry-supplied repository.  Set as
+# GIT_ALLOW_PROTOCOL on the clone, so git itself refuses ext:: and fd:: (which
+# run a command or use an inherited descriptor), also on a redirect.
+GIT_CLONE_PROTOCOLS = "http:https"
+
+
+def validate_repository_url(url: Any, *, source: str) -> str:
+    """Validate a registry-supplied repository URL before git sees it.
+
+    The value lands in a positional slot of ['git', 'clone', ...].  A value
+    starting with '-' is read as an option ('--upload-pack=<command>' runs
+    the command), '<transport>::<address>' selects a remote helper ('ext::'
+    runs a command), and a local path clones whatever is on this machine.
+    Only an http(s) URL with a host is accepted, the same rule
+    RegistryServiceInfo applies to repository_url.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise RegistryCommandRejected(f"{source}: registry supplied no repository URL")
+    u = url.strip()
+    if u.startswith("-") or any(c.isspace() or ord(c) < 32 for c in u):
+        raise RegistryCommandRejected(
+            f"{source}: refusing repository URL {u!r} -- it begins with '-' "
+            f"or contains whitespace"
+        )
+    parsed = urlparse(u)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise RegistryCommandRejected(
+            f"{source}: refusing repository URL {u!r} -- only http(s) URLs "
+            f"are cloned"
+        )
+    return u
+
+
+def git_clone_argv(repo_url: Any, install_dir: Union[str, Path], *, source: str) -> List[str]:
+    """The argv that clones a registry-supplied repository into install_dir.
+
+    '--' ends the options, so the URL and the directory are positional
+    whatever they contain.  Run it with env=git_clone_env().
+    """
+    return ["git", "clone", "--",
+            validate_repository_url(repo_url, source=source), str(install_dir)]
+
+
+def git_clone_env() -> Dict[str, str]:
+    return {**os.environ, "GIT_ALLOW_PROTOCOL": GIT_CLONE_PROTOCOLS}
 
 
 # npm's published name-length limit; PyPI project names are shorter still.

@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
+from app.mcp.registry.command_policy import git_clone_argv, git_clone_env
 from app.mcp.registry.interface import InstallationType
 from app.utils.logging_utils import logger
 from app.utils.process_utils import spawn_command
@@ -259,10 +260,11 @@ class InstallationHelper:
         """Clone Git repository."""
         try:
             result = subprocess.run(
-                ['git', 'clone', repo_url, str(install_dir)],
+                git_clone_argv(repo_url, install_dir, source="registry"),
                 capture_output=True,
                 text=True,
-                timeout=300
+                timeout=300,
+                env=git_clone_env(),
             )
             
             if result.returncode != 0:

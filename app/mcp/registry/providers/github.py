@@ -18,7 +18,7 @@ from app.mcp.registry.interface import (
     InstallationResult, ServiceStatus, SupportLevel
 )
 from app.mcp.registry.command_policy import (
-    validate_package_identifier, validate_run_command,
+    git_clone_argv, git_clone_env, validate_package_identifier, validate_run_command,
 )
 from app.mcp.registry.installation_helper import InstallationHelper
 from app.utils.logging_utils import logger
@@ -250,8 +250,10 @@ class GitHubRegistryProvider(RegistryProvider):
             # git clone installation
             elif service.repository_url:
                 result = await asyncio.to_thread(
-                    subprocess.run, ['git', 'clone', service.repository_url, str(install_dir)],
-                    capture_output=True, text=True)
+                    subprocess.run,
+                    git_clone_argv(service.repository_url, install_dir,
+                                   source=f"github:{service_id}"),
+                    capture_output=True, text=True, env=git_clone_env())
                 if result.returncode != 0:
                     raise RuntimeError(f"git clone failed: {result.stderr}")
             
