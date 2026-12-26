@@ -31,7 +31,7 @@ import { importWithRetry } from '../utils/lazyWithRetry';
 // antd export (addMessageToConversation takes a Message argument named
 // `message`).  One import statement, to satisfy no-duplicate-imports.
 import { message, message as uiMessage } from 'antd';
-import { recoverShellMessages, isKnownCompleteShell, heldBodyCount, partitionHeldMessages, composerTextFromHeld } from '../utils/shellRecovery';
+import { recoverShellMessages, isKnownCompleteShell, heldBodyCount, partitionHeldMessages, composerTextFromHeld, applyQueuedToRecovered } from '../utils/shellRecovery';
 import { loadHeldMessages, saveHeldMessages, clearHeldMessages, heldMessagesKey } from '../utils/heldMessageStore';
 import { dispatchComposerInject } from '../utils/composerInject';
 import { foreignHomeProject, appendToHomeProject } from '../utils/foreignConversation';
@@ -1378,28 +1378,36 @@ export function ChatProvider({ children }: ChatProviderProps) {
                         const toApply = queue.get(conversationId) ?? [];
                         queue.delete(conversationId);
                         clearHeldMessages(conversationId);
-                        setConversations(prev => prev.map(c => {
+                        const applyQueued = (c: Conversation) => {
                             if (c.id !== conversationId) return c;
                             const base = outcome.action === 'adopt' ? outcome.messages : c.messages;
                             // The recovered body can already contain a queued
-                            // message (another window pushed it), so dedupe on
-                            // role+content exactly as DUPLICATE_GUARD does.
-                            const fresh = toApply.filter(m => !base.some(
-                                b => b.role === m.role && b.content === m.content));
+                            // message, by id (a rejoined turn replays its
+                            // messages) or by role+content (another window
+                            // pushed it): utils/shellRecovery.ts.
+                            const { messages: applied, fresh } = applyQueuedToRecovered(base, toApply);
                             // This path bypasses the derivation below, so a
                             // first message that lands on a shell has to
                             // derive the title here or it stays a placeholder.
                             const firstHuman = fresh.find(m => shouldDeriveTitleFromMessage(
                                 m, base, c.title));
                             return {
-                                ...c, messages: [...base, ...fresh],
+                                ...c, messages: applied,
                                 _isShell: false, _fullMessageCount: undefined,
                                 _version: Date.now(),
                                 title: firstHuman
                                     ? deriveTitleFromMessage(firstHuman)
                                     : c.title,
                             };
-                        }));
+                        };
+                        setConversations(prev => {
+                            const next = prev.map(applyQueued) as Conversation[];
+                            // Saved like any other append.  State alone left
+                            // these messages out of IndexedDB and out of the
+                            // server push until the next message was added.
+                            queueSave(next, { changedIds: [conversationId] }).catch(console.error);
+                            return next;
+                        });
                     }).catch(e => console.error('Shell recovery failed:', e))
                       .finally(() => { inFlight.delete(conversationId); });
                 }

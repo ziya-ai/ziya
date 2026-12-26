@@ -237,10 +237,16 @@ describe('SHELL_GUARD wiring — failed recovery must not lose messages', () => 
     expect(codeOnly(guardBlock())).toContain('queue.set(conversationId');
   });
 
-  it('dedupes recovered-vs-queued messages on role+content', () => {
+  it('dedupes recovered-vs-queued messages, by id and by role+content', () => {
     // The recovered body can already contain a queued message (another
-    // window pushed it), which would otherwise double it.
-    expect(applyPath()).toMatch(/b\.role === m\.role && b\.content === m\.content/);
+    // window pushed it, or a rejoined turn replayed it), which would
+    // otherwise double it.  The rule lives in utils/shellRecovery.ts
+    // (applyQueuedToRecovered.test.ts covers its behaviour).
+    expect(applyPath()).toMatch(/applyQueuedToRecovered\(base, toApply\)/);
+    const helper = fs.readFileSync(
+      path.resolve(__dirname, '..', '..', 'utils', 'shellRecovery.ts'), 'utf8');
+    expect(helper).toMatch(/b\.id === m\.id/);
+    expect(helper).toMatch(/b\.role === m\.role && b\.content === m\.content/);
   });
 });
 

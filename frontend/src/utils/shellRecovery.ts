@@ -204,3 +204,37 @@ export function composerTextFromHeld(msgs: Message[]): string {
         .filter(s => s.length > 0)
         .join('\n\n');
 }
+
+/**
+ * The message list after a recovery: the recovered body, then the messages
+ * that were queued while it loaded and that it does not already hold.
+ *
+ * A queued message is already held when the body has its id or an entry
+ * with the same role and content.  The id matters for a rejoined turn: its
+ * replay sends the hold-boundary message again under the same id, with text
+ * that differs (thinking markers carry a per-stream id), and matching on
+ * content alone appended it as a second message with one id.
+ *
+ * One id match is not a repeat: the body holds the server's partial save
+ * (`turnStatus: 'streaming'`) and the queued message is that turn's final
+ * text.  The final text takes the partial's place.
+ *
+ * `fresh` is what was appended, for the caller's title derivation.
+ */
+export function applyQueuedToRecovered(
+    base: Message[], queued: Message[],
+): { messages: Message[]; fresh: Message[] } {
+    const finals = new Map<string, Message>();
+    for (const m of queued) {
+        if (!m.id || m.role !== 'assistant') continue;
+        const held = base.find(b => b.id === m.id);
+        if (held && held.role === 'assistant' && held.turnStatus === 'streaming') finals.set(m.id, m);
+    }
+    const body = finals.size === 0 ? base : base.map(b => {
+        const fin = b.id ? finals.get(b.id) : undefined;
+        return fin ? { ...b, content: fin.content, turnStatus: fin.turnStatus } : b;
+    });
+    const fresh = queued.filter(m => !base.some(b =>
+        (!!m.id && b.id === m.id) || (b.role === m.role && b.content === m.content)));
+    return { messages: [...body, ...fresh], fresh };
+}
