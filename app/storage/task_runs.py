@@ -38,6 +38,12 @@ logger = logging.getLogger(__name__)
 # summary cache) because TaskRunStorage is constructed per-request on
 # the API paths, so an instance map would never see its own history.
 CHAT_TOUCH_INTERVAL_S = 30.0
+# The same for the 5-second heartbeat (record_activity).  A touch reads,
+# decrypts, parses and rewrites the conversation's whole record (up to
+# 24 MB) to move one field; every 30 s per running run, it was one of the
+# heartbeat thread's two places in the full-collection reports of the
+# stall log of 2026-12-25.  Status changes keep the shorter interval.
+HEARTBEAT_TOUCH_INTERVAL_S = 300.0
 _chat_touch_times: Dict[str, float] = {}
 
 # One re-entrant lock per run file, shared by every TaskRunStorage instance
@@ -131,7 +137,8 @@ class TaskRunStorage(BaseStorage[TaskRun]):
             return self._iteration_dir(run_id) / f"{block_id}_p{pass_key}_{index}.json"
         return self._iteration_dir(run_id) / f"{block_id}_{index}.json"
 
-    def _touch_source_conversation(self, run: Optional[TaskRun]) -> None:
+    def _touch_source_conversation(self, run: Any,
+                                   interval: float = CHAT_TOUCH_INTERVAL_S) -> None:
         """Bump the source conversation's ``lastActiveAt`` so a chat
         with a bound task card sorts to the top of the conversation
         list the same way a new message would.
@@ -142,13 +149,17 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         ``source_conversation_id`` (headless/scheduled launches) is a
         normal no-op.  Throttled per chat because record_activity
         heartbeats arrive every few seconds and the touch rewrites the
-        whole chat file, which can be large.
+        whole chat file, which can be large.  ``run`` is a TaskRun or a
+        raw run record (record_activity).
         """
-        chat_id = getattr(run, "source_conversation_id", None) if run else None
+        if isinstance(run, dict):
+            chat_id = run.get("source_conversation_id")
+        else:
+            chat_id = getattr(run, "source_conversation_id", None) if run else None
         if not chat_id:
             return
         now = time.time()
-        if now - _chat_touch_times.get(chat_id, 0.0) < CHAT_TOUCH_INTERVAL_S:
+        if now - _chat_touch_times.get(chat_id, 0.0) < interval:
             return
         try:
             from .chats import ChatStorage
@@ -518,7 +529,7 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         self, run_id: str, note: Optional[str] = None,
         min_interval_s: float = 5.0,
         source: Optional[str] = None,
-    ) -> Optional[TaskRun]:
+    ) -> Optional[Dict[str, Any]]:
         """Heartbeat: stamp ``last_activity_at`` (+ optional
         ``progress_note``) on the run file.
 
@@ -533,6 +544,13 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         ``<progress note=.../>`` tag, else None for a tool-derived line)
         is carried through so the UI can prefer the richer kind without
         discarding the other.
+
+        Works on the raw record and returns it (None when nothing was
+        written).  Building the TaskRun model of a multi-megabyte record
+        and dumping it back, every 5 s per running run, was the heartbeat
+        thread's place in the full-collection reports of the stall log of
+        2026-12-25.  The record is one a model_dump wrote, and the fields
+        changed here have the model's shape.
         """
         now = time.time()
         last = self._last_activity_write.get(run_id, 0.0)
@@ -540,40 +558,44 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         # read entirely.
         if note is None and (now - last) < min_interval_s:
             return None
-        run = self.get(run_id)
-        if not run:
+        run = self._read_json(self._run_file(run_id))
+        if not isinstance(run, dict) or not run:
             return None
-        if run.status not in ("queued", "running"):
+        normalize_run_record(run)
+        status = run.get("status")
+        if status not in ("queued", "running"):
             # Never resurrect activity on a terminal run.  If THIS process
             # still has a live executor for it, something else flipped the
             # status underneath us; say so once rather than going blind.
             if run_id in self._active_runs and run_id not in self._desync_warned:
                 self._desync_warned.add(run_id)
                 logger.warning(
-                    f"Run {run_id[:8]} is '{run.status}' on disk but its "
+                    f"Run {run_id[:8]} is '{status}' on disk but its "
                     f"executor is live in this process; heartbeats dropped"
                 )
             return None
-        if note is not None and note == run.progress_note \
+        if note is not None and note == run.get("progress_note") \
                 and (now - last) < min_interval_s:
             return None
-        run.last_activity_at = int(now * 1000)
+        run["last_activity_at"] = int(now * 1000)
         if note is not None:
-            run.progress_note = note
+            run["progress_note"] = note
             # Append to the durable trail, skipping an exact consecutive
             # repeat: a loop running the same command every iteration would
             # otherwise fill the whole window with one line and evict the
             # phase notes that give the trail its value.
-            if not run.progress_notes or run.progress_notes[-1].note != note:
-                run.progress_notes.append(
-                    ProgressNote(note=note, at=int(now * 1000), source=source)
-                )
-                if len(run.progress_notes) > PROGRESS_NOTE_CAP:
-                    del run.progress_notes[:-PROGRESS_NOTE_CAP]
-        run.updated_at = int(now * 1000)
-        self._write_json(self._run_file(run_id), run.model_dump())
+            notes = run.get("progress_notes")
+            if not isinstance(notes, list):
+                notes = []
+            if not notes or not isinstance(notes[-1], dict) or notes[-1].get("note") != note:
+                notes.append({"note": note, "at": int(now * 1000), "source": source})
+                if len(notes) > PROGRESS_NOTE_CAP:
+                    del notes[:-PROGRESS_NOTE_CAP]
+            run["progress_notes"] = notes
+        run["updated_at"] = int(now * 1000)
+        self._write_json(self._run_file(run_id), run)
         self._last_activity_write[run_id] = now
-        self._touch_source_conversation(run)
+        self._touch_source_conversation(run, interval=HEARTBEAT_TOUCH_INTERVAL_S)
         return run
 
     @_mutates_run
