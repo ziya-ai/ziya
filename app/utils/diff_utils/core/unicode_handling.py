@@ -153,13 +153,11 @@ def handle_invisible_unicode(original_content: str, git_diff: str) -> str:
         finally:
             os.unlink(tmp_path)
         
-        # Check if the result contains invisible characters
-        if contains_invisible_chars(modified_content):
-            logger.debug("Modified content contains invisible Unicode characters")
-            
-            # Preserve invisible characters from the original content where possible
-            modified_content = preserve_invisible_chars(original_content, modified_content)
-            
+        # The applied diff is the result.  It used to be passed through
+        # preserve_invisible_chars, which returns the ORIGINAL whenever the
+        # two differ only in invisible characters (so a diff that adds, moves
+        # or removes one was discarded) and otherwise re-inserts, by character
+        # offset, the invisible characters the diff had removed.
         return modified_content
     except Exception as e:
         logger.error(f"Error handling invisible Unicode characters: {str(e)}")

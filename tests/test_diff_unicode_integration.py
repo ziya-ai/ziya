@@ -107,6 +107,8 @@ class TestUnicodeIntegration(unittest.TestCase):
             result_content = f.read()
         
         self.assertIn("\u200D", result_content)
+        # ...and the one the diff removed is gone, not carried over.
+        self.assertNotIn("\u200C", result_content)
     
     def test_difflib_with_invisible_chars(self):
         """Test applying a diff with invisible Unicode characters using difflib."""
