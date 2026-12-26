@@ -100,6 +100,32 @@ def test_a_write_from_this_process_is_not_read_back(run, monkeypatch):
     assert reads == []
 
 
+def test_a_write_from_this_process_is_not_read_back_after_the_recheck_window(run, monkeypatch):
+    """Stall log of 2026-12-25: control_flags -> _read_json on the loop.  A
+    write noted its flags with no file stamp, so the first check after
+    FLAG_RECHECK_SECS saw a stamp that "differed" and re-read the whole
+    record, once after every write the executor made itself."""
+    storage, run_id, _ = run
+    reads, real_read = [], TaskRunStorage._read_json
+    monkeypatch.setattr(TaskRunStorage, "FLAG_RECHECK_SECS", 0.0)
+    storage.request_pause(run_id)
+    storage.record_activity(run_id, note="still going")
+    monkeypatch.setattr(TaskRunStorage, "_read_json",
+                        lambda self, p: (reads.append(p.name), real_read(self, p))[1])
+    for _ in range(3):
+        assert storage.control_flags(run_id) == (False, True)
+    assert reads == []
+    # The path ran: a change it did not make is still read.
+    monkeypatch.setattr(TaskRunStorage, "_read_json", real_read)
+    from app.storage.base import BaseStorage
+    monkeypatch.setattr(TaskRunStorage, "_write_json", BaseStorage._write_json)
+    TaskRunStorage(storage.runs_dir.parent).request_cancel(run_id)
+    monkeypatch.setattr(TaskRunStorage, "_read_json",
+                        lambda self, p: (reads.append(p.name), real_read(self, p))[1])
+    assert storage.control_flags(run_id) == (True, True)
+    assert len(reads) == 1
+
+
 def test_checks_share_one_look_and_another_process_is_seen_after_it(run, monkeypatch):
     from app.storage.base import BaseStorage
     storage, run_id, project_dir = run

@@ -188,9 +188,18 @@ class TaskRunStorage(BaseStorage[TaskRun]):
     def _write_json(self, filepath: Path, data: dict) -> None:
         super()._write_json(filepath, data)
         # The flags just written are known without reading them back, so a
-        # request made in this process is seen at the next check.
+        # request made in this process is seen at the next check.  The
+        # entry carries the stamp of the file just written: with no stamp,
+        # the first check after FLAG_RECHECK_SECS saw a "changed" file and
+        # parsed the whole record on the event loop after every heartbeat.
         if isinstance(data, dict) and "cancel_requested" in data:
-            self._note_flags(str(filepath), (None, None, None), data)
+            try:
+                st = Path(filepath).stat()
+            except OSError:
+                # Not on disk as written: keep nothing, the next check reads.
+                self._flag_cache.pop(str(filepath), None)
+                return
+            self._note_flags(str(filepath), (st.st_mtime_ns, st.st_size, st.st_ino), data)
 
     def _note_flags(self, key: str, stamp: tuple, data: dict) -> tuple:
         flags = (bool(data.get("cancel_requested")), bool(data.get("pause_requested")))
