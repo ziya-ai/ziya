@@ -343,6 +343,40 @@ def _format_shell_section(task_scope: Optional[Any]) -> List[str]:
     return lines
 
 
+def _format_search_section() -> List[str]:
+    """Steer content searches to the ``file_search`` tool.
+
+    Emitted only when the tool is offered (app/utils/search_service.py,
+    ``tool_registered``).  Until it existed every content search was a
+    shell ``grep -r``: 1,570 of them as jobs in one project, 14 at once,
+    at 1 to 35 MB/s each (reported 2026-12-24).
+    """
+    try:
+        from app.utils import search_service
+        if not search_service.tool_registered():
+            return []
+    except Exception:  # noqa: BLE001 — this block never raises
+        return []
+    return [
+        "### Searching file contents",
+        "  - Search file contents with `file_search`, not with `grep -r`, "
+        "`find | xargs grep` or a loop in the shell or a job. It uses the "
+        "fastest engine on the machine, is limited in how many run at once "
+        "across all conversations, and returns structured rows.",
+        "  - One call takes many patterns: `patterns=[...]`, `fixed=true`, "
+        "`by_pattern=true` reports which pattern matched in which file in "
+        "a single pass. Never loop over keys.",
+        "  - Narrow with `path`, `include` (`['*.md']`) and `exclude` "
+        "(`['data/', '*.csv']`), and skip raw data with `max_file_mb`. "
+        "`mode='matches'` returns each line cut to a window around the "
+        "match, so no `.{0,200}` context patterns are needed.",
+        "  - A result marked `complete: false` covers only part of the "
+        "tree: narrow the search instead of repeating it, and say so if "
+        "you report from it. An error `busy` means wait, not fall back to "
+        "the shell.",
+    ]
+
+
 def _format_jobs_section() -> List[str]:
     """One paragraph steering long commands to the managed job runner.
 
@@ -636,6 +670,7 @@ def build_session_context_section(
         _format_tools_section(task_scope),
         _format_skills_section(task_scope),
         _format_shell_section(task_scope),
+        _format_search_section(),
         _format_jobs_section(),
         _format_data_section(project_root),
         _format_fold_section(project_root),

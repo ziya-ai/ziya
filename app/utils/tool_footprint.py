@@ -81,7 +81,7 @@ _UNRELATED_READS = frozenset({
 
 # Read-only tools that may read any file but no Ziya store (see "Known gap").
 _FS_READS = frozenset({
-    "file_list", "ast_get_tree", "ast_search", "ast_references",
+    "file_list", "file_search", "ast_get_tree", "ast_search", "ast_references",
     "pdf_outline", "pdf_read_pages", "pdf_search", "view_image",
     "run_shell_command", "mcp_run_shell_command",
 })

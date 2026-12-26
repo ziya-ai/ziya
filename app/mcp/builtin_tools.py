@@ -225,7 +225,14 @@ def get_fileio_tools() -> List[Type[BaseMCPTool]]:
             FileReadTool, FileWriteTool, FileListTool
         )
         from app.mcp.tools.show_document import ShowDocumentTool
-        return [FileReadTool, FileWriteTool, FileListTool, ShowDocumentTool]
+        tools = [FileReadTool, FileWriteTool, FileListTool, ShowDocumentTool]
+        try:
+            # design/file-search.md: content search as a service.
+            from app.mcp.tools.search_tools import FileSearchTool
+            tools.append(FileSearchTool)
+        except ImportError as e:
+            logger.warning(f"Could not import file_search: {e}")
+        return tools
     except ImportError as e:
         logger.warning(f"Could not import fileio tools: {e}")
         return []

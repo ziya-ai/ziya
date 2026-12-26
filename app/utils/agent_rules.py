@@ -25,7 +25,8 @@ from typing import Any, List, Mapping, Optional
 SHELL_TOOLS = frozenset({"run_shell_command", "job_start"})
 # Tools that type one command line into a terminal; argument ``line``.
 LINE_TOOLS = frozenset({"shadow_send"})
-READ_TOOLS = frozenset({"file_read", "file_list", "pdf_outline", "pdf_read_pages", "pdf_search"})
+READ_TOOLS = frozenset({"file_read", "file_list", "file_search", "pdf_outline", "pdf_read_pages",
+                        "pdf_search"})
 WRITE_TOOLS = frozenset({"file_write"})
 
 _SPLIT = re.compile(r"\|\||&&|[;|\n]")
@@ -91,7 +92,7 @@ def call_refusal(rules: Any, tool_name: Any, args: Any, *,
                     return _refused(agent, f"the command `{seg}` is denied", pat)
         return None
     if tool in READ_TOOLS:
-        raw = a.get("path") or ("." if tool == "file_list" else None)
+        raw = a.get("path") or ("." if tool in ("file_list", "file_search") else None)
         if not isinstance(raw, str):
             return None
         for p in _paths(raw, project_root):

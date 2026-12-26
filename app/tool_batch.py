@@ -53,7 +53,7 @@ FEEDBACK_SKIP_MESSAGE = (
 # barrier — conservative by design, so a new mutating tool is serial until it
 # is deliberately added here.
 _READ_ONLY_BUILTINS = frozenset({
-    "file_read", "file_list", "dataset_search",
+    "file_read", "file_list", "file_search", "dataset_search",
     "ast_get_tree", "ast_search", "ast_references",
     "pdf_outline", "pdf_read_pages", "pdf_search",
     "memory_search", "memory_context", "memory_expand",

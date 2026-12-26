@@ -29,6 +29,7 @@ _HIGH_TRUST_TOOLS = {
     "run_shell_command",
     "file_read",
     "file_list",
+    "file_search",
     "file_write",
     "get_current_time",
 }

@@ -669,6 +669,9 @@ class StreamingToolExecutor:
         elif actual_tool_name == 'file_list':
             path = args.get('path', '.')
             return f'file list: {path}'
+        elif actual_tool_name == 'file_search':
+            what = args.get('pattern') or f"{len(args.get('patterns') or [])} patterns"
+            return f"file search: {what} in {args.get('path', '.')}"
         elif actual_tool_name == 'show_document':
             path = args.get('path', '')
             return f'document: {path}' if path else 'document'
