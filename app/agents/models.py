@@ -1321,6 +1321,7 @@ class ModelManager:
             max_output_tokens=max_output_tokens,
             api_key=api_key,
             base_url=base_url,
+            max_tokens_param=model_config.get("max_tokens_param"),
         )
         return model
 

@@ -5,6 +5,7 @@ from typing import List, Dict, Optional, AsyncIterator, Any, Tuple
 import inspect
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage
 from app.utils.logging_utils import logger
+from app.agents.wrappers.invoke_result import InvokeResult
 from langchain_core.tools import BaseTool
 from app.providers.base import ErrorEvent, ProviderConfig, TextDelta, ThinkingDelta
 from google import genai
@@ -283,7 +284,7 @@ class DirectGoogleModel:
             if chunk.get("type") == "text":
                 response_content += chunk.get("content", "")
         
-        return {"content": response_content}
+        return InvokeResult(content=response_content)
 
     def invoke(self, messages: List[BaseMessage], **kwargs) -> Dict[str, Any]:
         """

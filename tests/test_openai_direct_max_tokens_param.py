@@ -62,3 +62,29 @@ def test_default_is_still_max_tokens():
         model = DirectOpenAIModel(model_name="glm-4.6")
     [kw] = _captured_kwargs(model)
     assert "max_tokens" in kw and "max_completion_tokens" not in kw
+
+
+def test_rate_limit_retry_clamps_the_same_parameter(openai_env, monkeypatch):
+    """The 429 retry lowers the limit under the name the request used."""
+    monkeypatch.setenv("ZIYA_MODEL", "gpt-5.4-mini")
+    model = ModelManager._initialize_openai_model(
+        ModelManager.get_model_config("openai", "gpt-5.4-mini"))
+    calls = []
+
+    async def create(**kw):
+        calls.append(dict(kw))
+        if len(calls) == 1:
+            raise RuntimeError("rate_limit_exceeded: Limit 30000, Requested 40000")
+        raise RuntimeError("stop after request")
+
+    model.client = MagicMock()
+    model.client.chat.completions.create = AsyncMock(side_effect=create)
+
+    async def run():
+        from langchain_core.messages import HumanMessage
+        return [c async for c in model.astream([HumanMessage(content="hi")])]
+    with patch("app.context.get_project_root", return_value="/tmp"):
+        asyncio.run(run())
+    first, retry = calls
+    assert "max_tokens" not in first and "max_tokens" not in retry
+    assert retry["max_completion_tokens"] < first["max_completion_tokens"]

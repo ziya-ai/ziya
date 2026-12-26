@@ -15,6 +15,7 @@ from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AI
 from langchain_core.tools import BaseTool
 from app.utils.logging_utils import logger
 from app.mcp.manager import get_mcp_manager
+from app.agents.wrappers.invoke_result import InvokeResult
 
 
 class DirectOpenAIModel:
@@ -22,6 +23,9 @@ class DirectOpenAIModel:
     Direct OpenAI model wrapper that uses the native openai SDK
     to support proper conversation history and native tool calling.
     """
+
+    # The classic name; __init__ replaces it for models that want another.
+    max_tokens_param = "max_tokens"
 
     def __init__(
         self,
@@ -31,8 +35,14 @@ class DirectOpenAIModel:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         extra_body: Optional[Dict[str, Any]] = None,
+        max_tokens_param: Optional[str] = None,
     ):
         self.model_name = model_name
+        # Name of the output-limit request parameter (model config
+        # "max_tokens_param").  GPT-5.x / 6.x on the OpenAI API reject
+        # `max_tokens` and want `max_completion_tokens`; z.ai, Meta and
+        # local servers keep the classic name.
+        self.max_tokens_param = max_tokens_param or "max_tokens"
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
         # Vendor-specific request params sent on every call (model_config
@@ -195,7 +205,7 @@ class DirectOpenAIModel:
                 "model": self.model_name,
                 "messages": history,
                 "temperature": self.temperature,
-                "max_tokens": effective_max,
+                self.max_tokens_param: effective_max,
                 "stream": True,
             }
             if openai_tools:
@@ -219,7 +229,7 @@ class DirectOpenAIModel:
                         self._tpm_limit = int(limit_match.group(1))
                         clamped = max(1024, self._tpm_limit - estimated_input - 512)
                         logger.warning(f"OpenAI 429: TPM limit={self._tpm_limit}, retrying with max_tokens={clamped}")
-                        request_kwargs["max_tokens"] = clamped
+                        request_kwargs[self.max_tokens_param] = clamped
                         self._retried_tpm = True
                         try:
                             stream = await self.client.chat.completions.create(**request_kwargs)
@@ -362,12 +372,15 @@ class DirectOpenAIModel:
     # ------------------------------------------------------------------
 
     async def ainvoke(self, messages: List[BaseMessage], **kwargs) -> Dict[str, Any]:
-        """Non-streaming invocation. Collects the full response."""
+        """Non-streaming invocation. Collects the full response.
+
+        The result is a dict that also has a ``content`` attribute, since
+        callers written for LangChain models read ``response.content``."""
         content = ""
         async for chunk in self.astream(messages, **kwargs):
             if chunk.get("type") == "text":
                 content += chunk.get("content", "")
-        return {"content": content}
+        return InvokeResult(content=content)
 
     def invoke(self, messages: List[BaseMessage], **kwargs) -> Dict[str, Any]:
         """Synchronous invocation."""
