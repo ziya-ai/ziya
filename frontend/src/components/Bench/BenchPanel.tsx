@@ -87,7 +87,7 @@ export const BenchPanel: React.FC<BenchPanelProps> = ({ bench, shellAttention, o
     const [creating, setCreating] = useState(false);
     // Set when Find is opened for one name (a server a package is missing).
     const [findQuery, setFindQuery] = useState('');
-    // null until the user picks: the board then opens by package when it can.
+    // null until the user picks: the board then opens flat.
     const [groupPref, setGroupPref] = useState<GroupBy | null>(() => {
         try { const v = localStorage.getItem(GROUP_PREF_KEY); return v === 'package' || v === 'none' ? v : null; }
         catch { return null; }
@@ -111,7 +111,7 @@ export const BenchPanel: React.FC<BenchPanelProps> = ({ bench, shellAttention, o
     const finding = mode === 'find' && !!bench.find;
     // Offered only when something on this bench came from a package.
     const packaged = hasPackages(bench.items);
-    const groupBy: GroupBy = groupPref ?? (packaged ? 'package' : 'none');
+    const groupBy: GroupBy = groupPref ?? 'none';
     return (
         // Scrolls when the window is too short for the board's floor plus the strips under it.
         <div data-testid="bench-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0,

@@ -198,14 +198,19 @@ describe('panel selector', () => {
         expect(screen.getByTestId('bench-board')).toBeInTheDocument();
         expect(screen.queryByTestId('groupby-package')).toBeNull();
     });
-    it('starts by package when nothing was chosen, and writes no choice of its own', () => {
+    // 2026-12-25: the board opened by package whenever anything was packaged.
+    it('starts flat when nothing was chosen, and writes no choice of its own', () => {
         render(<BenchPanel bench={panelModel()} />);
-        expect(screen.getByTestId('groupby-package')).toHaveAttribute('aria-selected', 'true');
-        expect(screen.getByTestId('group-ondemand|Big')).toBeInTheDocument();
+        expect(screen.getByTestId('groupby-none')).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByTestId('groupby-package')).toHaveAttribute('aria-selected', 'false');   // still offered
+        expect(screen.getByTestId('card-skill:own')).toBeInTheDocument();
+        expect(screen.queryByTestId('group-ondemand|Big')).toBeNull();
         expect(localStorage.getItem(GROUP_PREF_KEY)).toBeNull();
     });
-    it('flat is a choice that is remembered, and regrouping is too', () => {
+    it('by package is a choice that is remembered, and going back to flat is too', () => {
         const { unmount } = render(<BenchPanel bench={panelModel()} />);
+        fireEvent.click(screen.getByTestId('groupby-package'));
+        expect(screen.getByTestId('group-ondemand|Big')).toBeInTheDocument();
         fireEvent.click(screen.getByTestId('groupby-none'));
         expect(screen.queryByTestId('group-ondemand|Big')).toBeNull();
         expect(screen.getByTestId('card-skill:own')).toBeInTheDocument();
