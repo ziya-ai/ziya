@@ -652,6 +652,15 @@ def bulk_sync_chats(project_id: str, data: ChatBulkSync):
                     # for good.  A real incoming title (a rename) still wins.
                     merged['title'] = merge_title(
                         merged.get('title'), existing_extra.get('title'))
+                    # createdAt never moves later.  A browser record with no
+                    # createdAt is pushed with its last-accessed time in its
+                    # place (conversationToServerChat), so taking the push
+                    # wholesale moved the creation time to the latest message.
+                    _created = [v for v in (existing_extra.get('createdAt'),
+                                            merged.get('createdAt'))
+                                if isinstance(v, int) and v > 0]
+                    if _created:
+                        merged['createdAt'] = min(_created)
                     # Map frontend's folderId to server's groupId FIRST.  The
                     # frontend's authoritative field is folderId; groupId is
                     # absent from its payload.  This must run before the

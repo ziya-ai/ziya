@@ -1513,6 +1513,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
                     // Use currentFolderId for brand-new inline conversations, but
                     // never auto-place inside TaskPlan (swarm) folders.
                     folderId: (currentFolderId && folders.find(f => f.id === currentFolderId)?.taskPlan) ? null : currentFolderId,
+                    createdAt: Date.now(),
                     lastAccessedAt: Date.now(),
                     lastActiveAt: Date.now(),
                     isActive: true, // Explicitly set to true
@@ -1677,6 +1678,9 @@ export function ChatProvider({ children }: ChatProviderProps) {
                 projectId: currentProject?.id,
                 messages: [],
                 folderId: targetFolderId,
+                // Set here: a record without one is pushed with its
+                // last-accessed time as its creation time.
+                createdAt: Date.now(),
                 lastAccessedAt: Date.now(),
                 isActive: true,
                 _version: Date.now(),
@@ -5453,6 +5457,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
             ...source,
             id: newId,
             title: `Fork: ${source.title}`,
+            // The spread copies the source's createdAt; the fork is made now.
+            createdAt: Date.now(),
             lastAccessedAt: Date.now(),
             // The spread copies the source's lastActiveAt, which the sidebar
             // prefers over lastAccessedAt; a new fork is active now.
