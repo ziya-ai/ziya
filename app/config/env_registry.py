@@ -448,6 +448,10 @@ _VARS: List[EnvVar] = [
     EnvVar("ZIYA_SPAWN_SUPERVISOR", bool, True, EnvCategory.FEATURES,
            "Follow up on chat_spawn children: restart, remind, and resume "
            "the parent (app/utils/spawn_supervisor.py). Set 0 to turn off."),
+    EnvVar("ZIYA_RESUME_RUNS_AFTER_RESTART", bool, True, EnvCategory.FEATURES,
+           "Resume Task Card runs a server restart held, at the block they "
+           "stopped in (app/agents/task_run_restart_resume.py). Set 0 to "
+           "turn off."),
     EnvVar("ZIYA_HOOKS", bool, True, EnvCategory.FEATURES,
            "Run configured lifecycle hooks (app/utils/lifecycle_hooks.py). "
            "Set 0 to turn off."),
