@@ -136,10 +136,13 @@ def test_startup_sweep_runs_in_a_worker_thread_before_the_server_serves():
     src = (Path(tr_module().__file__).parents[1] / "server.py").read_text()
     body = src[src.index("async def lifespan("):]
     fn = body.index("def _reconcile_task_runs() -> int:")
-    call = body.index("storage.reconcile_stale_runs()")
+    # The sweep reports the runs it held for the restart resumer
+    # (app/agents/task_run_restart_resume.py), which starts after the hop.
+    call = body.index("storage.reconcile_stale_runs(")
     hop = body.index("await asyncio.to_thread(_reconcile_task_runs)")
-    assert fn < call < hop < body.index("\n    yield\n")
-    assert body.count("storage.reconcile_stale_runs()") == 1
+    resume = body.index("task_run_restart_resume.start(_restart_held)")
+    assert fn < call < hop < resume < body.index("\n    yield\n")
+    assert body.count("storage.reconcile_stale_runs(") == 1
 
 
 def tr_module():

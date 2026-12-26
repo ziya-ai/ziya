@@ -836,6 +836,14 @@ async def _default_cancel(conversation_id: str) -> bool:
     return await chat_turn_relay.cancel_turn(conversation_id, HUNG_REASON)
 
 
+def _restart_resume_pending(run_id: str) -> bool:
+    try:
+        from app.agents import task_run_restart_resume
+        return task_run_restart_resume.is_pending(run_id)
+    except Exception:  # noqa: BLE001 -- unknown is not pending
+        return False
+
+
 def _work_sync(conversation_id: str) -> List[Dict[str, Any]]:
     """The managed jobs and Task Card runs ``conversation_id`` started:
     ``{kind, id, label, live, result}``.  Sync; run off the loop."""
@@ -880,9 +888,18 @@ def _work_sync(conversation_id: str) -> List[Dict[str, Any]]:
             run = runs.get(b.run_id) if b.run_id else None
             if run is None:
                 continue
+            # A run the server's restart held and that is about to be
+            # resumed (app/agents/task_run_restart_resume.py) is still work
+            # in progress: its conversation is not told that it ended.
+            resuming = _restart_resume_pending(str(run.id))
+            if resuming:
+                result = "held by the server restart; being resumed"
+            elif run.status in _LIVE_RUN:
+                result = str(run.status)
+            else:
+                result = f"ended {run.status}"
             out.append({"kind": "task run", "id": str(run.id), "label": f"card {run.card_id}",
-                        "live": run.status in _LIVE_RUN, "result": f"ended {run.status}"
-                        if run.status not in _LIVE_RUN else str(run.status)})
+                        "live": run.status in _LIVE_RUN or resuming, "result": result})
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"🧭 SUPERVISOR: could not list runs for {conversation_id[:8]}: {exc!r}")
     return out

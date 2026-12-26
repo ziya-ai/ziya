@@ -1223,7 +1223,9 @@ class TaskRunStorage(BaseStorage[TaskRun]):
 
     # ---- startup reconciliation -----------------------------------
 
-    def reconcile_stale_runs(self) -> int:
+    def reconcile_stale_runs(
+        self, restart_held: Optional[List[dict]] = None,
+    ) -> int:
         """Sweep on-disk runs and reconcile any live row that no running
         process owns (see ``executor_alive``): a row left behind by a
         server lifetime that ended has no executor behind it.
@@ -1232,6 +1234,11 @@ class TaskRunStorage(BaseStorage[TaskRun]):
         recovery banner and resume-from-block flow are built around.
         Idempotent.
         Safe to call at startup before any new runs are launched.
+
+        ``restart_held``, when given, receives one ``{run_id, was,
+        last_active_ms}`` per run this call held for ``server_restart``:
+        its status and last write before the hold.  The caller resumes
+        those (app/agents/task_run_restart_resume.py).
 
         Returns the count of runs reconciled.
         """
@@ -1301,6 +1308,11 @@ class TaskRunStorage(BaseStorage[TaskRun]):
                     "blocks and banked iterations are kept; resume from "
                     "the block it stopped in."
                 )
+                if restart_held is not None:
+                    restart_held.append({
+                        "run_id": run.id, "was": data.get("status"),
+                        "last_active_ms": run.updated_at,
+                    })
             run.cancel_requested = False
             run.pause_requested = False
             if run.completed_at is None:

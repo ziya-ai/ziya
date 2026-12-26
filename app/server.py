@@ -1004,6 +1004,8 @@ async def lifespan(app: FastAPI):
     # one install); on the event loop that stalled startup (stall report of
     # 2026-12-06), so it runs in a worker thread.  It is still awaited
     # before ``yield``: no run is launched until it has finished.
+    _restart_held: list = []
+
     def _reconcile_task_runs() -> int:
         from pathlib import Path as _Path
         from app.storage.task_runs import TaskRunStorage
@@ -1021,7 +1023,10 @@ async def lifespan(app: FastAPI):
                 continue
             try:
                 storage = TaskRunStorage(project_dir)
-                n = storage.reconcile_stale_runs()
+                _held: list = []
+                n = storage.reconcile_stale_runs(_held)
+                _restart_held.extend(
+                    {**h, "project_id": project_dir.name} for h in _held)
                 if n:
                     logger.info(
                         f"Reconciled {n} stranded task run(s) in {project_dir.name}"
@@ -1037,6 +1042,16 @@ async def lifespan(app: FastAPI):
             logger.info(f"Task-run reconciliation: {total_reconciled} total marked held")
     except Exception as e:
         logger.warning(f"Task-run reconciliation skipped: {e}")
+
+    # Runs the restart held are resumed at the block they stopped in, in
+    # the background (app/agents/task_run_restart_resume.py).  A scheduled
+    # fire is left to the scheduler, which continues its own.
+    if _restart_held:
+        try:
+            from app.agents import task_run_restart_resume
+            task_run_restart_resume.start(_restart_held)
+        except Exception as e:
+            logger.warning(f"Task-run restart resume failed to start (non-fatal): {e}")
 
     # Background warm-up of the chat summary caches, followed by the
     # cross-project chat-integrity check (shadow-copy detection; warn-only

@@ -1398,6 +1398,24 @@ completed blocks and banked iterations are replayed from disk and only the
 interrupted block is redone. `POST /task-runs/{id}/cancel?force=true` is the
 same lever from the API.
 
+#### Runs across a server restart
+
+A run is driven by the server process, so a restart stops it. At the next
+start the run is recorded as `held` (reason `server_restart`) at the block it
+stopped in, and the server then resumes it by itself, as **Resume from here**
+would: a new run in the same lineage, bound to the same conversation, in which
+finished blocks and banked iterations replay and the interrupted block runs
+again. This covers runs started from a tile and runs a model started with
+`task_card_launch`, including from spawned conversations; a supervised
+conversation waiting on such a run keeps waiting for the resumed one. Left
+held for a person: a run that was paused, a run whose last write was more than
+a day before the restart, and a run a restart has ended three times in a row.
+A scheduled fire is continued by the scheduler under its own rules. Nothing is
+resumed while the model endpoint's credential is invalid; the check repeats
+every minute for up to a day. The interrupted block's own partial work (a
+half-finished model turn, a shell command in flight) is not recovered: that
+block starts over. `ZIYA_RESUME_RUNS_AFTER_RESTART=0` switches this off.
+
 #### Pausing or skipping one subtask
 
 Pause and Cancel act on the whole run. To act on one subtask, use the
