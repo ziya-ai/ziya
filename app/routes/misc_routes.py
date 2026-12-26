@@ -103,6 +103,7 @@ async def extract_document(file: UploadFile = File(...), request: Request = None
         if ext == '.pdf':
             try:
                 from app.utils.pdf_rag import should_use_pdf_rag
+                from app.context import get_project_root
                 # should_use_pdf_rag opens the file with pypdf to get a page
                 # count (and, for large files, does further parsing) — CPU
                 # work that must not block the event loop. Offload to a

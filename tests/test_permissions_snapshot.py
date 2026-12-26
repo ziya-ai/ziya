@@ -139,7 +139,11 @@ def test_base_policy_includes_safe_paths_and_patterns(monkeypatch):
     from app.config import write_policy as wp_mod
 
     class FakeMgr:
-        def get_policy(self):
+        # WritePolicyManager exposes the policy as a property.  This fake
+        # once defined get_policy() instead, which the real class has never
+        # had, and so kept this test green while every run recorded {}.
+        @property
+        def policy(self):
             return {
                 "safe_write_paths": [".ziya/", "/tmp/"],
                 "allowed_write_patterns": ["*.md", "tests/**"],

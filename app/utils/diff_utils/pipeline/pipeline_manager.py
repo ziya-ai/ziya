@@ -729,7 +729,7 @@ def _apply_diff_pipeline_locked(git_diff: str, file_path: str, request_id: Optio
                     logger.info(f"Checking hunk #{hunk_id}: status={tracker.status.value}")
                     if tracker.status == HunkStatus.PENDING:
                         # Get the hunk data
-                        hunk_data = next((h for h in pipeline.hunks if h.get('number') == hunk_id), None)
+                        hunk_data = tracker.hunk_data
                         if hunk_data:
                             # Check if this hunk is now in the file
                             # Use old_start as the position hint

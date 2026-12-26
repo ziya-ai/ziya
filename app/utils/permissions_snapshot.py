@@ -190,7 +190,7 @@ def _base_policy_snapshot() -> Dict[str, Any]:
     the caller treats it as "default everything"."""
     try:
         from ..config.write_policy import get_write_policy_manager
-        policy = get_write_policy_manager().get_policy()
+        policy = get_write_policy_manager().policy
         return {
             "safe_write_paths": list(policy.get("safe_write_paths", []) or []),
             "allowed_write_patterns": list(policy.get("allowed_write_patterns", []) or []),

@@ -1438,7 +1438,7 @@ class TokenCalibrator:
                 raise RuntimeError('app.agents.models not loaded')
             state = _mm_mod.ModelManager.get_state()
             model_id = state.get('model_id', '')
-            model_family = self._extract_model_family(model_id)
+            model_family = self._infer_model_family(model_id)
         except Exception:
             model_family = 'claude'  # Fallback
         
