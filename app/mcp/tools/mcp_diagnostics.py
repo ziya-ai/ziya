@@ -142,11 +142,12 @@ class McpServerStatusTool(BaseMCPTool):
         except Exception as e:  # noqa: BLE001
             return _text(f"Error: could not access the MCP manager — {e}")
 
-        if not getattr(manager, "is_initialized", False):
+        # The manager is initialized asynchronously, but it is created synchronously.
+        # If it's the DisabledMCPManager, it will never be initialized.
+        if not getattr(manager, "is_initialized", False) and type(manager).__name__ == "DisabledMCPManager":
             return _text(
                 "MCP is not initialized in this Ziya instance (it may be "
-                "disabled via ZIYA_ENABLE_MCP, or still starting). No server "
-                "diagnostics are available."
+                "disabled via ZIYA_ENABLE_MCP). No server diagnostics are available."
             )
 
         server_configs = getattr(manager, "server_configs", {}) or {}

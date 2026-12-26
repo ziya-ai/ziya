@@ -220,14 +220,41 @@ class TestDefaultAll:
 # ---------------------------------------------------------------------------
 
 class TestDegenerate:
-    def test_uninitialized_manager_reports_gracefully(self, monkeypatch):
-        mgr = _FakeManager(initialized=False)
+    def test_disabled_manager_reports_gracefully(self, monkeypatch):
+        # The stand-in get_mcp_manager returns when MCP is disabled; the
+        # tool recognizes it by class name.
+        class DisabledMCPManager(_FakeManager):
+            pass
+
+        mgr = DisabledMCPManager(initialized=False)
         monkeypatch.setattr(
             "app.mcp.manager.get_mcp_manager", lambda: mgr, raising=True,
         )
         result = _run(McpServerStatusTool())
         assert _payload(result) is None  # plain-text message, not a report
         assert "not initialized" in result["content"][0]["text"].lower()
+
+    def test_manager_still_starting_reports_its_servers(self, monkeypatch):
+        # Initialization finishes in the background.  Until it does, the
+        # configured servers and the clients created so far are reported:
+        # a server failing during startup is what this tool is asked about.
+        mgr = _healthy_and_failed_manager()
+        mgr.is_initialized = False
+        monkeypatch.setattr(
+            "app.mcp.manager.get_mcp_manager", lambda: mgr, raising=True,
+        )
+        report = _payload(_run(McpServerStatusTool()))
+        assert report is not None
+        assert {s["name"] for s in report["servers"]} == {"good", "broken", "never_started"}
+
+    def test_manager_still_starting_with_no_servers(self, monkeypatch):
+        mgr = _FakeManager(initialized=False)
+        monkeypatch.setattr(
+            "app.mcp.manager.get_mcp_manager", lambda: mgr, raising=True,
+        )
+        result = _run(McpServerStatusTool())
+        assert _payload(result) is None
+        assert "no mcp servers are configured" in result["content"][0]["text"].lower()
 
     def test_unknown_server_name_lists_known(self, monkeypatch):
         mgr = _healthy_and_failed_manager()
