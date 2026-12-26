@@ -27,6 +27,11 @@ def pytest_configure(config):
 
 # Vars pytest itself owns and rewrites per test phase.  Snapshotting them is
 # noise, and restoring them would fight pytest's own bookkeeping.
+# Starlette's TestClient sends "Host: testserver", and the Host guard
+# (app/utils/host_guard.py) answers to loopback names only.  Set at import,
+# so it is in the snapshot _restore_environ takes before every test.
+os.environ.setdefault("ZIYA_ALLOWED_HOSTS", "testserver")
+
 _ENV_GUARD_IGNORE_PREFIXES = ("PYTEST_",)
 
 

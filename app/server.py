@@ -2068,6 +2068,12 @@ async def connection_state_middleware(request: Request, call_next):
             request.state.disconnected = True
         raise
 
+# Host guard, outermost: registered last, so it runs first.  A Host header
+# naming another site (DNS rebinding) is refused before anything else runs,
+# WebSocket upgrades included (app/utils/host_guard.py).
+from app.utils.host_guard import HostGuardMiddleware
+app.add_middleware(HostGuardMiddleware)
+
 # Import and include MCP routes
 from app.routes.mcp_routes import router as mcp_router
 app.include_router(mcp_router)

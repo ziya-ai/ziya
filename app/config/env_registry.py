@@ -350,6 +350,10 @@ _VARS: List[EnvVar] = [
     EnvVar("ZIYA_STRICT_ORIGIN", bool, False, EnvCategory.SECURITY,
            "Reject state-changing HTTP requests carrying no Origin/Referer "
            "header (recommended when binding to 0.0.0.0)."),
+    EnvVar("ZIYA_ALLOWED_HOSTS", str, "", EnvCategory.SECURITY,
+           "Host header names the server answers to besides the loopback "
+           "names, comma-separated; '*' turns the Host check off. --host "
+           "sets it for a non-loopback bind (app/utils/host_guard.py)."),
     EnvVar("ZIYA_CSP_MODE", str, "relaxed", EnvCategory.SECURITY,
            "Content-Security-Policy strictness: 'relaxed' (default — allows "
            "unsafe-inline/unsafe-eval and the jsdelivr origin so Mermaid/Vega "

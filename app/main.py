@@ -661,6 +661,13 @@ def start_server(args):
                     f"Binding server on {bind_host}:{args.port} — Ziya has no built-in auth layer. "
                     f"Ensure network access is restricted (firewall, VPN, or SSH tunnel)."
                 )
+                # The Host guard (app/utils/host_guard.py) answers to loopback
+                # names only.  Add the bound address; a wildcard bind turns the
+                # check off, since the names clients on the network use are
+                # not known.  A value the user set is kept.
+                if not os.environ.get("ZIYA_ALLOWED_HOSTS"):
+                    os.environ["ZIYA_ALLOWED_HOSTS"] = (
+                        "*" if bind_host in ("0.0.0.0", "::", "") else bind_host)
             # On a remote/headless host 127.0.0.1 is not where the user's
             # browser is. Say so, with the tunnel command, before uvicorn's own
             # "running on http://127.0.0.1" line invites the wrong click.

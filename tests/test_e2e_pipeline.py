@@ -454,7 +454,8 @@ class TestE2EPipelineFastAPIIntegration:
             from app.server import app as fastapi_app
 
             transport = ASGITransport(app=fastapi_app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # A loopback base URL: the Host guard refuses any other name.
+            async with AsyncClient(transport=transport, base_url="http://localhost:6969") as client:
                 response = await client.post(
                     "/api/chat",
                     json={
