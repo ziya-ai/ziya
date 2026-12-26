@@ -90,10 +90,15 @@ def _pick_project_and_chat() -> Optional[tuple]:
     return None
 
 
-pytestmark = pytest.mark.skipif(
+# ``integration``: this file drives a LIVE server.  It launches a real task
+# run (about 300K model tokens on 2026-12-12) in the developer's most recent
+# conversation, so it must not run just because a server happens to be up.
+# Run it on purpose:  pytest -m integration tests/test_api_smoke.py
+_skip_without_backend = pytest.mark.skipif(
     not _backend_reachable(),
     reason=f"No Ziya backend reachable at {BASE} — skipping HTTP smoke tests",
 )
+pytestmark = [pytest.mark.integration, _skip_without_backend]
 
 
 @pytest.fixture(scope="module")
