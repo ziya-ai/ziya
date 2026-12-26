@@ -200,8 +200,12 @@ export const ActiveContextBar: React.FC = () => {
   };
   // Nothing to hide at or under the cap: no chip, no collapse control, and
   // a stored "collapsed" preference is ignored rather than folding 3 pills.
+  // The "+N" chip stacks always-on skills only.  Folding to one line counts
+  // every pill drawn: skills the model loaded on demand are pills too, and
+  // eight of them beside two always-on skills offered no way to fold.
   const stackable = activeSkills.length > CONTEXT_BAR_SKILL_CAP;
-  const collapsed = stackable && prefs.collapsed;
+  const foldable = activeSkills.length + pickedUpSkills.length > CONTEXT_BAR_SKILL_CAP;
+  const collapsed = foldable && prefs.collapsed;
   const shownSkills = stackable && !prefs.expanded
     ? activeSkills.slice(0, CONTEXT_BAR_SKILL_CAP) : activeSkills;
   const stackedSkills = activeSkills.slice(shownSkills.length);
@@ -365,8 +369,8 @@ export const ActiveContextBar: React.FC = () => {
           </div>
         )}
 
-        {/* Fold the skills to one line; only offered when something stacks */}
-        {stackable && !collapsed && (
+        {/* Fold the skills to one line; offered when the pills pass the cap */}
+        {foldable && !collapsed && (
           <button
             type="button"
             data-testid="skill-collapse"
