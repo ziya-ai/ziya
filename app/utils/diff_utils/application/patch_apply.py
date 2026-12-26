@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 # This constant is kept for backward compatibility but should use get_confidence_threshold('medium')
 MIN_CONFIDENCE = get_confidence_threshold('medium')  # Medium confidence threshold for fuzzy matching
 
+from .hunk_alignment import apply_hunk_by_alignment, hunk_ops, indent_shift, shift_line, usable_shift
+
 def _normalize_for_idempotency(line: str) -> str:
     """
     Normalize a line for idempotency-detection comparison.
@@ -640,38 +642,65 @@ def apply_surgical_changes_by_content(original_lines: List[str], hunk: Dict[str,
             # keeps each addition where the hunk has it.
             return original_lines
     
-    # Find each removed line in the file by content
+    # The hunk's own structure decides which file lines go and where the
+    # added lines land.  The search below takes the first line equal to each
+    # removed line from 20 lines above the hunk and puts every added line at
+    # the first of them: a removed '"""' matched the docstring closer of the
+    # function above, and two added comment lines landed inside that
+    # docstring (MRE_comment_only_changes, hunk 6).
+    ending = '\n'
+    if 0 <= position < len(original_lines):
+        ending = original_lines[position][len(original_lines[position].rstrip('\r\n')):] or '\n'
+    aligned = apply_hunk_by_alignment(original_lines, hunk, position,
+                                      normalize_line_for_comparison, ending)
+    if aligned is not None:
+        return aligned
+
+    # What is left is a hunk whose old side cannot be mapped onto the file.
+    # Only one shape is still applied: a single block of removed lines with
+    # the added lines directly after it, where that block is in the file as
+    # one piece.  Removed lines used to be looked up one at a time, first
+    # hit from 20 lines above, and every added line put at the first of
+    # them; with several change blocks, or a removed line that also occurs
+    # above the hunk, that deleted lines the hunk does not name.
+    ops = hunk_ops(hunk)
+    if ops is None:
+        return original_lines
+    markers = ''.join(m for m, _t in ops).strip(' ')
+    if not re.fullmatch(r'-+\++', markers):
+        return original_lines
     removed_norm = [normalize_line_for_comparison(l) for l in removed_lines]
+    n = len(removed_norm)
     search_start = max(0, position - 20)
     search_end = min(len(original_lines), position + 60)
-    
-    file_indices = []
-    search_from = search_start
-    for norm in removed_norm:
-        for i in range(search_from, search_end):
-            if normalize_line_for_comparison(original_lines[i]) == norm:
-                file_indices.append(i)
-                search_from = i + 1
-                break
-        else:
-            return original_lines  # Can't find removed line
-    
-    if not file_indices:
+    candidates = [
+        i for i in range(search_start, search_end - n + 1)
+        if [normalize_line_for_comparison(l) for l in original_lines[i:i + n]] == removed_norm
+    ]
+    if not candidates:
         return original_lines
-    
-    result = original_lines.copy()
-    first_pos = min(file_indices)
-    ending = result[first_pos][len(result[first_pos].rstrip('\r\n')):] or '\n'
-    
-    # Remove in reverse order
-    for idx in sorted(file_indices, reverse=True):
-        del result[idx]
-    
-    # Insert added lines at first removal position
-    for i, line in enumerate(added_lines):
-        result.insert(first_pos + i, line.rstrip('\r\n') + ending)
-    
-    return result
+    first_removed = next(i for i, (m, _t) in enumerate(x for x in ops if x[0] != '+') if m == '-')
+    expected = position + first_removed
+    best = min(abs(c - expected) for c in candidates)
+    nearest = [c for c in candidates if abs(c - expected) == best]
+    if len(nearest) != 1:
+        return original_lines   # two places equally near: not ours to choose
+    first_pos = nearest[0]
+    ending = original_lines[first_pos][len(original_lines[first_pos].rstrip('\r\n')):] or '\n'
+    return (original_lines[:first_pos]
+            + [line.rstrip('\r\n') + ending for line in added_lines]
+            + original_lines[first_pos + n:])
+
+
+def _added_signature_present(file_lines: List[str], added_lines: List[str]) -> bool:
+    """True when a long addition (more than 10 lines) is already in the file,
+    judged by its first five lines."""
+    if not added_lines or len(added_lines) <= 10:
+        return False
+    signature = '\n'.join(line.strip() for line in added_lines[:5] if line.strip())
+    if not signature:
+        return False
+    return signature in '\n'.join(line.strip() for line in file_lines if line.strip())
 
 
 def is_whitespace_only_change(old_lines: List[str], new_lines: List[str]) -> bool:
@@ -1787,6 +1816,20 @@ def apply_diff_with_difflib_hybrid_forced(
                         if abs(diff) == 1:
                             indent_adjustment = diff
                 
+                # The file's context is indented differently from the diff's
+                # by one amount throughout (a diff written against a copy one
+                # level shallower): the added lines move by that amount.
+                _uniform_shift = None
+                if has_indent_mismatch:
+                    _ctx_diff = [l for l, a in zip(h['new_lines'], new_lines_is_addition) if not a]
+                    _uniform_shift = usable_shift(indent_shift(
+                        (l, final_lines_with_endings[fi])
+                        for l, fi in zip(_ctx_diff, context_file_indices)
+                        if fi < len(final_lines_with_endings)
+                        and normalize_line_for_comparison(l)
+                        == normalize_line_for_comparison(final_lines_with_endings[fi])),
+                        h.get('added_lines', []))
+
                 for i, (line, is_add) in enumerate(zip(h['new_lines'], new_lines_is_addition)):
                     if is_add:
                         # Added line - adjust indentation if needed
@@ -1803,7 +1846,7 @@ def apply_diff_with_difflib_hybrid_forced(
                                 # Line already has correct indentation, don't adjust
                                 new_lines_content.append(line)
                         elif has_indent_mismatch and line.strip():
-                            new_lines_content.append(line.rstrip('\r\n'))
+                            new_lines_content.append(shift_line(line.rstrip('\r\n'), _uniform_shift))
                         else:
                             new_lines_content.append(line)
                     else:
@@ -1959,12 +2002,20 @@ def apply_diff_with_difflib_hybrid_forced(
                 # BUT preserve original file content for context lines to avoid indentation corruption
                 preserved_new_lines = []
                 old_block_idx = 0
+                # A diff written against a copy indented differently by one
+                # amount throughout: its added lines move by that amount too.
+                _shift = usable_shift(indent_shift(
+                    (old_block[i], final_lines_with_endings[remove_pos + i])
+                    for i in range(len(old_block))
+                    if normalize_line_for_comparison(old_block[i])
+                    == normalize_line_for_comparison(final_lines_with_endings[remove_pos + i])),
+                    h['added_lines'])
                 for i, (line, is_add) in enumerate(zip(h['new_lines'], new_lines_is_addition)):
                     if is_add:
                         # Added line - taken from the diff as written.  Only the
                         # newline comes off: an author's trailing space is part
                         # of the line (git apply keeps it; json_escape_sequence).
-                        preserved_new_lines.append(line.rstrip('\r\n'))
+                        preserved_new_lines.append(shift_line(line.rstrip('\r\n'), _shift))
                     else:
                         # Context line - use original file's line to preserve exact content
                         file_idx = remove_pos + old_block_idx
@@ -1982,6 +2033,23 @@ def apply_diff_with_difflib_hybrid_forced(
                 insert_pos = remove_pos
                 end_remove_pos = remove_pos + actual_remove_count
             else:
+                # The context does not match line for line.  Place the added
+                # lines from the hunk's own structure when its old side can
+                # be aligned with the file at the matched position; the
+                # single-line searches below are for hunks it cannot map.
+                _aligned_result = apply_hunk_by_alignment(
+                    final_lines_with_endings, h, remove_pos,
+                    normalize_line_for_comparison, dominant_ending)
+                if _aligned_result is not None:
+                    if _added_signature_present(final_lines_with_endings, h.get('added_lines', [])):
+                        logger.warning(f"Hunk #{hunk_idx}: Added content signature already exists in file, skipping to avoid duplication")
+                        continue
+                    logger.info(f"Hunk #{hunk_idx}: Pure addition placed by aligning the hunk with the file at {remove_pos}")
+                    final_lines_with_endings = _aligned_result
+                    offset += len(h['added_lines'])
+                    applied_hunks.append((h, remove_pos, len(old_block), len(old_block) + len(h['added_lines'])))
+                    continue
+
                 # Duplicate-trailing-line guard (low-information anchor fix).
                 #
                 # A common malformed-diff shape emits, as '+' additions, a trailing
@@ -2016,10 +2084,20 @@ def apply_diff_with_difflib_hybrid_forced(
                 _dup_lo = max(0, _expected_ins - 2)
                 _dup_hi = _expected_ins + 2
                 _dup_handled = False
+                # The hunk's own context below its additions.  File lines that
+                # this context accounts for are not a restatement of the added
+                # lines: a block ending in 'continue' and a blank line, added
+                # above context that also holds 'continue' and a blank line,
+                # lost those two lines to this guard.
+                _last_add = max((i for i, a in enumerate(new_lines_is_addition) if a), default=-1)
+                _ctx_below = [normalize_line_for_comparison(l)
+                              for l in h['new_lines'][_last_add + 1:]] if new_lines_is_addition else []
                 for _k in range(len(_norm_added), 0, -1):
                     _suffix = _norm_added[len(_norm_added) - _k:]
                     if not any(s.strip() for s in _suffix):
                         continue  # an all-blank suffix is not a meaningful anchor
+                    if any(_ctx_below[i:i + _k] == _suffix for i in range(len(_ctx_below) - _k + 1)):
+                        continue  # those file lines are the hunk's context
                     _found_at = -1
                     _hi = min(_dup_hi, len(_file_norm) - _k)
                     for _fi in range(_dup_lo, _hi + 1):
@@ -2063,13 +2141,30 @@ def apply_diff_with_difflib_hybrid_forced(
                 # Find insertion point by locating context_before in the file
                 # Start searching from remove_pos to avoid finding wrong matches earlier in file
                 if not _dup_handled:
-                  insert_pos = remove_pos + len(old_block)  # Default to end of context
+                  # Default: the slot the hunk gives the first added line in
+                  # the matched block (the old lines above it).  It used to
+                  # be the end of the block, so an insertion whose context
+                  # line above is not in the file as written landed below
+                  # the hunk's whole old side.
+                  insert_pos = remove_pos + len(old_block)
+                  if True in new_lines_is_addition:
+                      insert_pos = min(len(final_lines_with_endings), remove_pos + sum(
+                          1 for a in new_lines_is_addition[:new_lines_is_addition.index(True)] if not a))
                   actual_remove_count = 0
                   if context_before:
                     context_before_norm = normalize_line_for_comparison(context_before)
                     # Search starting from remove_pos, not from beginning of file
                     search_start = max(0, remove_pos - 5)  # Allow small buffer for off-by-one
-                    for i in range(search_start, len(final_lines_with_endings)):
+                    # Of the lines equal to context_before, the one nearest
+                    # its own slot in the matched block.  The first hit from
+                    # 5 lines above was an outer 'try:' 4 lines before the
+                    # block, where the hunk's 'try:' was 3 lines into it.
+                    _ctx_slot = remove_pos + max(
+                        0, sum(1 for a in new_lines_is_addition[:new_lines_is_addition.index(True)] if not a) - 1)
+                    _ctx_hits = [i for i in range(search_start, len(final_lines_with_endings))
+                                 if normalize_line_for_comparison(final_lines_with_endings[i]) == context_before_norm]
+                    _ctx_hits = sorted(_ctx_hits, key=lambda i: abs(i - _ctx_slot))[:1]
+                    for i in _ctx_hits:
                         if normalize_line_for_comparison(final_lines_with_endings[i]) == context_before_norm:
                             # Found context_before - insert after it
                             insert_pos = i + 1
@@ -2097,16 +2192,9 @@ def apply_diff_with_difflib_hybrid_forced(
             
             # Check for duplicate content before skipping duplicate check
             added_lines_only = h.get('added_lines', [])
-            if added_lines_only and len(added_lines_only) > 10:
-                # Use first 5 lines as signature to detect if content already exists
-                signature_lines = added_lines_only[:5]
-                signature = '\n'.join([line.strip() for line in signature_lines if line.strip()])
-                
-                # Check if this signature already exists in the file
-                file_content = '\n'.join([line.strip() for line in final_lines_with_endings if line.strip()])
-                if signature and signature in file_content:
-                    logger.warning(f"Hunk #{hunk_idx}: Added content signature already exists in file, skipping to avoid duplication")
-                    continue
+            if _added_signature_present(final_lines_with_endings, added_lines_only):
+                logger.warning(f"Hunk #{hunk_idx}: Added content signature already exists in file, skipping to avoid duplication")
+                continue
             
             # Skip duplicate check for pure additions (line-level duplicates)
             skip_duplicate_check = True
@@ -2134,6 +2222,45 @@ def apply_diff_with_difflib_hybrid_forced(
                         removed_indices.add(i)
                         removed_idx += 1
                 
+                # The position may be a fuzzy guess.  Deleting by index
+                # there removed whatever line sat in the slot: after an
+                # earlier hunk had replaced the line, a second hunk deleting
+                # it took the replacement out and both were reported applied.
+                _slots_hold_removed = all(
+                    remove_pos + i < len(final_lines_with_endings)
+                    and normalize_line_for_comparison(final_lines_with_endings[remove_pos + i])
+                    == normalize_line_for_comparison(old_block[i])
+                    for i in removed_indices)
+                if not _slots_hold_removed or len(removed_indices) != len(removed_lines):
+                    _aligned_result = apply_hunk_by_alignment(
+                        final_lines_with_endings, h, remove_pos,
+                        normalize_line_for_comparison, dominant_ending)
+                    if _aligned_result is None:
+                        _lost = next((old_block[i] for i in sorted(removed_indices)
+                                      if remove_pos + i >= len(final_lines_with_endings)
+                                      or normalize_line_for_comparison(final_lines_with_endings[remove_pos + i])
+                                      != normalize_line_for_comparison(old_block[i])),
+                                     removed_lines[0])
+                        msg = (
+                            f"Hunk #{hunk_idx} => the line it removes is not in the file at "
+                            f"line {remove_pos + 1} ({_lost.strip()!r}), skipping. "
+                            f"Hint: the diff was written against other content; regenerate it "
+                            f"from the current file."
+                        )
+                        logger.error(msg)
+                        hunk_failures.append((msg, {
+                            "status": "error",
+                            "type": "removed_lines_not_in_file",
+                            "hunk": hunk_idx,
+                            "position": remove_pos,
+                            "confidence": h.get('fuzzy_ratio', 0.0),
+                            "missing_removed_lines": [_lost],
+                        }))
+                        continue
+                    final_lines_with_endings = _aligned_result
+                    logger.info(f"Hunk #{hunk_idx}: Pure deletion applied by aligning the hunk with the file at {remove_pos}")
+                    continue
+
                 # Now remove only those positions from the file
                 old_block_region_start = remove_pos
                 result_lines = []

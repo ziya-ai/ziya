@@ -1,4 +1,4 @@
 {
-    "description": "Add debug logging for math expression processing to diagnose mathbf rendering issues",
+    "description": "Add debug logging for math expression processing to diagnose mathbf rendering issues NOTE (2026-12-26): expected.tsx regenerated. The file is indented 4 spaces more than the diff, and hunk 1 is placed by the difflib stage. The old expected.tsx had hunk 1's console.log block after 'try {' (below the hunk's whole old side) and both hunks' added lines at the diff's indentation; the diff puts the block above '// Process math only in non-code segments'.",
     "target_file": "MarkdownRenderer.tsx"
 }

@@ -1,6 +1,4 @@
 {
     "target_file": "test.py",
-    "description": "Test case: simple_three_hunk_insert",
-    "expect_error": true,
-    "expect_error_reason": "The diff does not fit the file (see CHANGELOG 2026-12-26): the applier must refuse it and leave the file unchanged."
+    "description": "Three hunks written against a copy of the file indented 4 spaces less, with a stale context line in hunks 1 and 3 and a blank context line the file does not have in hunk 2. NOTE (2026-12-26): expected.py is the three hunks at their own anchors (after the inner 'try:', after 'content = chunk.content', replacing the string chunk 'yield') with the added lines indented 4 more, as the file is. The earlier expected.py was invalid Python (a recording of a misplacing applier) and the case was briefly expect_error."
 }

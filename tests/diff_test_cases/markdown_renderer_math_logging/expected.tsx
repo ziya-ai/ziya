@@ -4778,31 +4778,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ markdow
                             return segment;
                         }
 
+                        console.log('📐 Processing math in segment:', {
+                            segmentPreview: segment.substring(0, 100),
+                            hasMathbf: segment.includes('mathbf'),
+                            hasDisplayMath: segment.includes('$$')
+                        });
+
                         // Process math only in non-code segments
                         let processed = segment;
 
                         try {
-                    console.log('📐 Processing math in segment:', {
-                        segmentPreview: segment.substring(0, 100),
-                        hasMathbf: segment.includes('mathbf'),
-                        hasDisplayMath: segment.includes('$$')
-                    });
-
                             // DEBUG: Check if this segment contains mathbf
                             if (segment.includes('mathbf')) {
                                 console.log('📐 SEGMENT with mathbf detected:', segment.substring(0, 200));
                             }
                             
                             // Handle display math $$...$$
-                        const beforeReplace = processed;
+                            const beforeReplace = processed;
                             processed = processed.replace(
                                 /\$\$([\s\S]+?)\$\$/g,
-                            (match, captured) => {
-                                console.log('📐 DISPLAY MATH REPLACEMENT:', { match: match.substring(0, 100), captured: captured.substring(0, 100), hasMathbf: captured.includes('mathbf') });
-                                return '\n<div class="math-display-block">MATH_DISPLAY:' + captured + '</div>\n';
-                            }
+                                (match, captured) => {
+                                    console.log('📐 DISPLAY MATH REPLACEMENT:', { match: match.substring(0, 100), captured: captured.substring(0, 100), hasMathbf: captured.includes('mathbf') });
+                                    return '\n<div class="math-display-block">MATH_DISPLAY:' + captured + '</div>\n';
+                                }
                             );
-                        console.log('📐 After display math replace:', { changed: beforeReplace !== processed, processedPreview: processed.substring(0, 200) });
+                            console.log('📐 After display math replace:', { changed: beforeReplace !== processed, processedPreview: processed.substring(0, 200) });
 
                             // Handle inline math $...$
                             processed = processed.replace(

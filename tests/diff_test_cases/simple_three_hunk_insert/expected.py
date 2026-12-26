@@ -62,27 +62,28 @@ class StreamingMiddleware(BaseHTTPMiddleware):
             async for chunk in original_iterator:
                 # Log chunk info for debugging
                 logger.info("=== AGENT astream received chunk ===")
-            logger.info(f"Chunk type: {type(chunk)}")
-            
-            try:
-                # Check if chunk is already a Gemini error response
-                if isinstance(chunk, str) and chunk.startswith('data: {"error"'):
-                    yield chunk
-                    continue
-                    
-                # Handle AIMessageChunk objects
-                if isinstance(chunk, AIMessageChunk):
-                        logger.info("Processing AIMessageChunk")
-                    content = chunk.content
-                    
-                    # Check if content is an error message
-                    if isinstance(content, str) and content.startswith('data: {"error"'):
-                        yield content
-                        continue
-                        
-                    yield f"data: {content}\n\n"
-                    continue
+                logger.info(f"Chunk type: {type(chunk)}")
                 
+                # Process the chunk
+                try:
+                    # Check if chunk is already a Gemini error response
+                    if isinstance(chunk, str) and chunk.startswith('data: {"error"'):
+                        yield chunk
+                        continue
+                    # Handle AIMessageChunk objects
+                    if isinstance(chunk, AIMessageChunk):
+                        logger.info("Processing AIMessageChunk")
+                        content = chunk.content
+                    
+                        # Check if content is an error message
+                        if isinstance(content, str) and content.startswith('data: {"error"'):
+                            yield content
+                            continue
+                        
+                        yield f"data: {content}\n\n"
+                        continue
+                    
+                    # Handle None chunks
                     if chunk is None:
                         logger.info("Skipping None chunk")
                         continue
@@ -108,15 +109,15 @@ class StreamingMiddleware(BaseHTTPMiddleware):
                         # If we couldn't extract content, skip this chunk
                         continue
                     
-                # Handle string chunks
-                if isinstance(chunk, str):
-                    logger.info("Processing string chunk")
-                    # Check if it's already an SSE message
-                    if chunk.startswith('data:'):
-                        yield chunk
-                    else:
-                        yield f"data: {chunk}\n\n"
-                    continue
+                    # Handle string chunks
+                    if isinstance(chunk, str):
+                        logger.info("Processing string chunk")
+                        # Check if it's already an SSE message
+                        if chunk.startswith('data:'):
+                            yield chunk
+                        else:
+                            yield f"data: {chunk}\n\n"
+                        
                         # Log chunk content preview
                         if len(chunk) > 200:
                             logger.info(f"String chunk preview:\n{chunk[:200]}...")

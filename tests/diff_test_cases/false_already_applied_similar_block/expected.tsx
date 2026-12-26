@@ -198,16 +198,16 @@ const Conversation: React.FC<ConversationProps> = memo(({ enableCodeApply, onOpe
                                         {renderRetryButton(actualIndex)}
                                     </div>
                                     <div className="message-content">
-                                                {isRawMode ? (
-                                                    <pre className="raw-markdown-view">{msg.content}</pre>
-                                                ) : (
-                                                    <MarkdownRenderer
-                                                        markdown={msg.content}
-                                                        enableCodeApply={enableCodeApply}
-                                                        onOpenShellConfig={onOpenShellConfig}
-                                                            isStreaming={false}
-                                                    />
-                                                )}
+                                        {isRawMode ? (
+                                            <pre className="raw-markdown-view">{msg.content}</pre>
+                                        ) : (
+                                            <MarkdownRenderer
+                                                markdown={msg.content}
+                                                enableCodeApply={enableCodeApply}
+                                                onOpenShellConfig={onOpenShellConfig}
+                                                    isStreaming={false}
+                                            />
+                                        )}
                                     </div>
                                 </>
                             ) : null}
