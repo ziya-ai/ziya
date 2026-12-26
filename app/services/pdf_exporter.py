@@ -143,12 +143,12 @@ def normalize_render_options(options: Optional[Dict[str, Any]]) -> Dict[str, Any
 # This browser-side program turns the live rendered #print-render-root into a
 # standalone, inert, offline-viewable HTML document.  It is a plain JS string
 # (not f-string / not templated) so it never interpolates untrusted data; its
-# only input is the {title, footerHtml, embedImages} arg object Playwright
-# passes as the evaluate() argument.
+# only input is the {title, embedImages} arg object Playwright passes as the
+# evaluate() argument.  The footer is not an input: the /print page draws it
+# inside #print-render-root, so appending it here printed it twice.
 _SELF_CONTAINED_HTML_JS = r"""
 (opts) => {
   const title = (opts && opts.title) || 'Ziya Conversation Export';
-  const footerHtml = (opts && opts.footerHtml) || '';
   const embedImages = !(opts && opts.embedImages === false);
 
   // --- 1. Collect CSS from all same-origin stylesheets, INLINING it and
@@ -232,7 +232,7 @@ _SELF_CONTAINED_HTML_JS = r"""
 
   const finish = () => {
     const body = root.outerHTML;
-    // Pin light color scheme; carry the inlined CSS; append the shared footer.
+    // Pin light color scheme; carry the inlined CSS.
     const doc =
       '<!DOCTYPE html>\n<html lang="en"><head><meta charset="UTF-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
@@ -246,7 +246,7 @@ _SELF_CONTAINED_HTML_JS = r"""
       '<style>html,body{height:auto!important;overflow:visible!important;' +
       'position:static!important}</style>' +
       '</head><body class="ziya-html-export ziya-print-mode">' +
-      body + footerHtml +
+      body +
       '</body></html>';
     return doc;
   };
@@ -1433,12 +1433,10 @@ class ConversationRenderSession:
             rendered = await self._open_and_render(page, payload, timeout_ms=timeout_ms)
             await _assert_render_intact(page, rendered, "before the HTML extraction")
             title = payload.get("title") or "Ziya Conversation Export"
-            footer_html = payload.get("footerHtml") or ""
             return await page.evaluate(
                 _SELF_CONTAINED_HTML_JS,
                 {
                     "title": title,
-                    "footerHtml": footer_html,
                     "embedImages": bool(embed_images),
                 },
             )

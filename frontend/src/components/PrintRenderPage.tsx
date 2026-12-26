@@ -892,6 +892,27 @@ export const PrintRenderPage: React.FC = () => {
                                                 : msg.role === 'assistant' ? 'Ziya'
                                                     : (msg.role || '')}
                                         </div>
+                                        {/* Images attached to the message.  The chat draws
+                                            these from msg.images, not from the content, so
+                                            without this they are absent from every export. */}
+                                        {Array.isArray(msg.images) && msg.images.length > 0 && (
+                                            <div
+                                                className="print-message-images"
+                                                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}
+                                            >
+                                                {msg.images
+                                                    .filter((im: any) => im && typeof im.data === 'string'
+                                                        && /^image\/(png|jpeg|gif|webp)$/.test(im.mediaType || ''))
+                                                    .map((im: any, k: number) => (
+                                                        <img
+                                                            key={k}
+                                                            src={`data:${im.mediaType};base64,${im.data}`}
+                                                            alt={im.filename || 'Attached image'}
+                                                            style={{ maxWidth: '100%', maxHeight: 480, borderRadius: 4, border: '1px solid #d9d9d9' }}
+                                                        />
+                                                    ))}
+                                            </div>
+                                        )}
                                         <MarkdownRenderer
                                             markdown={msg.content || ''}
                                             enableCodeApply={false}

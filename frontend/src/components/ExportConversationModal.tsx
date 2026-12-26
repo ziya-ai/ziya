@@ -796,6 +796,20 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                 {exportMode === 'paste' && `Content is ready for ${serviceInfo?.name}. Click "Copy & Open" to proceed.`}
             </Paragraph>
 
+            {/* An HTML export is shown rendered, not as markup.  The frame is
+                fully sandboxed: the export is inert, and nothing in it runs. */}
+            {htmlExportMeta ? (
+                <iframe
+                    title="Export preview"
+                    data-testid="export-html-preview"
+                    sandbox=""
+                    srcDoc={exportedContent!}
+                    style={{
+                        width: '100%', height: 250, background: '#ffffff', borderRadius: 6,
+                        border: `1px solid ${isDarkMode ? '#30363d' : '#d0d7de'}`,
+                    }}
+                />
+            ) : (
             <div style={{
                 padding: 12,
                 background: isDarkMode ? '#1f1f1f' : '#f6f8fa',
@@ -815,6 +829,7 @@ const ExportConversationModal: React.FC<ExportConversationModalProps> = ({ visib
                     {exportedContent!.length > 1500 && '\n\n... (truncated preview)'}
                 </pre>
             </div>
+            )}
 
             <Paragraph style={{ marginTop: 12, fontSize: 12, color: '#8c8c8c' }}>
                 <strong>Size:</strong> {(exportedContent!.length / 1024).toFixed(1)} KB •
