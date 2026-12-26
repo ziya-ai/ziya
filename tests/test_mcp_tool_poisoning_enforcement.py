@@ -22,11 +22,14 @@ def _make_tool(name: str, description: str) -> MCPTool:
 
 
 @pytest.fixture
-def manager():
+def manager(tmp_path):
     m = MCPManager()
     m.clients = {}
     m.server_configs = {}
     m._tool_fingerprints = {}
+    m._fingerprint_store_path = tmp_path / "mcp_tool_fingerprints.json"
+    m._force_accepted_fingerprints = {}
+    m._force_accept_store_path = tmp_path / "mcp_force_accepts.json"
     return m
 
 

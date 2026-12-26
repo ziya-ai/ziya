@@ -165,14 +165,18 @@ def _isolate_ziya_home(tmp_path, monkeypatch):
     # path).  Restore the originals afterwards so a developer running the
     # suite in-process doesn't end up with stores pointing at a deleted dir.
     saved = {}
-    for mod_name in ("app.storage.memory", "app.storage.proposals"):
+    for mod_name in ("app.storage.memory", "app.storage.proposals", "app.mcp.manager"):
         try:
             import importlib
             mod = importlib.import_module(mod_name)
         except Exception:
             continue
-        saved[mod_name] = getattr(mod, "_instance", None)
-        mod._instance = None
+        if mod_name == "app.mcp.manager":
+            saved[mod_name] = getattr(mod, "_mcp_manager", None)
+            mod._mcp_manager = None
+        else:
+            saved[mod_name] = getattr(mod, "_instance", None)
+            mod._instance = None
 
     # The encryptor caches the keyring it loaded from the real home; drop it
     # so it re-resolves against the sandbox.
@@ -190,7 +194,10 @@ def _isolate_ziya_home(tmp_path, monkeypatch):
         for mod_name, prior in saved.items():
             try:
                 import importlib
-                importlib.import_module(mod_name)._instance = prior
+                if mod_name == "app.mcp.manager":
+                    importlib.import_module(mod_name)._mcp_manager = prior
+                else:
+                    importlib.import_module(mod_name)._instance = prior
             except Exception:
                 pass
         if _enc is not None:
