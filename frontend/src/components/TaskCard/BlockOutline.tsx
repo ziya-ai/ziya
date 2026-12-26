@@ -78,6 +78,17 @@ export const BlockOutline: React.FC<Props> = ({
         const marker = mode === 'edit' && selectable
           ? (markerOf?.(id) ?? null)
           : null;
+        // A collapsed row hides the block the run is held at, at any
+        // depth; its own badge is then only 'holding'.  The held mark is
+        // shown on this row instead, naming the block it belongs to.
+        const heldRow = mode === 'edit' && r.collapsed && markerOf
+          ? r.hidden.find(h => h.block.id !== ''
+              && markerOf(h.block.id)?.badge === 'held')
+          : undefined;
+        const heldTitle = heldRow
+          ? [blockLabel(heldRow.block), markerOf?.(heldRow.block.id)?.title]
+              .filter(Boolean).join(': ')
+          : undefined;
         const status = mode === 'run' && selectable
           ? (statusOf?.(id) ?? 'queued')
           : (marker?.status ?? null);
@@ -136,7 +147,16 @@ export const BlockOutline: React.FC<Props> = ({
             </span>
             <span className="tc-outline__emoji">{blockEmoji(r.block)}</span>
             <span className="tc-outline__label">{blockLabel(r.block)}</span>
-            {marker?.badge && (
+            {heldRow && (
+              <span
+                className="tc-outline__mark tc-outline__mark--held"
+                data-held-block={heldRow.block.id}
+                title={heldTitle}
+              >
+                HELD INSIDE
+              </span>
+            )}
+            {!heldRow && marker?.badge && (
               <span
                 className={`tc-outline__mark tc-outline__mark--${marker.badge}`}
                 title={marker.title}

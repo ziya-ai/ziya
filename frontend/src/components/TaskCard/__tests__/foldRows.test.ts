@@ -83,6 +83,20 @@ describe('foldRows', () => {
     expect(folded[0].hiddenCount).toBe(4);
   });
 
+  it('keeps the rows a collapsed row hides, at every depth, and none otherwise', () => {
+    const deep: Block = container('root', [
+      container('outer', [container('inner', [task('a'), task('b')]), task('c')]),
+      task('after'),
+    ], 'group');
+    const folded = foldRows(flattenBlocks(deep), new Set(['outer']));
+    const outer = folded.find(r => r.block.id === 'outer')!;
+    expect(ids(outer.hidden)).toEqual(['inner', 'a', 'b', 'c']);
+    expect(outer.hidden).toHaveLength(outer.hiddenCount);
+    expect(folded.find(r => r.block.id === 'after')!.hidden).toEqual([]);
+    // Expanded: nothing is hidden, so nothing is carried.
+    expect(foldRows(flattenBlocks(deep), new Set()).every(r => r.hidden.length === 0)).toBe(true);
+  });
+
   it('does not leak rows across a group boundary', () => {
     // A group inside a container is invisible: its children sit at the
     // container's child depth, so they fold WITH the container — and

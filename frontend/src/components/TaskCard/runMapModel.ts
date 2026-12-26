@@ -496,6 +496,12 @@ export interface FoldedRow extends MapRow {
   collapsed: boolean;
   /** How many rows a collapsed row is hiding (0 when expanded). */
   hiddenCount: number;
+  /**
+   * The rows a collapsed row is hiding, at every depth (empty when
+   * expanded).  Lets the row show what its hidden blocks would have,
+   * such as the mark of a block the run is held at.
+   */
+  hidden: MapRow[];
 }
 
 /**
@@ -525,6 +531,7 @@ export function foldRows(
       hasChildren: childCount > 0,
       collapsed: isCollapsed,
       hiddenCount: isCollapsed ? childCount : 0,
+      hidden: isCollapsed ? rows.slice(i + 1, end) : [],
     });
     i = isCollapsed ? end : i + 1;
   }

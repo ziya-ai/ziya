@@ -1635,6 +1635,9 @@ subagent to find out which one broke. The block that raised it reads
 **HELD HERE**; the containers above it read **holding**, since they cannot
 finish while a step below them is stopped; and anything that never got to run
 reads **blocked**. Hovering any of them explains the fault and its breadth.
+In the Task Cards dialog's outline, a collapsed container that hides the held
+block reads **HELD INSIDE** in place of **holding**, however many levels down
+the block is, and its tooltip names the block.
 
 A called card can also answer the question from its own side. A Call runs
 inline in the caller's run, so a six-card study produces one run record owned

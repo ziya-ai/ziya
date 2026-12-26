@@ -208,6 +208,84 @@ describe('run mode', () => {
   });
 });
 
+describe('held mark on a collapsed row', () => {
+  // root(group, invisible)
+  //   outer            holding
+  //     inner          holding
+  //       a            HELD HERE
+  //       b            blocked
+  //   side
+  //     s1
+  //   judge            blocked
+  const deep: Block = container('root', [
+    container('outer', [container('inner', [task('a'), task('b')])]),
+    container('side', [task('s1')]),
+    task('judge'),
+  ], 'group');
+  const markers: Record<string, { status: string; badge?: 'held' | 'holding' | 'blocked'; title?: string }> = {
+    outer: { status: 'held', badge: 'holding', title: 'Holding' },
+    inner: { status: 'held', badge: 'holding', title: 'Holding' },
+    a: { status: 'held', badge: 'held', title: 'Held here — authentication error' },
+    b: { status: 'queued', badge: 'blocked' },
+    side: { status: 'done' },
+    s1: { status: 'done' },
+    judge: { status: 'queued', badge: 'blocked' },
+  };
+  const markerOf = (id: string) => markers[id] ?? null;
+  const rowOf = (label: string) => rowsOf().find(r => labelOf(r) === label)!;
+  const marksOf = (row: HTMLElement) =>
+    Array.from(row.querySelectorAll('.tc-outline__mark')).map(m => m.textContent);
+  const show = (collapsed: string[], withMarkers = true) => render(
+    <BlockOutline root={deep} mode="edit" selectedId={null} onSelect={noop}
+      collapsed={new Set(collapsed)} onToggleCollapse={noop}
+      markerOf={withMarkers ? markerOf : undefined} />,
+  );
+
+  it('expanded: the mark is on the held block and containers read holding', () => {
+    show([]);
+    expect(marksOf(rowOf('a'))).toEqual(['HELD HERE']);
+    expect(marksOf(rowOf('outer'))).toEqual(['holding']);
+    expect(marksOf(rowOf('inner'))).toEqual(['holding']);
+    expect(document.querySelectorAll('.tc-outline__mark--held')).toHaveLength(1);
+  });
+
+  it('collapsed two layers above the hold: the row carries the held mark', () => {
+    show(['outer']);
+    expect(rowsOf().map(labelOf)).toEqual(['outer', 'side', 's1', 'judge']);
+    const outer = rowOf('outer');
+    // Replaces 'holding'; one mark, not two.
+    expect(marksOf(outer)).toEqual(['HELD INSIDE']);
+    const mark = outer.querySelector('.tc-outline__mark')!;
+    expect(mark).toHaveClass('tc-outline__mark--held');
+    expect(mark).toHaveAttribute('data-held-block', 'a');
+    expect(mark).toHaveAttribute('title', 'a: Held here — authentication error');
+    // The fold summary is still there beside it.
+    expect(outer.querySelector('.tc-outline__hidden')!.textContent).toBe('3 hidden');
+    // Exactly one held mark on screen: nothing else picked it up.
+    expect(document.querySelectorAll('.tc-outline__mark--held')).toHaveLength(1);
+    expect(marksOf(rowOf('judge'))).toEqual(['blocked']);
+  });
+
+  it('collapsed directly above the hold: that row carries it, its parent stays holding', () => {
+    show(['inner']);
+    expect(marksOf(rowOf('inner'))).toEqual(['HELD INSIDE']);
+    expect(marksOf(rowOf('outer'))).toEqual(['holding']);
+  });
+
+  it('a collapsed row hiding no held block keeps its own marks', () => {
+    show(['side']);
+    expect(rowOf('side').querySelector('.tc-outline__hidden')).not.toBeNull();
+    expect(marksOf(rowOf('side'))).toEqual([]);
+    expect(marksOf(rowOf('a'))).toEqual(['HELD HERE']);
+  });
+
+  it('shows nothing without run markers', () => {
+    show(['outer'], false);
+    expect(rowOf('outer').querySelector('.tc-outline__hidden')).not.toBeNull();
+    expect(document.querySelectorAll('.tc-outline__mark')).toHaveLength(0);
+  });
+});
+
 describe('empty tree', () => {
   it('renders an empty state rather than nothing', () => {
     render(
