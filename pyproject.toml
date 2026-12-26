@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ziya"
-version = "0.9.5.3"
+version = "0.9.6.0"
 description = "Self-hosted AI harness for technical work: chat UI and coding agent in one local tool. Bring any model (Bedrock, Anthropic, OpenAI, Gemini, Ollama), apply validated diffs to your real repo, and get diagrams rendered inline. Runs alongside your editor, not instead of it."
 authors = ["Dan Cohn <chroma@gmail.com>",
            "Vishnu Krishnaprasad <vishnukool@gmail.com>"]
@@ -55,6 +55,10 @@ langchain-aws = "^1.1.0"
 # AsyncOpenAI client. It was never declared, so any install that did not
 # pull it transitively failed at first chat with "openai package is required".
 openai = ">=1.50.0,<4.0.0"
+# The Anthropic endpoint and the Anthropic-format Bedrock models import it.
+# It was never declared: `ziya[anthropic]`.  Without it those endpoints
+# report "provider failed to initialize".
+anthropic = {version = ">=0.40", optional = true}
 langchain = "^1.0.0"
 langchain-community = "^0.4.1"
 # sentence-transformers pulls torch itself.  torch was previously declared
@@ -63,16 +67,18 @@ langchain-community = "^0.4.1"
 sentence-transformers = {version = ">=3.0", optional = true}
 # Local memory embeddings (app/utils/local_embeddings.py): bge-small-en-v1.5
 # on onnxruntime, used on every endpoint except Bedrock (where Titan is used)
-# and downloaded on first use.  onnxruntime ships no sdist; 1.24+ dropped
-# Python 3.10 and Intel macOS, and 1.23.2 (the last release with both) has
-# no Python 3.14 wheel, so Intel macOS on 3.14 gets none and stays on
-# keyword-only memory search.
+# and downloaded on first use.  Optional (`ziya[memory]`, installed by
+# `ziya-install-extras --memory`): onnxruntime ships no sdist and no wheel
+# for glibc older than 2.27, Intel macOS on Python 3.14, or macOS 13 on
+# Python 3.14, so as a hard dependency it made Ziya uninstallable there.
+# Without it memory search is keyword-only.
+# Keep in step with the "memory" entry in app/utils/extras_registry.py.
 onnxruntime = [
-    {version = ">=1.17,<1.24", markers = "python_version < '3.11' or (sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.14')"},
-    {version = ">=1.17", markers = "python_version >= '3.11' and (sys_platform != 'darwin' or platform_machine != 'x86_64')"},
+    {version = ">=1.17,<1.24", optional = true, markers = "python_version < '3.11' or (sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.14')"},
+    {version = ">=1.17", optional = true, markers = "python_version >= '3.11' and (sys_platform != 'darwin' or platform_machine != 'x86_64')"},
 ]
-tokenizers = ">=0.15,<2"
-huggingface-hub = ">=0.20,<3"
+tokenizers = {version = ">=0.15,<2", optional = true}
+huggingface-hub = {version = ">=0.20,<3", optional = true}
 # Local analytics (design/local-analytics.md): `ziya[data]`, `ziya[stats]`.
 # Keep in step with PYTHON_EXTRAS in app/utils/install_extras.py.
 duckdb = {version = ">=1.4", optional = true}
@@ -109,6 +115,11 @@ filelock = ">=3.20.1"
 prompt-toolkit = "^3.0.48"
 rich = ">=14.0.0,<16.0.0"
 croniter = ">=3.0.0,<7.0.0"
+# The rg binary behind file_search (app/utils/search_service.py), found
+# beside the interpreter.  14.1 has wheels for macOS, Linux (glibc and
+# musl) and Windows; 15.x has them for two platforms only and would
+# build from source with Rust on the rest.
+ripgrep = ">=14.1.0,<15"
 # Hard deps, not extras: both are small pure-Python packages.  The heavy
 # parts pip cannot install -- the Chromium build, a TeX distribution -- are
 # handled by `ziya-install-extras`, which is why the package itself must
@@ -120,7 +131,9 @@ scapy = ">=2.6.2"
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3.3"
 pytest-timeout = "^2.3.1"
-pytest-asyncio = ">=0.23,<1.0"
+# 1.x: under 0.26 thirteen tests end with "Event loop is closed" at teardown
+# (spawn supervisor, task-run relay journal).
+pytest-asyncio = ">=1.0,<2"
 pytest-playwright = {version = "^0.7.0", optional = true}
 psutil = "^7.2.2"
 
@@ -130,9 +143,11 @@ psutil = "^7.2.2"
 local = ["sentence-transformers"]
 embeddings = ["sentence-transformers"]
 tokens = ["tiktoken"]
+anthropic = ["anthropic"]
 data = ["duckdb", "sqlglot", "pyarrow", "scipy"]
 stats = ["statsmodels"]
 drag = ["pyobjc-framework-Cocoa"]
+memory = ["onnxruntime", "tokenizers", "huggingface-hub"]
 # render/pcap are no longer extras -- playwright and scapy are hard deps.
 all = ["tiktoken", "transformers", "sentence-transformers"]
 
