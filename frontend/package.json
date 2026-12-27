@@ -58,6 +58,7 @@
     "build:profile": "GENERATE_SOURCEMAP=true REACT_APP_PROFILE=true craco build --profile && npm run copy-to-templates && npm run fix-jinja-templates",
     "copy-to-templates": "node -e \"const fs=require('fs'),p=require('path'),t='../templates';fs.mkdirSync(t,{recursive:true});for(const e of fs.readdirSync(t))if(!e.startsWith('.'))fs.rmSync(p.join(t,e),{recursive:true,force:true});for(const e of fs.readdirSync('build'))if(!e.startsWith('.'))fs.cpSync(p.join('build',e),p.join(t,e),{recursive:true})\"",
     "fix-jinja-templates": "node scripts/fix-jinja-templates.js",
+    "lint": "ESLINT_USE_FLAT_CONFIG=false NODE_ENV=production eslint --ext .ts,.tsx,.js,.jsx --ignore-pattern '**/__tests__/**' --ignore-pattern '**/*.test.*' --ignore-pattern 'src/test/**' src",
     "test": "craco test",
     "eject": "react-scripts eject"
   },
@@ -87,6 +88,7 @@
     "@viz-js/viz": "^3.11.0",
     "eslint": "^8.57.1",
     "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-unused-imports": "^4.4.1",
     "react-scripts": "5.0.1",
     "typescript": "^5.9.3"
   },
