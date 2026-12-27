@@ -73,7 +73,9 @@ holds. A package manager plugin's answer for a skill replaces this one.
   not move it.
 - Drag a package row to another lane, or use its **⋯** menu (also on
   right-click, as on a card), to move everything in it. Putting a whole package **On hand** asks first, because
-  those items are then sent with every turn.
+  those items are then sent with every turn; the question appears at the top of the On hand lane
+  (**Move N** / **Cancel**, Escape cancels). The package moves in one step: the board names what is
+  moving until it has landed, and if any item is refused none of them move.
 
 A package manager may also set MCP servers to sit **Within reach** by default
 instead of On hand. The Bench says so once per server, with **Keep all on

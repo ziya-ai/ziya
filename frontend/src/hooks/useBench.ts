@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     fetchBench, fetchBenchDetail, fetchBenchFind, fetchBenchSources, installBenchServer, installBenchSkill, placeBench,
+    placeBenchMany,
     reauthorizeBenchServer,
     setBenchEnvironment, setBenchTool, setBenchUpdatePolicy,
     BenchView, BenchViewItem, BenchItemDetail, ToolDetail, FindResponse, FindSource, InstallResult, ReauthorizeResult, ServerInstallResult,
@@ -119,6 +120,15 @@ export function useBench({ projectId, conversationId, legacy }: UseBenchArgs) {
     const place = useCallback(async (key: string, state: PlacementState | null, layer: Layer = lens) => {
         if (!projectId) return;
         setView(await placeBench(projectId, key, layer, state, conversationId));
+        announce();
+    }, [projectId, conversationId, lens, announce]);
+
+    // A package row moved as one: one request, one view, one announcement.
+    const placeMany = useCallback(async (
+        moves: Array<{ key: string; state: PlacementState | null }>, layer: Layer = lens,
+    ) => {
+        if (!projectId || moves.length === 0) return;
+        setView(await placeBenchMany(projectId, moves, layer, conversationId));
         announce();
     }, [projectId, conversationId, lens, announce]);
 
@@ -304,6 +314,7 @@ export function useBench({ projectId, conversationId, legacy }: UseBenchArgs) {
         lenses: view?.lenses ?? (['project', 'user'] as Layer[]),
         lens, setLens,
         place,
+        placeMany,
         setEnvironment,
         environmentWarning,
         detail,

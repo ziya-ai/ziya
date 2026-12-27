@@ -37,6 +37,8 @@ export interface BenchPanelModel {
     lens: Layer;
     setLens: (l: Layer) => void;
     place: (key: string, state: PlacementState | null, layer?: Layer) => Promise<void>;
+    /** Several placements in one request; the board uses it for a package row. */
+    placeMany?: (moves: Array<{ key: string; state: PlacementState | null }>, layer?: Layer) => Promise<void>;
     detail?: (key: string) => Promise<BenchItemDetail>;
     setEnvironment?: (category: string, enabled: boolean) => Promise<void>;
     environmentWarning?: string | null;

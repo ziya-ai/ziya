@@ -84,6 +84,28 @@ export async function placeBench(
     return r.json();
 }
 
+export interface PlacementMove { key: string; state: PlacementState | null; }
+
+/** Several placements at one layer in one request (a package row moved as
+ *  one).  All or nothing: a rejection names the first refused key and
+ *  nothing is stored. */
+export async function placeBenchMany(
+    projectId: string, moves: PlacementMove[], layer: Layer,
+    conversationId?: string | null, via: PlacementVia = 'hub',
+): Promise<BenchView> {
+    const r = await fetch(base(projectId) + '/place-many', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moves, layer, conversation_id: conversationId ?? null, via }),
+    });
+    if (r.status === 409) {
+        const d = (await r.json().catch(() => ({}))).detail || {};
+        throw new BenchPlacementRejected(d.reason || 'rejected', d.key || '');
+    }
+    if (!r.ok) throw new Error(`bench PUT failed: ${r.status}`);
+    return r.json();
+}
+
 /** Toggle a builtin tool category (user-wide; the environment is not a lens). */
 export async function setBenchEnvironment(
     projectId: string, category: string, enabled: boolean, conversationId?: string | null,

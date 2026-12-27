@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.models.activation import ItemSpec, PlacementRejected, ResolveResult, make_key
 from app.services.activation import resolve_activation, validate_placement
@@ -786,20 +786,40 @@ def place(project_id: str, conversation_id: Optional[str],
 
     ``via`` names the writer (PLACEMENT_VIAS) so the hub can say "pinned by
     migration from your previous settings" instead of an unexplained +1."""
+    place_many(project_id, conversation_id, [(key, state)], layer, items, via=via)
+
+
+def place_many(project_id: str, conversation_id: Optional[str],
+               moves: List[Tuple[str, Optional[str]]], layer: str,
+               items: Optional[List[BenchItem]] = None, via: str = "hub") -> None:
+    """Validate every ``(key, state)`` of ``moves``, then persist them at
+    ``layer`` in one write.  All or nothing: one rejected placement raises
+    before anything is stored.  Raises as ``place`` does.
+
+    A package row moved on the board is one call here.  As one ``place`` per
+    item it was one request, one rewrite of the layer's document (for the
+    conversation layer, the whole chat record) and one refetch by every
+    other bench view, per item."""
     items = collect_items(project_id) if items is None else items
-    validate_placement([i.spec for i in items], key, layer, state)
+    specs = [i.spec for i in items]
+    for key, state in moves:
+        validate_placement(specs, key, layer, state)
+    if not moves:
+        return
     if via not in PLACEMENT_VIAS:
         via = "api"
 
     def _apply(doc: Dict[str, Any]) -> Dict[str, Any]:
         placements = dict(doc.get("placements") or {})
         meta = dict(doc.get("meta") or {})
-        if state is None:
-            placements.pop(key, None)
-            meta.pop(key, None)
-        else:
-            placements[key] = state
-            meta[key] = {"via": via, "at": int(time.time())}
+        now = int(time.time())
+        for key, state in moves:
+            if state is None:
+                placements.pop(key, None)
+                meta.pop(key, None)
+            else:
+                placements[key] = state
+                meta[key] = {"via": via, "at": now}
         return {**doc, "placements": placements, "meta": meta}
 
     if layer == "user":

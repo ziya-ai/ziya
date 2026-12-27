@@ -29,6 +29,9 @@ export interface BenchBoardModel {
     items: BenchItemView[];
     /** ``layer`` defaults to the current lens; the detail drawer clears other layers. */
     place: (key: string, state: PlacementState | null, layer?: Layer) => Promise<void>;
+    /** Several placements in one request.  A package row is moved with it;
+     *  absent, the row's items are placed one at a time. */
+    placeMany?: (moves: Array<{ key: string; state: PlacementState | null }>, layer?: Layer) => Promise<void>;
     /** ✦ (slice 5): on-demand items the model loaded this turn. */
     isPickedUp?: (key: string) => boolean;
     /** Transient token movement since the last view (useBench.flash). */
@@ -96,6 +99,8 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
     };
     const [pendingGroup, setPendingGroup] = useState<
         { keys: string[]; lane: PlacementState; label: string; count: number } | null>(null);
+    // A package move in flight: named on the board until the server answers.
+    const [moving, setMoving] = useState<{ label: string; count: number; lane: string } | null>(null);
     const grouped = groupBy === 'package';
     const placeable = bench.items.filter(i => i.tier !== 'environment');
     // A package split across lanes: each row says how much of it is here.
@@ -125,11 +130,13 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
 
     /** A package row moved as one: every item under it that can take the lane. */
     const moveGroup = async (keys: string[], lane: PlacementState, label: string, confirmed = false) => {
+        if (moving) return;
         const moves = keys
             .map(k => placeable.find(i => i.key === k))
             .filter((i): i is BenchItemView => !!i)
             .map(item => ({ item, intent: dropIntent(item, lane) }))
-            .filter(m => m.intent.kind === 'place');
+            .filter((m): m is { item: BenchItemView; intent: Extract<DropIntent, { kind: 'place' }> } =>
+                m.intent.kind === 'place');
         if (moves.length === 0) return;
         // On hand is sent with every turn; a whole package there is asked about first.
         if (lane === 'always' && moves.length > 1 && !confirmed) {
@@ -137,7 +144,20 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
             return;
         }
         setPendingGroup(null);
-        for (const m of moves) await apply(m.item, m.intent);
+        if (!bench.placeMany || moves.length === 1) {
+            for (const m of moves) await apply(m.item, m.intent);
+            return;
+        }
+        setNotice(null);
+        setMoving({ label, count: moves.length, lane: LANES.find(l => l.state === lane)?.label ?? lane });
+        try {
+            await bench.placeMany(moves.map(m => ({ key: m.intent.key, state: m.intent.toState })));
+        } catch (e) {
+            const reason = (e as { reason?: unknown })?.reason;
+            setNotice(typeof reason === 'string' ? rejectionText(reason, label) : `Could not move ${label}`);
+        } finally {
+            setMoving(null);
+        }
     };
 
     const onDrop = (lane: PlacementState) => (e: React.DragEvent) => {
@@ -167,18 +187,16 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
             {notice && (
                 <div role="status" style={{ fontSize: 12, marginBottom: 8, color: '#d46b08' }}>{notice}</div>
             )}
-            {pendingGroup && (
-                <div role="alertdialog" data-testid="group-confirm"
-                     style={{ fontSize: 12, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span>Put all {pendingGroup.count} items from <b>{pendingGroup.label}</b> on hand?
-                        {' '}They are sent with every turn.</span>
-                    <button type="button" data-testid="group-confirm-yes"
-                            onClick={() => void moveGroup(pendingGroup.keys, pendingGroup.lane, pendingGroup.label, true)}>
-                        Move {pendingGroup.count}</button>
-                    <button type="button" data-testid="group-confirm-no" onClick={() => setPendingGroup(null)}>Cancel</button>
+            {moving && (
+                <div role="status" aria-live="polite" data-testid="group-moving"
+                     style={{ fontSize: 12, marginBottom: 8, padding: '6px 8px', borderRadius: 6,
+                              border: '1px solid #0d9488', background: 'rgba(20,184,166,0.12)' }}>
+                    Moving {moving.count} items from <b>{moving.label}</b> to {moving.lane}…
                 </div>
             )}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, flex: 1, minHeight: 0 }}>
+            <div aria-busy={!!moving}
+                 style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10, flex: 1, minHeight: 0,
+                          opacity: moving ? 0.55 : 1, pointerEvents: moving ? 'none' : undefined }}>
                 {LANES.map(lane => {
                     const cards = placeable.filter(i => i.atLens.state === lane.state);
                     const ghosts = placeable.filter(i =>
@@ -190,6 +208,8 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
                         : foldLane(cards, capacities[lane.state], open, lane.state);
                     const expand = () => setExpanded(e => ({ ...e, [lane.state]: true }));
                     const anyFold = spaceFolded.length + builtinFolded.length > 0;
+                    // The lane a package is about to land in asks the question itself.
+                    const asking = pendingGroup && pendingGroup.lane === lane.state ? pendingGroup : null;
                     return (
                         <section
                             key={lane.state}
@@ -200,7 +220,8 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
                             onDrop={onDrop(lane.state)}
                             style={{
                                 minHeight: 120, padding: 8, borderRadius: 8,
-                                border: '1px solid var(--mockup-border, rgba(127,127,127,0.25))',
+                                border: asking ? '1px solid #d48806'
+                                    : '1px solid var(--mockup-border, rgba(127,127,127,0.25))',
                                 display: 'flex', flexDirection: 'column', gap: 6,
                                 overflowY: open || grouped ? 'auto' : 'hidden',
                             }}
@@ -213,6 +234,34 @@ export const BenchBoard: React.FC<BenchBoardProps> = ({ bench, selectedKey = nul
                                     {lane.hint}
                                 </div>
                             </header>
+                            {asking && (
+                                <div role="alertdialog" data-testid="group-confirm"
+                                     aria-label={`Put ${asking.count} items from ${asking.label} on hand?`}
+                                     ref={el => el?.scrollIntoView?.({ block: 'nearest' })}
+                                     onKeyDown={e => {
+                                         // Escape answers the question, not the Bench modal around it.
+                                         if (e.key === 'Escape') { e.stopPropagation(); setPendingGroup(null); }
+                                     }}
+                                     style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6,
+                                              padding: 8, borderRadius: 6, border: '2px solid #d48806',
+                                              background: 'rgba(250,173,20,0.16)', flexShrink: 0 }}>
+                                    <span>Put all {asking.count} items from <b>{asking.label}</b> on hand?
+                                        {' '}They are sent with every turn.</span>
+                                    <div style={{ display: 'flex', gap: 6 }}>
+                                        <button type="button" autoFocus data-testid="group-confirm-yes"
+                                                onClick={() => void moveGroup(asking.keys, asking.lane, asking.label, true)}
+                                                style={{ fontSize: 12, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                                                         fontWeight: 600, color: '#fff', background: '#d48806',
+                                                         border: '1px solid #d48806' }}>
+                                            Move {asking.count}</button>
+                                        <button type="button" data-testid="group-confirm-no" onClick={() => setPendingGroup(null)}
+                                                style={{ fontSize: 12, padding: '3px 10px', borderRadius: 6, cursor: 'pointer',
+                                                         color: 'inherit', background: 'none',
+                                                         border: '1px solid var(--mockup-border, rgba(127,127,127,0.5))' }}>
+                                            Cancel</button>
+                                    </div>
+                                </div>
+                            )}
                             {grouped && (
                                 <PackageLane lane={lane} cards={cards} open={openGroups}
                                              onToggle={toggleGroup} totals={totals}

@@ -13,6 +13,7 @@ and the per-lens delta counts, and the client re-derives ghost vs pin.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -33,6 +34,18 @@ class PlaceRequest(BaseModel):
     state: Optional[str] = None      # null clears the placement at that layer
     conversation_id: Optional[str] = None
     via: str = "hub"                 # hub | migration | palette | api
+
+
+class PlaceMove(BaseModel):
+    key: str
+    state: Optional[str] = None      # null clears the placement
+
+
+class PlaceManyRequest(BaseModel):
+    moves: List[PlaceMove]
+    layer: str
+    conversation_id: Optional[str] = None
+    via: str = "hub"
 
 
 class EnvironmentRequest(BaseModel):
@@ -343,6 +356,40 @@ async def put_place(project_id: str, body: PlaceRequest) -> Dict[str, Any]:
 
     result = bench_service.resolve_bench(project_id, body.conversation_id, items)
     return _view_model(project_id, items, result, body.conversation_id, bench_service.placement_meta(project_id))
+
+
+@router.put("/place-many")
+async def put_place_many(project_id: str, body: PlaceManyRequest) -> Dict[str, Any]:
+    """Several placements at one layer (a package row moved on the board):
+    validated together, stored in one write, answered with one view.  One
+    rejected placement refuses them all (409) and stores nothing."""
+    moves = [(m.key, m.state) for m in body.moves]
+
+    def _write() -> List[bench_service.BenchItem]:
+        items = bench_service.collect_items(project_id)
+        bench_service.place_many(project_id, body.conversation_id, moves, body.layer, items, via=body.via)
+        return items
+
+    try:
+        items = await asyncio.to_thread(_write)
+    except PlacementRejected as e:
+        raise HTTPException(status_code=409, detail={"reason": e.reason, "key": e.key, "message": str(e)})
+    except bench_service.ConversationRequired as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except bench_service.ChatNotFound as e:
+        raise HTTPException(status_code=404, detail=f"conversation not found: {e}")
+
+    if body.layer == "user":
+        for key, state in moves:
+            if key.startswith("mcp:"):
+                await _sync_mcp_enabled(key.partition(":")[2], state != "off")
+
+    def _view() -> Dict[str, Any]:
+        result = bench_service.resolve_bench(project_id, body.conversation_id, items)
+        return _view_model(project_id, items, result, body.conversation_id,
+                           bench_service.placement_meta(project_id))
+
+    return await asyncio.to_thread(_view)
 
 
 async def _sync_mcp_enabled(server_name: str, enabled: bool) -> None:
