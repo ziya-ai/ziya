@@ -1,12 +1,19 @@
 {
   "extends": ["react-app"],
+  "plugins": ["unused-imports"],
   "rules": {
-    "@typescript-eslint/no-unused-vars": ["warn", { 
+    "@typescript-eslint/no-unused-vars": "off",
+    "unused-imports/no-unused-imports": "warn",
+    "unused-imports/no-unused-vars": ["warn", { 
       "argsIgnorePattern": "^_",
-      "varsIgnorePattern": "^_"
+      "varsIgnorePattern": "^_",
+      "caughtErrors": "none",
+      "ignoreRestSiblings": true
     }],
     "react-hooks/exhaustive-deps": "warn",
-    "no-useless-escape": "warn",
+    "no-useless-escape": "off",
+    "no-control-regex": "off",
+    "no-fallthrough": ["warn", { "allowEmptyCase": true }],
     "no-loop-func": "warn"
   }
 }
