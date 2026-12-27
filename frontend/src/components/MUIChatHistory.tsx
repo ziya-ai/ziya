@@ -22,7 +22,7 @@ import {
 } from '../utils/titleSearch';
 import { useRecoveryHoldLookup } from '../utils/contextRecoveryHold';
 import { useConsentWaitLookup } from '../utils/consentWaitStore';
-import { useServerWaitLookup } from '../utils/serverWaitStore';
+import { useServerWaitLookup, useServerRunningIds, unionIds } from '../utils/serverWaitStore';
 import { useDiffWaitLookup } from '../utils/diffWaitStore';
 import { folderIsEffectivelyGlobal, conversationIsEffectivelyGlobal, globalMenuItemState } from '../utils/folderUtil';import { v4 as uuidv4 } from 'uuid';
 import { dispatchHandoffOpen } from '../utils/handoffOpen';
@@ -1553,11 +1553,17 @@ const MUIChatHistory = () => {
     promoteEphemeralToRetained,
     loadConversation,
     loadConversationAndScrollToMessage,
-    streamingConversations,
+    streamingConversations: tabStreamingConversations,
     runningTaskConversations,
     conversationTaskBindings,
     getProcessingActivityAt,
   } = useActiveChat();
+  // Turns streaming in this tab, plus turns the server started that this
+  // tab only watches (it attaches to the one on screen).
+  const serverRunningIds = useServerRunningIds();
+  const streamingConversations = useMemo(
+    () => unionIds(tabStreamingConversations, serverRunningIds),
+    [tabStreamingConversations, serverRunningIds]);
   // The row to highlight: the conversation a click is moving to, before the
   // view switches to it (loadConversation reads its messages first), else
   // the open one.

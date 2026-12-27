@@ -62,11 +62,16 @@ describe('decideReattach and server-authored turns', () => {
     expect((d as { reason: string }).reason).toMatch(/server/);
   });
 
-  it('the reload sweep lists it and the decision accepts it', () => {
+  // Until 2026-12-26 the sweep attached to these too; a tab following a
+  // large spawn tree ran out of heap (unattachedServerTurns.test.ts).
+  it('the reload sweep leaves a running one off screen to the poll, which watches it', () => {
     const s = status({ conversation_id: 'bg', server_authored: true });
-    const candidates = backgroundReattachCandidates([s], 'viewed', [{ id: 'bg', messages: [human, peer] }]);
-    expect(candidates).toHaveLength(1);
-    expect(decideReattach(candidates[0].status, candidates[0].messages, false, new Set()).reattach).toBe(true);
+    const convs = [{ id: 'bg', messages: [human, peer] }];
+    expect(backgroundReattachCandidates([s], 'viewed', convs)).toHaveLength(0);
+    // Opened, it is attached to by the per-conversation path.
+    expect(decideReattach(s, convs[0].messages, false, new Set()).reattach).toBe(true);
+    // The same turn started by a browser is still swept.
+    expect(backgroundReattachCandidates([{ ...s, server_authored: false }], 'viewed', convs)).toHaveLength(1);
   });
 });
 

@@ -159,7 +159,9 @@ describe('a spawned child that finishes unattached gets its answer', () => {
 
   it('it adds no poll: it runs on the result of the watcher\'s existing one', () => {
     const watcher = read('components/ChatTurnReattachWatcher.tsx');
-    const publish = slice(watcher, 'const statuses = await fetchActiveChatTurns()', 'serverTurnCandidates(');
+    // The candidates are computed first now (the off-screen ones are
+    // watched before the event goes out), so the slice ends at the attach.
+    const publish = slice(watcher, 'const statuses = await fetchActiveChatTurns()', 'decideReattach(');
     expect(publish).toMatch(/new CustomEvent\(ACTIVE_CHAT_TURNS_EVENT, \{ detail: \{ statuses \} \}\)/);
     expect(ctx).toMatch(/window\.addEventListener\(ACTIVE_CHAT_TURNS_EVENT, onActiveTurns\)/);
     expect(ctx).toMatch(/window\.removeEventListener\(ACTIVE_CHAT_TURNS_EVENT, onActiveTurns\)/);

@@ -26,6 +26,7 @@ import { projectSync } from '../utils/projectSync';
 import {
   ACTIVE_CHAT_TURNS_EVENT,
   CHAT_TURN_ORPHANED_EVENT,
+  HIDDEN_TURN_POLL_MS,
   ORPHAN_RECLAIM_DELAY_MS,
   ORPHAN_RECLAIM_JITTER_MS,
   SERVER_TURN_POLL_MS,
@@ -35,8 +36,10 @@ import {
   fetchChatTurnStatus,
   fetchChatTurnStatuses,
   orphanTakeoverAllowed,
+  postTurnWatch,
   probeOtherTabs,
   serverTurnCandidates,
+  unattachedServerTurnIds,
 } from '../utils/chatTurnReattach';
 import { setViewedConversation } from '../utils/chatTurnMux';
 import { bumpFlightCounter, heapSharePct } from '../utils/flightRecorder';
@@ -212,20 +215,33 @@ export const ChatTurnReattachWatcher: React.FC = () => {
     if (!hasLoadedConversations) return;
     let stopped = false;
     let busy = false;
+    let lastRun = 0;
 
     const run = async () => {
-      if (stopped || busy || document.hidden) return;
+      if (stopped || busy) return;
+      // A hidden tab attaches to nothing; it only renews its watch.
+      const hidden = document.hidden;
+      if (hidden && Date.now() - lastRun < HIDDEN_TURN_POLL_MS) return;
       busy = true;
+      lastRun = Date.now();
       try {
         const statuses = await fetchActiveChatTurns();
         if (stopped) return;
+        const known = serverTurnCandidates(statuses, conversationsRef.current);
+        // Turns off screen are watched, not attached to: the server saves
+        // their answers, and each attach holds the turn's text in this tab.
+        postTurnWatch(unattachedServerTurnIds(
+          known, hidden ? null : currentIdRef.current,
+          id => streamingRef.current.has(id) || inFlightRef.current.has(id)));
+        if (hidden) return;
         // For ChatContext, which settles finished spawned children from it.
         window.dispatchEvent(new CustomEvent(ACTIVE_CHAT_TURNS_EVENT, { detail: { statuses } }));
         const fresh = (id: string, turnId: string) =>
           !streamingRef.current.has(id) && !inFlightRef.current.has(id)
           && !reattachedRef.current.has(turnId);
-        const candidates = serverTurnCandidates(statuses, conversationsRef.current)
-          .filter(c => fresh(c.status.conversation_id, c.status.turn_id));
+        const candidates = known.filter(c =>
+          c.status.conversation_id === currentIdRef.current
+          && fresh(c.status.conversation_id, c.status.turn_id));
         if (candidates.length === 0) return;
         // One tab owns each stream; the others mirror it.
         for (const c of candidates) {
@@ -237,6 +253,8 @@ export const ChatTurnReattachWatcher: React.FC = () => {
           const id = c.status.conversation_id;
           if (!fresh(id, c.status.turn_id)) continue;
           const viewed = id === currentIdRef.current;
+          // Left during the probe: the next poll watches it.
+          if (!viewed) continue;
           const messages = viewed ? messagesRef.current : c.messages;
           const decision = decideReattach(c.status, messages, false, reattachedRef.current);
           if (!decision.reattach) continue;
@@ -299,6 +317,12 @@ export const ChatTurnReattachWatcher: React.FC = () => {
         if (!status || !status.active) return;
         if (streamingRef.current.has(id)) return;
         const viewed = id === currentIdRef.current;
+        // A server-started turn off screen needs no stream here: the
+        // server saves its answer.  Watch it so it keeps its viewer.
+        if (status.server_authored && !viewed) {
+          postTurnWatch([id]);
+          return;
+        }
         const messages = viewed
           ? messagesRef.current
           : (conversationsRef.current.find(c => c.id === id)?.messages ?? []);

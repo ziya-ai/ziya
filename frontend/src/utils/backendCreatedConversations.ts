@@ -168,6 +168,37 @@ export function unknownServerTurnIds(
 }
 
 /**
+ * Running server-started turns of conversations this tab holds and is not
+ * already following (`skip`), each with the project that owns it.  A tab
+ * attaches only to the turn on screen, so the others' answers reach it
+ * through the settle loop.  The list is walked only when the poll names a
+ * turn `skip` does not cover.
+ */
+export function unattachedServerTurnOwners(
+    statuses: ReadonlyArray<any>,
+    conversations: ReadonlyArray<{ id: string; projectId?: string }>,
+    skip: (conversationId: string) => boolean,
+    fallbackProjectId: string,
+): Map<string, string> {
+    const out = new Map<string, string>();
+    if (!Array.isArray(statuses)) return out;
+    const wanted: string[] = [];
+    for (const s of statuses) {
+        if (!s || !s.active || !s.server_authored) continue;
+        const id = s.conversation_id;
+        if (typeof id !== 'string' || id === '' || wanted.includes(id) || skip(id)) continue;
+        wanted.push(id);
+    }
+    if (wanted.length === 0) return out;
+    const byId = new Map(conversations.map(c => [c.id, c]));
+    for (const id of wanted) {
+        const conv = byId.get(id);
+        if (conv) out.set(id, conv.projectId || fallbackProjectId);
+    }
+    return out;
+}
+
+/**
  * Whether a server record belongs in the list of the project being viewed:
  * its own conversations and global ones.  bulk-get resolves ids across
  * projects, so a fetched record can be another project's.

@@ -20,7 +20,7 @@ import {
     createdConversationIds, createdConversationsProject,
     answerLanded, applyOrganizedMetadata, refreshSettledConversation,
     settledCreatedIds, startedChildIds,
-    listedInProject, unknownServerTurnIds,
+    listedInProject, unknownServerTurnIds, unattachedServerTurnOwners,
 } from '../utils/backendCreatedConversations';
 import { forkLineageFields } from '../utils/lineage';
 import { heldResponseMessage } from '../utils/heldResponse';
@@ -4965,6 +4965,12 @@ export function ChatProvider({ children }: ChatProviderProps) {
         const onActiveTurns = (e: Event) => {
             const statuses = (e as CustomEvent).detail?.statuses;
             if (!Array.isArray(statuses)) return;
+            // Turns this tab watches without attaching: their saved answer
+            // is fetched by the settle loop when they leave the poll.
+            unattachedServerTurnOwners(statuses, conversationsRef.current,
+                id => unsettled.has(id) || streamingConversationsRef.current.has(id),
+                currentProjectIdRef.current || '')
+                .forEach((owner, id) => { if (owner) unsettled.set(id, { owner, tries: 0 }); });
             settleCreated(statuses).catch(err => console.warn('📡 BACKEND_CREATED: settle failed:', err));
             pullUnknownServerTurns(statuses).catch(err =>
                 console.warn('📡 BACKEND_CREATED: unknown-turn pull failed:', err));

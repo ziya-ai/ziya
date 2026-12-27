@@ -1952,6 +1952,24 @@ async def chat_turns_active():
     return JSONResponse({"turns": chat_turn_relay.active_statuses()})
 
 
+@app.post('/api/chat/turns/watch')
+async def chat_turns_watch(request: Request):
+    """A browser follows these conversations' running server-started turns
+    without subscribing to them (body: ``{"conversation_ids": [...]}``).
+
+    Each counts as viewed for a while (chat_turn_relay.note_watched), so
+    the turn still waits for Apply and still shows its context card.  The
+    browser repeats this on every running-turn poll.
+    """
+    from app.agents import chat_turn_relay
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 -- a bad body watches nothing
+        body = None
+    ids = body.get("conversation_ids") if isinstance(body, dict) else None
+    return JSONResponse({"watched": chat_turn_relay.note_watched(ids)})
+
+
 @app.get('/api/chat/turn/{conversation_id}/stream')
 async def chat_turn_stream(conversation_id: str):
     """Reattach to a turn: replay of buffered frames, then the live tail.

@@ -70,12 +70,61 @@ export function useServerWaitLookup(): (conversationId?: string | null) => Serve
     return useSyncExternalStore(subscribe, getServerWaitLookup, getServerWaitLookup);
 }
 
+// Conversations with a running server-started turn, from the same poll.  A
+// tab attaches only to the one on screen, so the rows of the others get
+// their spinner from this set.  Replaced only when its members change.
+let running: Set<string> = new Set<string>();
+const runningListeners = new Set<() => void>();
+
+export function noteActiveTurnsForRunning(statuses: unknown): void {
+    if (!Array.isArray(statuses)) return;
+    const next = new Set<string>();
+    for (const s of statuses) {
+        const cid = (s as any)?.conversation_id;
+        if (typeof cid !== 'string' || !cid) continue;
+        if ((s as any).active && (s as any).server_authored) next.add(cid);
+    }
+    let same = next.size === running.size;
+    if (same) next.forEach(cid => { if (!running.has(cid)) same = false; });
+    if (same) return;
+    running = next;
+    runningListeners.forEach(l => l());
+}
+
+export function getServerRunningIds(): Set<string> {
+    return running;
+}
+
+function subscribeRunning(l: () => void): () => void {
+    runningListeners.add(l);
+    return () => { runningListeners.delete(l); };
+}
+
+/** For lists: conversations the server is running a turn it started in. */
+export function useServerRunningIds(): Set<string> {
+    return useSyncExternalStore(subscribeRunning, getServerRunningIds, getServerRunningIds);
+}
+
+/** `own` plus the ids of `extra`; `own` itself when there is nothing to add. */
+export function unionIds(own: Set<string>, extra: ReadonlySet<string>): Set<string> {
+    const missing: string[] = [];
+    extra.forEach(id => { if (!own.has(id)) missing.push(id); });
+    if (missing.length === 0) return own;
+    const out = new Set(own);
+    missing.forEach(id => out.add(id));
+    return out;
+}
+
 if (typeof window !== 'undefined') {
-    window.addEventListener(ACTIVE_CHAT_TURNS_EVENT,
-        (e) => noteActiveTurnsForWaits((e as CustomEvent).detail?.statuses));
+    window.addEventListener(ACTIVE_CHAT_TURNS_EVENT, (e) => {
+        const statuses = (e as CustomEvent).detail?.statuses;
+        noteActiveTurnsForWaits(statuses);
+        noteActiveTurnsForRunning(statuses);
+    });
 }
 
 /** Test seam. */
 export function _resetServerWaitForTests(): void {
     noteActiveTurnsForWaits([]);
+    noteActiveTurnsForRunning([]);
 }

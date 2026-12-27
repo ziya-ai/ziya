@@ -195,6 +195,50 @@ export function serverTurnCandidates(
   return out;
 }
 
+/** Most ids one watch request carries (the relay reads no more). */
+export const TURN_WATCH_MAX_IDS = 2000;
+
+/** How often a hidden tab runs the running-turn poll, to keep its watch.
+ *  Shorter than the relay's WATCH_TTL_SECONDS (150 s) with room for the
+ *  once-a-minute timers of a throttled background tab. */
+export const HIDDEN_TURN_POLL_MS = 30_000;
+
+/**
+ * Of the running server-started turns this tab knows (serverTurnCandidates),
+ * the conversations it follows without attaching: not on screen and not
+ * streaming here.  Attaching replays a turn from its first frame and keeps
+ * its text while it runs; a tab that attached to 93 of them died at 3.6 GB
+ * of heap (death report of 2026-12-26).
+ */
+export function unattachedServerTurnIds(
+  known: ReadonlyArray<{ status: ChatTurnStatus }>,
+  viewedConversationId: string | null | undefined,
+  streamingHere: (conversationId: string) => boolean,
+): string[] {
+  const out: string[] = [];
+  for (const c of known) {
+    const id = c.status.conversation_id;
+    if (id === viewedConversationId || streamingHere(id) || out.includes(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+/** Tell the server this tab follows these turns (POST /api/chat/turns/watch),
+ *  so each still counts as viewed.  Fire and forget: the next poll repeats it. */
+export function postTurnWatch(conversationIds: ReadonlyArray<string>): void {
+  if (conversationIds.length === 0) return;
+  try {
+    void fetch('/api/chat/turns/watch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_ids: conversationIds.slice(0, TURN_WATCH_MAX_IDS) }),
+    }).catch(() => undefined);
+  } catch {
+    // The next poll repeats it.
+  }
+}
+
 /** The assistant message the pipeline saves, under the server's id. */
 export function stampServerMessageId(message: Message, serverMessageId: string | null): Message {
   if (!serverMessageId || message.role !== 'assistant' || message.id) return message;
@@ -216,6 +260,9 @@ export interface ReattachCandidate {
  * Turns the reload sweep should consider: those for conversations this tab
  * knows about, other than the one it is showing (the per-conversation path
  * owns that one).  Each candidate still has to pass decideReattach.
+ * A running server-started turn is left out: the server saves its answer,
+ * and the running-turn poll watches it (unattachedServerTurnIds) instead of
+ * replaying it into this tab.
  *
  * A background conversation is usually a shell (first + last message), and
  * the last message is all decideReattach reads.
@@ -230,6 +277,7 @@ export function backgroundReattachCandidates(
   for (const s of statuses) {
     if (!s || !s.turn_id || !s.conversation_id) continue;
     if (s.conversation_id === currentConversationId) continue;
+    if (s.server_authored && s.active) continue;
     const conv = byId.get(s.conversation_id);
     if (!conv) continue;
     out.push({ status: s, messages: conv.messages || [] });

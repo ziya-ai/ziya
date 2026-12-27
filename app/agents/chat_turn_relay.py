@@ -933,17 +933,62 @@ def running_turn_origin(conversation_id: Optional[str]) -> Optional[bool]:
     return bool(turn.server_authored)
 
 
+# How long one watch request counts.  A hidden browser tab renews it at
+# most once a minute (browsers throttle its timers), so this is longer.
+WATCH_TTL_SECONDS = 150.0
+_MAX_WATCH_IDS = 2000
+
+# conversation_id -> time.monotonic() at which the watch lapses.
+_watched: Dict[str, float] = {}
+
+
+def note_watched(conversation_ids: Any, ttl: float = WATCH_TTL_SECONDS) -> int:
+    """A browser follows these conversations' running server-authored turns
+    without subscribing to them; each counts as viewed (``has_viewer``) for
+    ``ttl`` seconds.  Returns how many were noted.
+
+    A browser used to attach to every running server-started turn it knew.
+    Each attach replays the turn from its first frame and the tab keeps its
+    text for as long as it runs: a tab following 93 of them reached 3.6 GB
+    of heap and died (death report of 2026-12-26).  The server saves such a
+    turn's answer itself, so the one thing it needed the attach for was
+    this answer.  Ids with no running server-authored turn are ignored.
+    Called on the loop's thread.
+    """
+    now = time.monotonic()
+    for cid in [c for c, lapse in _watched.items() if lapse <= now]:
+        _watched.pop(cid, None)
+    if not isinstance(conversation_ids, (list, tuple)):
+        return 0
+    noted = 0
+    for cid in conversation_ids[:_MAX_WATCH_IDS]:
+        if not isinstance(cid, str):
+            continue
+        turn = _turns.get(cid)
+        if turn is None or turn.done or not turn.server_authored:
+            continue
+        _watched[cid] = now + ttl
+        noted += 1
+    return noted
+
+
+def _is_watched(conversation_id: str) -> bool:
+    lapse = _watched.get(conversation_id)
+    return lapse is not None and lapse > time.monotonic()
+
+
 def has_viewer(conversation_id: Optional[str]) -> bool:
-    """False only for a running server-authored turn with no subscriber.
+    """False only for a running server-authored turn that no browser
+    subscribes to or watches (``note_watched``).
 
     A browser-started turn always counts as viewed (it keeps its own
     disconnect grace timer).  The diff-apply hold asks this: with nobody
-    attached there is nobody to click Apply.
+    following the turn there is nobody to click Apply.
     """
     turn = _turns.get(conversation_id) if conversation_id else None
     if turn is None or turn.done or not turn.server_authored:
         return True
-    return bool(turn.subscribers)
+    return bool(turn.subscribers) or _is_watched(conversation_id)
 
 
 def halt_for_shutdown() -> List[str]:
@@ -1036,3 +1081,4 @@ async def shutdown_all() -> None:
 
 def _reset_for_tests() -> None:
     _turns.clear()
+    _watched.clear()
