@@ -10,26 +10,8 @@ from app.agents.turn_loop.state import CONTINUE, RETURN
 from app.streaming_tool_executor import logger
 
 
-async def recover_from_error(executor, turn, e):
-    """A model call raised: recover from a context overflow, retry what is transient,
-    wait out a lapsed credential, or report the error and end the turn."""
-    # which triages throttling, auth, transient, read-timeout, and generic errors
-    error_str = str(e)
-    # One line per failure.  The traceback goes to debug here and
-    # to error below, once the failure is known not to be retried:
-    # a read timeout retried five times printed five full urllib3
-    # stacks and nothing that said what was wrong.
-    logger.warning(f"Error in stream_with_tools iteration {turn.iteration}: {error_str}")
-    logger.debug(f"stream_with_tools iteration {turn.iteration} traceback", exc_info=e)
-                
-    # A "prompt is too long" / context-limit rejection is raised
-    # synchronously by the provider client BEFORE any streaming
-    # begins, so no UsageEvent ever reaches _handle_usage_event
-    # and record_iteration() never fires for this attempt — the
-    # exact gap that left the debug panel empty for a retry that
-    # failed on token count while working fine for an ordinary
-    # successful turn. record_failure() is the dedicated,
-    # always-persisting fallback for precisely this case.
+async def recover_raised_context_limit(executor, turn, error_str):
+    """A raised "prompt is too long": record the failure for the debug panel and the pressure, then try the in-place recovery (fold or shed, maybe move tools) and send again if it made room."""
     if turn.conversation_id and (
         "prompt is too long" in error_str
         or "Input is too long" in error_str
@@ -81,31 +63,9 @@ async def recover_from_error(executor, turn, e):
             turn.flow = CONTINUE
             return
 
-    # Classify error and determine handling strategy
-    error_info = executor._classify_and_handle_error(
-        e, error_str, turn.iteration, turn.tool_results,
-        turn.throttle_state, turn.inter_tool_delay,
-        turn.iteration_usages, turn.provider_config
-    )
-    # A Bedrock read timeout while the credential has expired
-    # looks exactly like a slow endpoint.  Ask before retrying.
-    if error_info['type'] == 'read_timeout':
-        _auth_help = await executor._credential_failure_behind_timeout(turn.iteration)
-        if _auth_help:
-            from app.utils.infra_errors import authorization_denial
-            _probe_denial = authorization_denial(_auth_help)
-            error_info = (
-                executor._authz_error_info(_probe_denial, error_str, message=_auth_help)
-                if _probe_denial else executor._auth_error_info(_auth_help, error_str))
-    if error_info['type'] == 'generic':
-        logger.error(f"Unrecoverable error in stream_with_tools iteration "
-                     f"{turn.iteration}: {error_str}", exc_info=e)
-    elif not error_info['should_retry']:
-        logger.error(f"{error_info['type']} error in stream_with_tools iteration "
-                     f"{turn.iteration}, not retried: {error_str}")
-                
-    # 'throttling' is retried only for the conversation that has
-    # priority (see _classify_and_handle_error).
+
+async def retry_after_backoff(executor, turn, error_info):
+    """A transient, throttled or timed-out call: tell the user once it is being retried, wait out the backoff, and repeat the iteration."""
     if (error_info['type'] in ('read_timeout', 'transient', 'throttling')
             and error_info['should_retry']):
         logger.warning(f"🔄 {error_info['type'].upper()}_RETRY: "
@@ -133,6 +93,64 @@ async def recover_from_error(executor, turn, e):
         await asyncio.sleep(error_info['delay'])
         executor._cleanup_iteration_resources()
         turn.flow = CONTINUE  # Retry same iteration
+        return
+
+
+async def recover_from_error(executor, turn, e):
+    """A model call raised: recover from a context overflow, retry what is transient,
+    wait out a lapsed credential, or report the error and end the turn."""
+    # which triages throttling, auth, transient, read-timeout, and generic errors
+    error_str = str(e)
+    # One line per failure.  The traceback goes to debug here and
+    # to error below, once the failure is known not to be retried:
+    # a read timeout retried five times printed five full urllib3
+    # stacks and nothing that said what was wrong.
+    logger.warning(f"Error in stream_with_tools iteration {turn.iteration}: {error_str}")
+    logger.debug(f"stream_with_tools iteration {turn.iteration} traceback", exc_info=e)
+                
+    # A "prompt is too long" / context-limit rejection is raised
+    # synchronously by the provider client BEFORE any streaming
+    # begins, so no UsageEvent ever reaches _handle_usage_event
+    # and record_iteration() never fires for this attempt — the
+    # exact gap that left the debug panel empty for a retry that
+    # failed on token count while working fine for an ordinary
+    # successful turn. record_failure() is the dedicated,
+    # always-persisting fallback for precisely this case.
+    turn.flow = None
+    async for _event in recover_raised_context_limit(executor, turn, error_str):
+        yield _event
+    if turn.flow is CONTINUE:
+        return
+
+    # Classify error and determine handling strategy
+    error_info = executor._classify_and_handle_error(
+        e, error_str, turn.iteration, turn.tool_results,
+        turn.throttle_state, turn.inter_tool_delay,
+        turn.iteration_usages, turn.provider_config
+    )
+    # A Bedrock read timeout while the credential has expired
+    # looks exactly like a slow endpoint.  Ask before retrying.
+    if error_info['type'] == 'read_timeout':
+        _auth_help = await executor._credential_failure_behind_timeout(turn.iteration)
+        if _auth_help:
+            from app.utils.infra_errors import authorization_denial
+            _probe_denial = authorization_denial(_auth_help)
+            error_info = (
+                executor._authz_error_info(_probe_denial, error_str, message=_auth_help)
+                if _probe_denial else executor._auth_error_info(_auth_help, error_str))
+    if error_info['type'] == 'generic':
+        logger.error(f"Unrecoverable error in stream_with_tools iteration "
+                     f"{turn.iteration}: {error_str}", exc_info=e)
+    elif not error_info['should_retry']:
+        logger.error(f"{error_info['type']} error in stream_with_tools iteration "
+                     f"{turn.iteration}, not retried: {error_str}")
+                
+    # 'throttling' is retried only for the conversation that has
+    # priority (see _classify_and_handle_error).
+    turn.flow = None
+    async for _event in retry_after_backoff(executor, turn, error_info):
+        yield _event
+    if turn.flow is CONTINUE:
         return
                 
     # Non-retryable: yield error chunk and return

@@ -25,20 +25,53 @@ def _declared(cls):
 
 def _assignments():
     """{field: {function: assigned_unconditionally_at_its_top_level}} for
-    every ``turn.<field>`` store in the package."""
-    out = {}
+    every ``turn.<field>`` store in the package.
+
+    A helper a phase calls from the same module (``begin_turn`` calls
+    ``init_budgets``) has its stores counted as the phase's: unconditional
+    when the store is at the helper's top level and the call is at the
+    phase's."""
+    fns, calls = {}, {}            # name -> (node, module); helper -> [(caller, top)]
     for path in sorted(PKG.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for fn in (n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)):
-            top = set()
-            for st in fn.body:
-                if isinstance(st, (ast.Assign, ast.AnnAssign)):
-                    for tg in (st.targets if isinstance(st, ast.Assign) else [st.target]):
-                        top |= {m.attr for m in ast.walk(tg) if _is_field(m)}
-            for n in ast.walk(fn):
-                if _is_field(n) and isinstance(n.ctx, ast.Store):
-                    out.setdefault(n.attr, {})
-                    out[n.attr][fn.name] = out[n.attr].get(fn.name, False) or n.attr in top
+        for fn in tree.body:
+            if isinstance(fn, ast.AsyncFunctionDef) or (
+                    isinstance(fn, ast.FunctionDef)
+                    and [x.arg for x in fn.args.args][:2] == ["executor", "turn"]):
+                fns[fn.name] = (fn, path.name)
+    for name, (fn, mod) in fns.items():
+        top_calls = set()
+        for st in fn.body:
+            for m in ast.walk(st):
+                if isinstance(m, ast.Call) and isinstance(m.func, ast.Name):
+                    if st is m or (isinstance(st, ast.Expr) and st.value in (m, getattr(m, "_p", None))) \
+                            or (isinstance(st, ast.Expr) and isinstance(st.value, ast.Await) and st.value.value is m) \
+                            or (isinstance(st, ast.AsyncFor) and st.iter is m):
+                        top_calls.add(m.func.id)
+        for m in ast.walk(fn):
+            if isinstance(m, ast.Call) and isinstance(m.func, ast.Name) and m.func.id in fns \
+                    and fns[m.func.id][1] == mod and m.func.id != name:
+                calls.setdefault(m.func.id, []).append((name, m.func.id in top_calls))
+    helpers = {h: c[0] for h, c in calls.items() if len(c) == 1}
+
+    def root(name, top=True):
+        while name in helpers:
+            name, t = helpers[name]
+            top = top and t
+        return name, top
+
+    out = {}
+    for name, (fn, _mod) in fns.items():
+        top = set()
+        for st in fn.body:
+            if isinstance(st, (ast.Assign, ast.AnnAssign)):
+                for tg in (st.targets if isinstance(st, ast.Assign) else [st.target]):
+                    top |= {m.attr for m in ast.walk(tg) if _is_field(m)}
+        owner, owner_top = root(name)
+        for n in ast.walk(fn):
+            if _is_field(n) and isinstance(n.ctx, ast.Store):
+                out.setdefault(n.attr, {})
+                out[n.attr][owner] = out[n.attr].get(owner, False) or (n.attr in top and owner_top)
     return out
 
 

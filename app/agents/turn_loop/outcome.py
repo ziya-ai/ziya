@@ -394,6 +394,104 @@ async def deliver_pre_end_feedback(executor, turn):
         return
 
 
+def continue_announced_intent(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending):
+    """Send the model a continue for the work it announced, bounded by the intent-stall budget."""
+    if _verdict == 'inject_intent_continue':
+        # Reset-on-progress: if tools ran since the last
+        # intent-continue, this is genuine intent→work→intent
+        # (reset the stall counter); otherwise it's a
+        # consecutive no-progress intent (count it toward the
+        # cap). Clear the progress flag for the next round.
+        if turn.tools_since_intent_continue:
+            turn.intent_stalls = 0
+        else:
+            turn.intent_stalls += 1
+        turn.tools_since_intent_continue = False
+        logger.info(
+            f"🔄 NO_PREFILL_INTENT_CONTINUE: non-prefill model announced "
+            f"intent on clean stop; injecting follow-through prompt "
+            f"(iteration={turn.iteration}, intent_stalls={turn.intent_stalls}/"
+            f"{executor._INTENT_CONTINUE_STALL_CAP})"
+        )
+        if _assistant_turn_pending:
+            turn.conversation.append({"role": "assistant", "content": turn.assistant_text})
+        turn.conversation.append({
+            "role": "user",
+            "content": (
+                RESEARCH_OFFER_CONTINUE_NOTE
+                if _reason == 'no_prefill_offer_continue' else
+                "[System: You described an action you intend to take but have not taken it yet. Proceed now — either call the tool you described, or if no action is actually needed, give your final answer.]"
+            ),
+        })
+        turn.flow = CONTINUE
+        return
+
+
+def continue_open_block(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending):
+    """The reply ended inside an open fence: continue it, unless the same open block has stalled too often."""
+    if _verdict == 'block_continue':
+        # Non-prefill model cut off mid-code-block on a clean
+        # stop. Reset the stall counter on PROGRESS (new fence
+        # transitions since the last block_continue round, OR
+        # a large round) so genuine multi-round completion is
+        # unbounded; otherwise count it as a stall. The decider
+        # already enforced the cap, so reaching here means we
+        # continue this round.
+        _now_transitions = turn.code_block_tracker.get('fence_transitions', 0)
+        _made_progress = (
+            _now_transitions > turn.prev_fence_transitions
+            or len(turn.assistant_text) >= turn._BLOCK_CONTINUE_BIG_OUTPUT
+        )
+        if _made_progress:
+            turn.block_continue_stalls = 0
+        else:
+            turn.block_continue_stalls += 1
+        turn.prev_fence_transitions = _now_transitions
+        logger.info(
+            f"🔄 NO_PREFILL_BLOCK_CONTINUE: open fence on clean stop; "
+            f"injecting block-completion prompt (iteration={turn.iteration}, "
+            f"progress={_made_progress}, stalls={turn.block_continue_stalls}/"
+            f"{executor._BLOCK_CONTINUE_STALL_CAP}, transitions={_now_transitions})"
+        )
+        if _assistant_turn_pending:
+            turn.conversation.append({"role": "assistant", "content": turn.assistant_text})
+        turn.conversation.append({
+            "role": "user",
+            "content": "[System: Your previous response was cut off in the middle of a code block. Continue exactly where you left off and finish the code block — do not restart it.]"
+        })
+        turn.flow = CONTINUE
+        return
+
+
+async def end_with_text(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending):
+    """The turn ends with text: the closing notice for its reason (repetition stop, no prefill, plain end) and stream_end."""
+    if _reason == 'repetition_stopped':
+        from app.utils.repetition_guard import REPETITION_NOTICE
+        logger.info(
+            f"✂️ STREAM_REPETITION: turn ended after loop "
+            f"(iteration={turn.iteration}, stop_reason={turn.last_stop_reason})"
+        )
+        yield turn.track_yield({'type': 'text', 'content': REPETITION_NOTICE})
+    elif _reason == 'no_prefill_end':
+        logger.info(
+            f"🛑 NO_PREFILL_END: Model doesn't support prefill, ending stream "
+            f"after text-only response (continuation={turn.continuation_happened}, "
+            f"stop_reason={turn.last_stop_reason})"
+        )
+    elif _reason == 'stream_end':
+        logger.info(
+            f"\n📊 Final stream metrics: "
+            f"events={turn.stream_metrics['events_sent']}, "
+            f"bytes={turn.stream_metrics['bytes_sent']}, "
+            f"avg_size={turn.stream_metrics['bytes_sent']/max(turn.stream_metrics['events_sent'],1):.2f}, "
+            f"min={min(turn.stream_metrics['chunk_sizes']) if turn.stream_metrics['chunk_sizes'] else 0}, "
+            f"max={max(turn.stream_metrics['chunk_sizes']) if turn.stream_metrics['chunk_sizes'] else 0}, "
+            f"duration={time.time()-turn.stream_metrics['start_time']:.2f}s\n"
+        )
+    else:
+        logger.debug(f"🔍 STREAM_END ({_reason}): ending stream (iteration={turn.iteration})")
+
+
 async def finish_with_text(executor, turn):
     """No tools, and the model wrote text: end the turn, or continue it when the text
     was cut off, announced work it did not do, or left a block open."""
@@ -508,66 +606,13 @@ async def finish_with_text(executor, turn):
         })
         turn.flow = CONTINUE
         return
-    if _verdict == 'inject_intent_continue':
-        # Reset-on-progress: if tools ran since the last
-        # intent-continue, this is genuine intent→work→intent
-        # (reset the stall counter); otherwise it's a
-        # consecutive no-progress intent (count it toward the
-        # cap). Clear the progress flag for the next round.
-        if turn.tools_since_intent_continue:
-            turn.intent_stalls = 0
-        else:
-            turn.intent_stalls += 1
-        turn.tools_since_intent_continue = False
-        logger.info(
-            f"🔄 NO_PREFILL_INTENT_CONTINUE: non-prefill model announced "
-            f"intent on clean stop; injecting follow-through prompt "
-            f"(iteration={turn.iteration}, intent_stalls={turn.intent_stalls}/"
-            f"{executor._INTENT_CONTINUE_STALL_CAP})"
-        )
-        if _assistant_turn_pending:
-            turn.conversation.append({"role": "assistant", "content": turn.assistant_text})
-        turn.conversation.append({
-            "role": "user",
-            "content": (
-                RESEARCH_OFFER_CONTINUE_NOTE
-                if _reason == 'no_prefill_offer_continue' else
-                "[System: You described an action you intend to take but have not taken it yet. Proceed now — either call the tool you described, or if no action is actually needed, give your final answer.]"
-            ),
-        })
-        turn.flow = CONTINUE
+    turn.flow = None
+    continue_announced_intent(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending)
+    if turn.flow is CONTINUE:
         return
-    if _verdict == 'block_continue':
-        # Non-prefill model cut off mid-code-block on a clean
-        # stop. Reset the stall counter on PROGRESS (new fence
-        # transitions since the last block_continue round, OR
-        # a large round) so genuine multi-round completion is
-        # unbounded; otherwise count it as a stall. The decider
-        # already enforced the cap, so reaching here means we
-        # continue this round.
-        _now_transitions = turn.code_block_tracker.get('fence_transitions', 0)
-        _made_progress = (
-            _now_transitions > turn.prev_fence_transitions
-            or len(turn.assistant_text) >= turn._BLOCK_CONTINUE_BIG_OUTPUT
-        )
-        if _made_progress:
-            turn.block_continue_stalls = 0
-        else:
-            turn.block_continue_stalls += 1
-        turn.prev_fence_transitions = _now_transitions
-        logger.info(
-            f"🔄 NO_PREFILL_BLOCK_CONTINUE: open fence on clean stop; "
-            f"injecting block-completion prompt (iteration={turn.iteration}, "
-            f"progress={_made_progress}, stalls={turn.block_continue_stalls}/"
-            f"{executor._BLOCK_CONTINUE_STALL_CAP}, transitions={_now_transitions})"
-        )
-        if _assistant_turn_pending:
-            turn.conversation.append({"role": "assistant", "content": turn.assistant_text})
-        turn.conversation.append({
-            "role": "user",
-            "content": "[System: Your previous response was cut off in the middle of a code block. Continue exactly where you left off and finish the code block — do not restart it.]"
-        })
-        turn.flow = CONTINUE
+    turn.flow = None
+    continue_open_block(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending)
+    if turn.flow is CONTINUE:
         return
     if _verdict == 'spend_textonly_continue':
         turn.textonly_grace_used += 1
@@ -605,131 +650,15 @@ async def finish_with_text(executor, turn):
         }
         turn.flow = CONTINUE
         return
-    if _reason == 'repetition_stopped':
-        from app.utils.repetition_guard import REPETITION_NOTICE
-        logger.info(
-            f"✂️ STREAM_REPETITION: turn ended after loop "
-            f"(iteration={turn.iteration}, stop_reason={turn.last_stop_reason})"
-        )
-        yield turn.track_yield({'type': 'text', 'content': REPETITION_NOTICE})
-    elif _reason == 'no_prefill_end':
-        logger.info(
-            f"🛑 NO_PREFILL_END: Model doesn't support prefill, ending stream "
-            f"after text-only response (continuation={turn.continuation_happened}, "
-            f"stop_reason={turn.last_stop_reason})"
-        )
-    elif _reason == 'stream_end':
-        logger.info(
-            f"\n📊 Final stream metrics: "
-            f"events={turn.stream_metrics['events_sent']}, "
-            f"bytes={turn.stream_metrics['bytes_sent']}, "
-            f"avg_size={turn.stream_metrics['bytes_sent']/max(turn.stream_metrics['events_sent'],1):.2f}, "
-            f"min={min(turn.stream_metrics['chunk_sizes']) if turn.stream_metrics['chunk_sizes'] else 0}, "
-            f"max={max(turn.stream_metrics['chunk_sizes']) if turn.stream_metrics['chunk_sizes'] else 0}, "
-            f"duration={time.time()-turn.stream_metrics['start_time']:.2f}s\n"
-        )
-    else:
-        logger.debug(f"🔍 STREAM_END ({_reason}): ending stream (iteration={turn.iteration})")
+    async for _event in end_with_text(executor, turn, _verdict, _reason, _probe, _assistant_turn_pending):
+        yield _event
     yield {'type': 'stream_end'}
     turn.flow = BREAK
     return
 
 
-async def finish_without_text(executor, turn):
-    """No tools and no text: nudge, retry, climb the refusal ladder, or end."""
-    # No text, no tools. Route through the SAME pure decider
-    # used by the text branch above — it owns the iteration
-    # safety cap, the Option A empty-after-tools nudge, and
-    # the empty-completion retry. The caller performs the
-    # side effects per returned verdict. (iteration>=100 is
-    # folded in: the decider returns ('end','max_iterations').)
-    _prev_is_tool_result = (
-        len(turn.conversation) >= 1 and
-        isinstance(turn.conversation[-1].get('content'), list) and
-        any(
-            b.get('type') == 'tool_result'
-            for b in turn.conversation[-1]['content']
-            if isinstance(b, dict)
-        )
-    )
-    _verdict, _reason, _probe = executor._decide_no_tool_outcome(
-        assistant_text=turn.assistant_text,
-        supports_prefill=executor.model_config.get('supports_assistant_prefill', True),
-        tools_executed=turn.tools_executed_this_iteration,
-        last_stop_reason=turn.last_stop_reason,
-        iteration=turn.iteration,
-        max_iterations=turn.max_iterations,
-        continuation_happened=turn.continuation_happened,
-        code_block_open=bool(turn.code_block_tracker.get('in_block')),
-        blocked_tools=turn.blocked_tools_this_iteration,
-        prev_is_tool_result=_prev_is_tool_result,
-        textonly_grace_used=turn.textonly_grace_used,
-        empty_completion_retry_used=turn.empty_completion_retry_used,
-        output_tokens=turn.iteration_usage.output_tokens or 0,
-        max_output_tokens=int(turn.provider_config.max_output_tokens or 0),
-        oversized_output_used=turn.oversized_output_used,
-    )
-    if _probe:
-        turn._grace_probe(_probe[0], says_continue=_probe[1], decider=_probe[2])
-
-    if _verdict == 'nudge':
-        turn.textonly_grace_used += 1
-        _empty_cap = 3 if turn.last_stop_reason in ('max_tokens', 'length') else 1
-        logger.info(
-            f"🔄 EMPTY_AFTER_TOOLS_RETRY: Model returned nothing after tool results "
-            f"(iteration={turn.iteration}, grace={turn.textonly_grace_used}/{_empty_cap}, "
-            f"stop_reason={turn.last_stop_reason!r}). Nudging."
-        )
-        # Append the nudge as a text block INSIDE the existing
-        # tool_result user turn, not as a new user message.
-        # A separate user turn after user[tool_result] yields
-        # two consecutive same-role messages (see the
-        # MSG_STRUCT same_role_adjacent_idx diagnostic), which
-        # opus4.8 answers with another empty completion —
-        # turning this recovery nudge into the cause of the
-        # empty-response loop it is trying to break.
-        turn.conversation[-1]["content"].append({
-            "type": "text",
-            "text": (
-                "[System: You did not provide an answer after a series of tool "
-                "calls, which usually indicates you did not synthesize an answer "
-                "from the tool results above. Would you like to continue with "
-                "additional tool calls, or present a summary of your findings to "
-                "the user?]"
-            ),
-        })
-        turn.flow = CONTINUE
-        return
-    if _verdict == 'spend_empty_retry':
-        # Transient empty completion after a normal user
-        # message — a bare retry re-issues the identical
-        # request without creating two consecutive user turns.
-        turn.empty_completion_retry_used += 1
-        _what = ("Stream closed with no terminal event"
-                 if _reason == 'dropped_stream_retry'
-                 else "Model returned nothing after a normal user message")
-        logger.info(
-            f"🔄 EMPTY_COMPLETION_RETRY ({_reason}): {_what} "
-            f"(iteration={turn.iteration}, "
-            f"retry={turn.empty_completion_retry_used}/2, "
-            f"stop_reason={turn.last_stop_reason!r}). Re-issuing request."
-        )
-        turn.flow = CONTINUE
-        return
-    if _verdict == 'correct_oversized_output':
-        turn.oversized_output_used += 1
-        logger.warning(
-            f"✂️ OVERSIZED_OUTPUT: output cap hit with nothing delivered "
-            f"(iteration={turn.iteration}, out_tok={turn.iteration_usage.output_tokens}, "
-            f"max_tokens={turn.provider_config.max_output_tokens}, "
-            f"stop_reason={turn.last_stop_reason!r}). Asking the model to split the work."
-        )
-        executor._append_to_last_user_turn(
-            turn.conversation,
-            executor._oversized_output_note(turn.provider_config.max_output_tokens),
-        )
-        turn.flow = CONTINUE
-        return
+async def handle_refusal(executor, turn, _reason):
+    """The model call ended in a refusal: climb the recovery ladder (rungs that trim or reframe the request and send it again) while rungs remain, else show the refusal card and end the turn."""
     if _reason == 'refusal':
         # Refusal recovery ladder. A refusal is
         # deterministic for a given payload, so a bare
@@ -843,6 +772,110 @@ async def finish_without_text(executor, turn):
         yield _refusal_err
         yield {'type': 'stream_end'}
         turn.flow = BREAK
+        return
+
+
+async def finish_without_text(executor, turn):
+    """No tools and no text: nudge, retry, climb the refusal ladder, or end."""
+    # No text, no tools. Route through the SAME pure decider
+    # used by the text branch above — it owns the iteration
+    # safety cap, the Option A empty-after-tools nudge, and
+    # the empty-completion retry. The caller performs the
+    # side effects per returned verdict. (iteration>=100 is
+    # folded in: the decider returns ('end','max_iterations').)
+    _prev_is_tool_result = (
+        len(turn.conversation) >= 1 and
+        isinstance(turn.conversation[-1].get('content'), list) and
+        any(
+            b.get('type') == 'tool_result'
+            for b in turn.conversation[-1]['content']
+            if isinstance(b, dict)
+        )
+    )
+    _verdict, _reason, _probe = executor._decide_no_tool_outcome(
+        assistant_text=turn.assistant_text,
+        supports_prefill=executor.model_config.get('supports_assistant_prefill', True),
+        tools_executed=turn.tools_executed_this_iteration,
+        last_stop_reason=turn.last_stop_reason,
+        iteration=turn.iteration,
+        max_iterations=turn.max_iterations,
+        continuation_happened=turn.continuation_happened,
+        code_block_open=bool(turn.code_block_tracker.get('in_block')),
+        blocked_tools=turn.blocked_tools_this_iteration,
+        prev_is_tool_result=_prev_is_tool_result,
+        textonly_grace_used=turn.textonly_grace_used,
+        empty_completion_retry_used=turn.empty_completion_retry_used,
+        output_tokens=turn.iteration_usage.output_tokens or 0,
+        max_output_tokens=int(turn.provider_config.max_output_tokens or 0),
+        oversized_output_used=turn.oversized_output_used,
+    )
+    if _probe:
+        turn._grace_probe(_probe[0], says_continue=_probe[1], decider=_probe[2])
+
+    if _verdict == 'nudge':
+        turn.textonly_grace_used += 1
+        _empty_cap = 3 if turn.last_stop_reason in ('max_tokens', 'length') else 1
+        logger.info(
+            f"🔄 EMPTY_AFTER_TOOLS_RETRY: Model returned nothing after tool results "
+            f"(iteration={turn.iteration}, grace={turn.textonly_grace_used}/{_empty_cap}, "
+            f"stop_reason={turn.last_stop_reason!r}). Nudging."
+        )
+        # Append the nudge as a text block INSIDE the existing
+        # tool_result user turn, not as a new user message.
+        # A separate user turn after user[tool_result] yields
+        # two consecutive same-role messages (see the
+        # MSG_STRUCT same_role_adjacent_idx diagnostic), which
+        # opus4.8 answers with another empty completion —
+        # turning this recovery nudge into the cause of the
+        # empty-response loop it is trying to break.
+        turn.conversation[-1]["content"].append({
+            "type": "text",
+            "text": (
+                "[System: You did not provide an answer after a series of tool "
+                "calls, which usually indicates you did not synthesize an answer "
+                "from the tool results above. Would you like to continue with "
+                "additional tool calls, or present a summary of your findings to "
+                "the user?]"
+            ),
+        })
+        turn.flow = CONTINUE
+        return
+    if _verdict == 'spend_empty_retry':
+        # Transient empty completion after a normal user
+        # message — a bare retry re-issues the identical
+        # request without creating two consecutive user turns.
+        turn.empty_completion_retry_used += 1
+        _what = ("Stream closed with no terminal event"
+                 if _reason == 'dropped_stream_retry'
+                 else "Model returned nothing after a normal user message")
+        logger.info(
+            f"🔄 EMPTY_COMPLETION_RETRY ({_reason}): {_what} "
+            f"(iteration={turn.iteration}, "
+            f"retry={turn.empty_completion_retry_used}/2, "
+            f"stop_reason={turn.last_stop_reason!r}). Re-issuing request."
+        )
+        turn.flow = CONTINUE
+        return
+    if _verdict == 'correct_oversized_output':
+        turn.oversized_output_used += 1
+        logger.warning(
+            f"✂️ OVERSIZED_OUTPUT: output cap hit with nothing delivered "
+            f"(iteration={turn.iteration}, out_tok={turn.iteration_usage.output_tokens}, "
+            f"max_tokens={turn.provider_config.max_output_tokens}, "
+            f"stop_reason={turn.last_stop_reason!r}). Asking the model to split the work."
+        )
+        executor._append_to_last_user_turn(
+            turn.conversation,
+            executor._oversized_output_note(turn.provider_config.max_output_tokens),
+        )
+        turn.flow = CONTINUE
+        return
+    turn.flow = None
+    async for _event in handle_refusal(executor, turn, _reason):
+        yield _event
+    if turn.flow is CONTINUE:
+        return
+    if turn.flow is BREAK:
         return
     # _verdict == 'end' (no_activity or max_iterations)
     if _reason == 'oversized_output':

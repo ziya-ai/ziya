@@ -14,43 +14,8 @@ from app.streaming_tool_executor import IterationUsage, logger
 from app.utils.research_gate import GateState
 
 
-async def begin_turn(executor, turn):
-    """Before the first model call: the feedback inbox, the tool set, the conversation and
-    system prompt, and the counters the iterations share."""
-    # Re-assert the request-scoped project root into THIS task's context.
-    #
-    # An async generator borrows the caller's context on each __anext__ --
-    # it has none of its own -- and server._keepalive_wrapper drives
-    # stream_chunks via asyncio.ensure_future(_next()) once per step, which
-    # copies the context. So set_project_root() in stream_chunks lands in
-    # the copy owned by the task that ran up to the FIRST yield, and every
-    # later step reads the unset default.
-    #
-    # That split is why the system prompt showed the correct project (built
-    # before the first yield) while tool dispatch did not: workspace_path
-    # resolved to None in MCPManager.call_tool, the workspace-routing gate
-    # was skipped, and shell commands ran in the global client whose
-    # subprocess cwd is the server's launch directory. Observed as `pwd`
-    # reporting a different project than the one the tab had selected.
-    if turn.project_root:
-        from app.context import set_project_root
-        set_project_root(turn.project_root)
-
-    # --- Concurrent feedback monitor ---
-    # Instead of relying solely on discrete polling points, run a
-    # background task that continuously drains the feedback queue and
-    # deposits messages into a thread-safe list.  The main loop picks
-    # them up on every iteration / tool boundary without risk of
-    # missing messages that arrive during long tool executions.
-    # Shared per-conversation staging list (see pending_feedback_lists in
-    # app.server): every concurrent generator for this conversation_id
-    # binds the SAME list here, so whichever generator's monitor captures
-    # an item, the generator currently delivering (its pre-end drain) sees
-    # it — capture-closure and delivery-closure are decoupled.  Falls back
-    # to a private list when there's no conversation_id (CLI one-shot,
-    # delegate) where no cross-generator sharing is possible anyway.
-    # ``_fb_key`` selects WHICH list (see stream_with_tools): the
-    # conversation's by default, a per-block key for task runs.
+def open_feedback_and_metrics(executor, turn):
+    """The turn's feedback inbox on the shared pending list, whether this is a background turn, and the event counter every yielded event goes through (track_yield)."""
     turn._fb_key = turn.feedback_key or turn.conversation_id
     # A background turn (app/utils/background_turn.py) runs beside the
     # conversation's own turn and leaves the records that turn keeps by
@@ -103,12 +68,10 @@ async def begin_turn(executor, turn):
                        f"avg={turn.stream_metrics['bytes_sent']/turn.stream_metrics['events_sent']:.2f}")
         return event_data
     turn.track_yield = track_yield
-        
-    # Set the request-scoped conversation_id ContextVar.  The web path
-    # sets this in server.stream_chunks, but other callers (CLI, delegate
-    # agents) reach stream_with_tools directly — without this, code that
-    # resolves the conversation via app.context (bead storage, memory
-    # attribution) silently fails for those callers.
+
+
+async def load_tools_and_conversation(executor, turn):
+    """The tool set the model is offered, the MCP manager, the conversation and system prompt built from the request (off the event loop), and the note on diffs applied since the last turn."""
     if turn.conversation_id:
         try:
             from app.context import set_conversation_id
@@ -173,7 +136,9 @@ async def begin_turn(executor, turn):
         except Exception as _al_err:  # noqa: BLE001 -- a status note must never break a turn
             logger.debug(f"apply status note skipped: {_al_err!r}")
 
-    # Iterative execution with proper tool result handling
+
+def init_counters_and_baseline(executor, turn):
+    """Per-turn trackers and counters (empty and blocked calls, serial reads, repeated calls), the throttle and inter-tool delay state, usage totals, and whether this turn measures a token baseline."""
     turn.recent_commands = []  # Track recent commands to prevent duplicates
     using_extended_context = False  # Track if we've enabled extended context
     turn.consecutive_empty_tool_calls = 0  # Track empty tool calls to break loops
@@ -259,32 +224,9 @@ async def begin_turn(executor, turn):
         
     turn.hallucination_retries = 0
 
-    # Start the concurrent feedback monitor
-    if turn._fb_key:
-        from app.server import (
-            get_feedback_queue, feedback_queues, active_feedback_connections)
-        _monitor_task = turn._inbox.start(
-            get_feedback_queue, feedback_queues, active_feedback_connections)
-        # Hand the task to stream_with_tools, whose finally is the only
-        # exit path a stream_end-breaking consumer reaches (see there).
-        if turn._monitor_holder is not None:
-            turn._monitor_holder[0] = _monitor_task
 
-    # Guard: provider must be available
-    if executor.provider is None:
-        yield {'type': 'error', 'content': 'LLM provider failed to initialize. Check endpoint configuration and credentials.'}
-        yield {'type': 'stream_end'}
-        turn._inbox.stop()
-        turn.flow = RETURN
-        return
-
-    # Interactive prompts get a tighter budget than batch work: a human is
-    # waiting on the result, so running hundreds of tool calls is a worse
-    # outcome than stopping early with a summary. `ziya task`, Task Cards,
-    # goals and delegates are unattended and keep the full batch budget.
-    #
-    # The two limits are independent: each mode reads only its own variable,
-    # so raising one never moves the other.
+def init_budgets(executor, turn):
+    """The iteration budget (tighter for an interactive turn) and the bounded budgets of every recovery: text-only grace, empty and oversized replies, refusals, thinking signatures, block and intent continues, research gate, diff-apply hold."""
     _budget_var = ("ZIYA_MAX_TOOL_ITERATIONS_INTERACTIVE" if turn.interactive
                    else "ZIYA_MAX_TOOL_ITERATIONS")
     turn.max_iterations = ziya_env(_budget_var)
@@ -397,3 +339,81 @@ async def begin_turn(executor, turn):
         from app.utils import apply_ledger as _apply_ledger
         turn._dw_since = _apply_ledger.current_seq()
         turn._dw_conv_start = len(turn.conversation)
+
+
+async def begin_turn(executor, turn):
+    """Before the first model call: the feedback inbox, the tool set, the conversation and
+    system prompt, and the counters the iterations share."""
+    # Re-assert the request-scoped project root into THIS task's context.
+    #
+    # An async generator borrows the caller's context on each __anext__ --
+    # it has none of its own -- and server._keepalive_wrapper drives
+    # stream_chunks via asyncio.ensure_future(_next()) once per step, which
+    # copies the context. So set_project_root() in stream_chunks lands in
+    # the copy owned by the task that ran up to the FIRST yield, and every
+    # later step reads the unset default.
+    #
+    # That split is why the system prompt showed the correct project (built
+    # before the first yield) while tool dispatch did not: workspace_path
+    # resolved to None in MCPManager.call_tool, the workspace-routing gate
+    # was skipped, and shell commands ran in the global client whose
+    # subprocess cwd is the server's launch directory. Observed as `pwd`
+    # reporting a different project than the one the tab had selected.
+    if turn.project_root:
+        from app.context import set_project_root
+        set_project_root(turn.project_root)
+
+    # --- Concurrent feedback monitor ---
+    # Instead of relying solely on discrete polling points, run a
+    # background task that continuously drains the feedback queue and
+    # deposits messages into a thread-safe list.  The main loop picks
+    # them up on every iteration / tool boundary without risk of
+    # missing messages that arrive during long tool executions.
+    # Shared per-conversation staging list (see pending_feedback_lists in
+    # app.server): every concurrent generator for this conversation_id
+    # binds the SAME list here, so whichever generator's monitor captures
+    # an item, the generator currently delivering (its pre-end drain) sees
+    # it — capture-closure and delivery-closure are decoupled.  Falls back
+    # to a private list when there's no conversation_id (CLI one-shot,
+    # delegate) where no cross-generator sharing is possible anyway.
+    # ``_fb_key`` selects WHICH list (see stream_with_tools): the
+    # conversation's by default, a per-block key for task runs.
+    open_feedback_and_metrics(executor, turn)
+        
+    # Set the request-scoped conversation_id ContextVar.  The web path
+    # sets this in server.stream_chunks, but other callers (CLI, delegate
+    # agents) reach stream_with_tools directly — without this, code that
+    # resolves the conversation via app.context (bead storage, memory
+    # attribution) silently fails for those callers.
+    await load_tools_and_conversation(executor, turn)
+
+    # Iterative execution with proper tool result handling
+    init_counters_and_baseline(executor, turn)
+
+    # Start the concurrent feedback monitor
+    if turn._fb_key:
+        from app.server import (
+            get_feedback_queue, feedback_queues, active_feedback_connections)
+        _monitor_task = turn._inbox.start(
+            get_feedback_queue, feedback_queues, active_feedback_connections)
+        # Hand the task to stream_with_tools, whose finally is the only
+        # exit path a stream_end-breaking consumer reaches (see there).
+        if turn._monitor_holder is not None:
+            turn._monitor_holder[0] = _monitor_task
+
+    # Guard: provider must be available
+    if executor.provider is None:
+        yield {'type': 'error', 'content': 'LLM provider failed to initialize. Check endpoint configuration and credentials.'}
+        yield {'type': 'stream_end'}
+        turn._inbox.stop()
+        turn.flow = RETURN
+        return
+
+    # Interactive prompts get a tighter budget than batch work: a human is
+    # waiting on the result, so running hundreds of tool calls is a worse
+    # outcome than stopping early with a summary. `ziya task`, Task Cards,
+    # goals and delegates are unattended and keep the full batch budget.
+    #
+    # The two limits are independent: each mode reads only its own variable,
+    # so raising one never moves the other.
+    init_budgets(executor, turn)

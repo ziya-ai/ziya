@@ -18,6 +18,38 @@ from app.utils.feedback_directives import delivered_feedback_ids
 from app.utils.repetition_guard import StoppableStream
 
 
+async def deliver_iteration_feedback(executor, turn):
+    """Feedback that arrived since the last model call: a stop ends the turn; anything else is added to the conversation and acknowledged."""
+    if turn._fb_key and turn.iteration > 0:  # Skip check on first iteration
+        # Yield to event loop so the feedback monitor task can deposit
+        # any items it picked up from the asyncio Queue.
+        await asyncio.sleep(0)
+        for fb in turn._drain_pending_feedback():
+            _stop_text = stop_notice(fb)
+            if _stop_text:
+                yield turn.track_yield({'type': 'text', 'content': _stop_text})
+                yield turn.track_yield({'type': 'stream_end'})
+                turn._inbox.stop()
+                turn.flow = RETURN
+                return
+            feedback_message = fb.get('message', '')
+            logger.info(f"🔄 FEEDBACK_INTEGRATION: Iteration-level directive: {feedback_message}")
+            turn.conversation.append({
+                "role": "user",
+                "content": f"[User feedback]: {feedback_message}"
+            })
+            yield turn.track_yield({
+                'type': 'text',
+                'content': f"\n\n**📝 Feedback received:** {feedback_message}\n**Adjusting approach...**\n\n"
+            })
+            # Send SSE ack so frontend can update status
+            yield turn.track_yield({
+                'type': 'feedback_delivered',
+                'message': feedback_message[:80],
+                'feedback_ids': delivered_feedback_ids(fb),
+            })
+
+
 async def iteration_head(executor, turn):
     """The start of an iteration: cancellation and priority gates, the baseline probe,
     budget and handoff notices, feedback that arrived since the last one, and the
@@ -97,34 +129,11 @@ async def iteration_head(executor, turn):
         await asyncio.sleep(0.1)  # Ensure message is sent
             
     # Check for user feedback at the start of each iteration
-    if turn._fb_key and turn.iteration > 0:  # Skip check on first iteration
-        # Yield to event loop so the feedback monitor task can deposit
-        # any items it picked up from the asyncio Queue.
-        await asyncio.sleep(0)
-        for fb in turn._drain_pending_feedback():
-            _stop_text = stop_notice(fb)
-            if _stop_text:
-                yield turn.track_yield({'type': 'text', 'content': _stop_text})
-                yield turn.track_yield({'type': 'stream_end'})
-                turn._inbox.stop()
-                turn.flow = RETURN
-                return
-            feedback_message = fb.get('message', '')
-            logger.info(f"🔄 FEEDBACK_INTEGRATION: Iteration-level directive: {feedback_message}")
-            turn.conversation.append({
-                "role": "user",
-                "content": f"[User feedback]: {feedback_message}"
-            })
-            yield turn.track_yield({
-                'type': 'text',
-                'content': f"\n\n**📝 Feedback received:** {feedback_message}\n**Adjusting approach...**\n\n"
-            })
-            # Send SSE ack so frontend can update status
-            yield turn.track_yield({
-                'type': 'feedback_delivered',
-                'message': feedback_message[:80],
-                'feedback_ids': delivered_feedback_ids(fb),
-            })
+    turn.flow = None
+    async for _event in deliver_iteration_feedback(executor, turn):
+        yield _event
+    if turn.flow is RETURN:
+        return
             
     # Log last 2 messages to debug conversation state
     if len(turn.conversation) >= 2:

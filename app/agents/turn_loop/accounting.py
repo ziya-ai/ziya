@@ -130,22 +130,8 @@ async def record_usage(executor, turn):
         return
 
 
-async def append_iteration_messages(executor, turn):
-    """Put the assistant turn, the tool results and any staged feedback into the
-    conversation the next model call is sent."""
-
-    # CRITICAL: Validate tool_results match tool_use blocks before building conversation
-    # Remove any tool_use blocks that don't have corresponding results
-    valid_tool_ids = {tr['tool_id'] for tr in turn.tool_results}
-    if turn.all_tool_calls:
-        # Filter all_tool_calls to only include those with results
-        turn.all_tool_calls = [tc for tc in turn.all_tool_calls if tc['id'] in valid_tool_ids]
-                    
-        if len(turn.all_tool_calls) != len(turn.tool_results):
-            logger.warning(f"🔍 TOOL_MISMATCH: {len(turn.all_tool_calls)} tool calls but {len(turn.tool_results)} results - filtered orphaned calls")
-                
-    # Add assistant response to conversation with proper tool_use blocks
-    # ONLY include tool_use blocks that have corresponding tool_results
+def append_assistant_turn(executor, turn):
+    """The assistant turn of this iteration, with the tool_use blocks that have a result, its signed thinking and tool-search blocks, and its reasoning text, appended to the conversation."""
     if turn.assistant_text.strip() or turn.tools_executed_this_iteration:
         # Build tool_uses list for the provider's message builder
         tool_uses = []
@@ -257,9 +243,52 @@ async def append_iteration_messages(executor, turn):
             turn.conversation.append(_assist_msg)
         else:
             turn.conversation.append(executor.provider.build_assistant_message(turn.assistant_text, tool_uses))
-            
-    # Add tool results to conversation BEFORE filtering
-    logger.debug(f"🔍 ITERATION_END_CHECK: tools_executed_this_iteration = {turn.tools_executed_this_iteration}, tool_results count = {len(turn.tool_results)}")
+
+
+def note_after_tool_results(executor, turn):
+    """Notes appended after the tool results: the reply is already on screen, reads that could have overlapped, and a repeated call (which ends the turn in after_tools)."""
+    if executor._should_note_already_shown(turn.assistant_text, turn.tools_executed_this_iteration):
+        _shown = len(turn.assistant_text.strip())
+        logger.info(
+            f"📣 ALREADY_SHOWN_NOTE: {_shown} chars of reply preceded "
+            f"{len(turn.tool_results)} tool call(s) in iteration {turn.iteration}")
+        executor._append_to_last_user_turn(
+            turn.conversation, executor._already_shown_note(_shown))
+
+    # Second consecutive message holding exactly one read-only
+    # call: tell the model its reads would have overlapped had
+    # it issued them together (see serial_reads_nudge).
+    _args_by_id = {tc.get('id'): tc.get('args') for tc in turn.all_tool_calls}
+    _serial_note = turn._serial_reads.observe(
+        (executor._normalize_tool_name(tr.get('tool_name', '')),
+         _args_by_id.get(tr.get('tool_id')) or {})
+        for tr in turn.tool_results
+    )
+    if _serial_note:
+        logger.info(
+            f"🐢 SERIAL_READS_NOTE: streak {turn._serial_reads.streak} "
+            f"(note #{turn._serial_reads.notes_sent}) in iteration {turn.iteration}")
+        executor._append_to_last_user_turn(turn.conversation, _serial_note)
+
+    # The same call returning a result it already returned this turn
+    # (app/utils/repeated_calls.py): note it, then end the turn in
+    # after_tools before another model call is made.
+    _repeat = turn._repeat_calls.observe(
+        (executor._normalize_tool_name(tr.get('tool_name', '')),
+         _args_by_id.get(tr.get('tool_id')) or {},
+         tr.get('result'))
+        for tr in turn.tool_results
+    )
+    for _rnote in _repeat.notes:
+        logger.warning(f"🔂 REPEATED_CALLS_NOTE in iteration {turn.iteration}: {_rnote[:160]}")
+        executor._append_to_last_user_turn(turn.conversation, _rnote)
+    if _repeat.stop:
+        logger.warning(f"🛑 REPEATED_CALLS_STOP in iteration {turn.iteration}: {_repeat.stop}")
+        turn._repeat_stop = _repeat.stop
+
+
+def append_tool_results(executor, turn):
+    """The tool results of this iteration as the user turn the provider expects, after compacting older image results, and the notes that go with them (already shown, serial reads, repeated calls, repeated blocked calls)."""
     if turn.tools_executed_this_iteration:
         logger.debug(f"🔍 TOOL_RESULTS_PROCESSING: Adding {len(turn.tool_results)} tool results to conversation")
         # Image-result lifecycle, phase 2: image content blocks
@@ -404,44 +433,7 @@ async def append_iteration_messages(executor, turn):
         # A long reply followed by tool calls: tell the model the
         # reply is on screen so the next iteration does not
         # rewrite it (see _should_note_already_shown).
-        if executor._should_note_already_shown(turn.assistant_text, turn.tools_executed_this_iteration):
-            _shown = len(turn.assistant_text.strip())
-            logger.info(
-                f"📣 ALREADY_SHOWN_NOTE: {_shown} chars of reply preceded "
-                f"{len(turn.tool_results)} tool call(s) in iteration {turn.iteration}")
-            executor._append_to_last_user_turn(
-                turn.conversation, executor._already_shown_note(_shown))
-
-        # Second consecutive message holding exactly one read-only
-        # call: tell the model its reads would have overlapped had
-        # it issued them together (see serial_reads_nudge).
-        _args_by_id = {tc.get('id'): tc.get('args') for tc in turn.all_tool_calls}
-        _serial_note = turn._serial_reads.observe(
-            (executor._normalize_tool_name(tr.get('tool_name', '')),
-             _args_by_id.get(tr.get('tool_id')) or {})
-            for tr in turn.tool_results
-        )
-        if _serial_note:
-            logger.info(
-                f"🐢 SERIAL_READS_NOTE: streak {turn._serial_reads.streak} "
-                f"(note #{turn._serial_reads.notes_sent}) in iteration {turn.iteration}")
-            executor._append_to_last_user_turn(turn.conversation, _serial_note)
-
-        # The same call returning a result it already returned this turn
-        # (app/utils/repeated_calls.py): note it, then end the turn in
-        # after_tools before another model call is made.
-        _repeat = turn._repeat_calls.observe(
-            (executor._normalize_tool_name(tr.get('tool_name', '')),
-             _args_by_id.get(tr.get('tool_id')) or {},
-             tr.get('result'))
-            for tr in turn.tool_results
-        )
-        for _rnote in _repeat.notes:
-            logger.warning(f"🔂 REPEATED_CALLS_NOTE in iteration {turn.iteration}: {_rnote[:160]}")
-            executor._append_to_last_user_turn(turn.conversation, _rnote)
-        if _repeat.stop:
-            logger.warning(f"🛑 REPEATED_CALLS_STOP in iteration {turn.iteration}: {_repeat.stop}")
-            turn._repeat_stop = _repeat.stop
+        note_after_tool_results(executor, turn)
 
         # Cross-iteration repeat-block recovery (auto-recover). A
         # single blocked call cannot end the loop — the model just
@@ -475,6 +467,50 @@ async def append_iteration_messages(executor, turn):
                 ),
             })
             turn.consecutive_blocked_calls = 0
+
+
+def log_orphaned_tool_uses(executor, turn):
+    """Log any tool_use in the conversation with no tool_result: the request would be refused."""
+    if turn.conversation:
+        tool_use_ids = set()
+        tool_result_ids = set()
+                    
+        for msg in turn.conversation:
+            if msg.get('role') == 'assistant' and isinstance(msg.get('content'), list):
+                for block in msg['content']:
+                    if block.get('type') == 'tool_use':
+                        tool_use_ids.add(block.get('id'))
+            elif msg.get('role') == 'user' and isinstance(msg.get('content'), list):
+                for block in msg['content']:
+                    if block.get('type') == 'tool_result':
+                        tool_result_ids.add(block.get('tool_use_id'))
+                    
+        orphaned_ids = tool_use_ids - tool_result_ids
+        if orphaned_ids:
+            logger.error(f"🚨 ORPHANED_TOOL_USE: Found {len(orphaned_ids)} tool_use blocks without results: {orphaned_ids}")
+
+
+async def append_iteration_messages(executor, turn):
+    """Put the assistant turn, the tool results and any staged feedback into the
+    conversation the next model call is sent."""
+
+    # CRITICAL: Validate tool_results match tool_use blocks before building conversation
+    # Remove any tool_use blocks that don't have corresponding results
+    valid_tool_ids = {tr['tool_id'] for tr in turn.tool_results}
+    if turn.all_tool_calls:
+        # Filter all_tool_calls to only include those with results
+        turn.all_tool_calls = [tc for tc in turn.all_tool_calls if tc['id'] in valid_tool_ids]
+                    
+        if len(turn.all_tool_calls) != len(turn.tool_results):
+            logger.warning(f"🔍 TOOL_MISMATCH: {len(turn.all_tool_calls)} tool calls but {len(turn.tool_results)} results - filtered orphaned calls")
+                
+    # Add assistant response to conversation with proper tool_use blocks
+    # ONLY include tool_use blocks that have corresponding tool_results
+    append_assistant_turn(executor, turn)
+            
+    # Add tool results to conversation BEFORE filtering
+    logger.debug(f"🔍 ITERATION_END_CHECK: tools_executed_this_iteration = {turn.tools_executed_this_iteration}, tool_results count = {len(turn.tool_results)}")
+    append_tool_results(executor, turn)
                 
     # Inject deferred feedback AFTER assistant message + tool results
     # so it appears at the correct position in conversation history.
@@ -502,23 +538,7 @@ async def append_iteration_messages(executor, turn):
 
     # SAFETY CHECK: Ensure conversation is in valid Bedrock format
     # Verify that every tool_use in assistant messages has a corresponding tool_result
-    if turn.conversation:
-        tool_use_ids = set()
-        tool_result_ids = set()
-                    
-        for msg in turn.conversation:
-            if msg.get('role') == 'assistant' and isinstance(msg.get('content'), list):
-                for block in msg['content']:
-                    if block.get('type') == 'tool_use':
-                        tool_use_ids.add(block.get('id'))
-            elif msg.get('role') == 'user' and isinstance(msg.get('content'), list):
-                for block in msg['content']:
-                    if block.get('type') == 'tool_result':
-                        tool_result_ids.add(block.get('tool_use_id'))
-                    
-        orphaned_ids = tool_use_ids - tool_result_ids
-        if orphaned_ids:
-            logger.error(f"🚨 ORPHANED_TOOL_USE: Found {len(orphaned_ids)} tool_use blocks without results: {orphaned_ids}")
+    log_orphaned_tool_uses(executor, turn)
                 
     # The conversation should now be in proper Bedrock format
     # Remove the filter call since we're constructing messages correctly

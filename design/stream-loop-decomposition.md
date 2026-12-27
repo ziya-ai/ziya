@@ -10,13 +10,13 @@ lines that calls 16 phase functions. What is left is listed under "Not done".
 |---|---|---:|
 | `loop.py` | `run_turn`: one call per phase, and the flow between them | 153 |
 | `state.py` | `TurnState` (declared fields), `Flow` | 175 |
-| `begin.py` | `begin_turn` | 394 |
+| `begin.py` | `begin_turn` and its four setup helpers | 419 |
 | `iteration.py` | `iteration_head`, `prepare_stream` | 343 |
 | `stream.py` | `consume_stream` (the event loop: one branch per kind of provider event), `handle_text_delta`, `append_tool_input`, `show_thinking_delta`, `collect_thinking_block`, `end_message` | 413 |
 | `stream_tool_call.py` | `begin_tool_call`, `complete_tool_call` (find, parse, check, then `reject_tool_call` or `queue_tool_call`), `parse_tool_args`, `check_tool_args` | 386 |
-| `stream_error.py` | `handle_stream_error` | 312 |
+| `stream_error.py` | `handle_stream_error` and four handlers (resume, context limit, lapsed credential, other errors) | 345 |
 | `tools.py` | `run_pending_tools`, `reload_loaded_tools` | 138 |
-| `accounting.py` | `record_usage`, `append_iteration_messages` | 531 |
+| `accounting.py` | `record_usage`, `append_iteration_messages` and its four helpers | 567 |
 | `outcome.py` | `retry_after_hallucination`, `after_tools`, `wait_for_diff_apply`, `deliver_pre_end_feedback`, `finish_with_text`, `finish_without_text` | 867 |
 | `recovery.py` | `recover_from_error` | 178 |
 | `end.py` | `end_turn` | 137 |
@@ -136,9 +136,43 @@ what the loop did with the answer.
   (the provider event classes, `StoppableStream`, `delivered_feedback_ids`,
   `apply_ledger`, `chat_turn_relay`) were removed; each module imports what
   it uses.
-- **Some phases are still long.** `append_iteration_messages` is 399
-  lines, `begin_turn` 378, `handle_stream_error` 298; three more are over
-  200. They hold several steps each, in order, and moved whole.
+- **The three longest phases were shortened (2026-12-26)** with
+  `.ziya/ste_decomp/extract_block.py`, which moves a statement or a run of
+  sibling statements into a helper in the same module and puts a call in
+  its place. It refuses a block that reads a local it does not assign,
+  assigns a local read after it, or returns without setting `turn.flow`;
+  a block that yields becomes an async generator and the call propagates
+  its flow. `tests/turn_loop_source.py` inlines the helpers again, and every
+  move was accepted only when the rebuilt single function was identical to
+  the one before (`check_inverse.py`).
+  - `append_iteration_messages` 415 → 75 lines: `append_assistant_turn`,
+    `append_tool_results` (with `note_after_tool_results`),
+    `log_orphaned_tool_uses`.
+  - `begin_turn` 383 → 76: `open_feedback_and_metrics`,
+    `load_tools_and_conversation`, `init_counters_and_baseline`,
+    `init_budgets`.
+  - `handle_stream_error` 298 → 73: `resume_interrupted_reply`,
+    `recover_from_context_limit`, `wait_out_lapsed_credential`,
+    `show_stream_error`.
+
+  Then the next four (same method, same proof):
+  - `finish_without_text` 240 → 133: `handle_refusal` (the refusal ladder).
+  - `finish_with_text` 239 → 163: `continue_announced_intent`,
+    `continue_open_block`, `end_with_text`. The `judge_intent` branch stays:
+    it rebinds `_verdict` and `_reason`, which the code after it reads.
+  - `recover_from_error` 166 → 98: `recover_raised_context_limit`,
+    `retry_after_backoff`.
+  - `iteration_head` 210 → 187: `deliver_iteration_feedback`.
+
+  `extract_block.py --pass a,b` hands the phase's locals to a helper under
+  the same names; `tests/turn_loop_source.py` inlines such plain helpers
+  too, except `queue_tool_call` (`_KEPT_AS_CALLS`), which the source-text
+  tests read as a call. With that exception the inliner's view of the
+  package before the moves is unchanged.
+
+  Still over 150 lines: `iteration_head` (187), `append_tool_results` (180;
+  its image-compaction step shares an import with the loop after it) and
+  `finish_with_text` (163).
 - **The stream dispatches on the provider event** (step 3). `consume_stream`
   has one branch per event class and hands each to a handler; the
   `turn.chunk` dicts are gone. `complete_tool_call` was split by hand into

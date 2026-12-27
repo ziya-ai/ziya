@@ -32,7 +32,9 @@ _NEXT_METHOD = re.compile(r"\n    (?:async )?def ")
 _STATE = re.compile(r"(?<![\w.])turn\.(?=[A-Za-z_])")
 _COPY = re.compile(r"^\s*turn\.(\w+) = \1$")
 _FLOW = re.compile(r"^(\s*)turn\.flow = (CONTINUE|BREAK|RETURN)(.*)$")
-_CALL = re.compile(r"^(\s*)(?:async for _event in|await) (\w+)\(executor, turn(?:, [\w.]+)*\):?$")
+# A phase or handler call (async for / await), or a call of a plain helper
+# that takes only (executor, turn) and returns nothing.
+_CALL = re.compile(r"^(\s*)(?:async for _event in |await )?(\w+)\(executor, turn(?:, [\w.]+)*\):?$")
 _CHECK = re.compile(r"^\s*if turn\.flow is (?:CONTINUE|BREAK|RETURN):$")
 _WORD = {"CONTINUE": "continue", "BREAK": "break", "RETURN": "return"}
 
@@ -96,6 +98,26 @@ def _inline(rows, flags, bodies):
     return out, out_flags
 
 
+# Plain functions the hand split of complete_tool_call made, which the
+# source-text tests read as calls.  Helpers made later by extract_block.py
+# are inlined; these stay calls so that view does not change.
+_KEPT_AS_CALLS = {"queue_tool_call"}
+
+
+def _returns_a_value(fn):
+    """True if ``fn`` itself (not a function nested in it) returns a value."""
+    stack = list(fn.body)
+    while stack:
+        m = stack.pop()
+        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(m, ast.Return) and m.value is not None:
+            return True
+        stack += [c for c in ast.iter_child_nodes(m)
+                  if not isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))]
+    return False
+
+
 def _phase_bodies(package):
     bodies = {}
     for path in sorted(Path(package).glob("*.py")):
@@ -104,7 +126,17 @@ def _phase_bodies(package):
         text = path.read_text(encoding="utf-8")
         lines, frozen = text.split("\n"), _string_interior_lines(text)
         for node in ast.parse(text).body:
-            if not isinstance(node, ast.AsyncFunctionDef):
+            if isinstance(node, ast.FunctionDef):
+                # A plain helper is inlined only when it takes (executor,
+                # turn, ...) and returns no value: then its call is a whole
+                # statement and its body can stand in its place.  Its further
+                # parameters are the caller's locals passed under the same
+                # names (.ziya/ste_decomp/extract_block.py --pass).
+                if [a.arg for a in node.args.args][:2] != ["executor", "turn"] or _returns_a_value(node):
+                    continue
+                if node.name in _KEPT_AS_CALLS:
+                    continue
+            elif not isinstance(node, ast.AsyncFunctionDef):
                 continue
             if [a.arg for a in node.args.args][:2] != ["executor", "turn"]:
                 continue
