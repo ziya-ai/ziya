@@ -218,6 +218,11 @@ class TestClosedFenceIsNotContinued:
                 records.append(record)
 
         log = logging.getLogger("app.streaming_tool_executor")
+        # The mode-aware logger clears its handlers the first time it logs
+        # after ZIYA_MODE changed (an earlier CLI test logs in chat mode).
+        # Let it settle before attaching, or it removes this handler too.
+        import app.streaming_tool_executor as _ste
+        _ste.logger._ensure_configured()
         handler = _Collect()
         log.addHandler(handler)
         try:

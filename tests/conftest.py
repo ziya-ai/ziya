@@ -404,3 +404,16 @@ def _fresh_readable_skill_dirs():
     skill_resources.invalidate_readable_skill_dirs()
     yield
     skill_resources.invalidate_readable_skill_dirs()
+
+
+@pytest.fixture(autouse=True)
+def _memory_feedback_state_is_per_test():
+    """app.memory.feedback keeps what each conversation loaded in module
+    dicts.  Several test files use the id "conv-1"; without this, loads one
+    test recorded were counted by a later test in another file."""
+    import sys
+    yield
+    fb = sys.modules.get("app.memory.feedback")
+    if fb is not None:
+        fb._loaded_per_conversation.clear()
+        fb._labile_until.clear()

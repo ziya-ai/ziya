@@ -32,6 +32,11 @@ PID, CID = "proj1", "chat1"
 def _clean(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIYA_HOME", str(tmp_path))
     od._sticky.clear()
+    # capability_usage stamps a key at most once a minute, process-wide.  A
+    # load in an earlier test (under its own ZIYA_HOME) would otherwise
+    # leave this test's stamp unwritten.
+    import app.utils.capability_usage as _cu
+    _cu._recent.clear()
     import app.mcp.builtin_tools as bt
     monkeypatch.setattr(bt, "is_builtin_category_enabled", lambda c: True)
     monkeypatch.setattr(bp, "project_id_for_root", lambda root: PID if root else None)
