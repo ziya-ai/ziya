@@ -29,7 +29,7 @@ events the consumer sees (two phases yield nothing and are plain coroutines).
 ## How it was done
 
 1. **Characterisation harness.** `tests/test_stream_loop_characterization.py`
-   runs the real loop against a scripted provider in 39 scenarios and
+   runs the real loop against a scripted provider in 46 scenarios and
    compares what the consumer sees and what the model is sent with
    `tests/fixtures/stream_loop_golden.json`.
 2. **Three stand-alone pieces by hand** (budget notices, baseline probe,
@@ -266,9 +266,10 @@ carried that no scenario reaches are item 1 under "Not done".
 One scenario runs with a conversation id and reaches the baseline probe;
 the other paths gated on an id are not asserted: cost ledger, auto-handoff,
 apply ledger, crystal. The provider config, usage handler and content optimizer are
-stubbed as in `test_stream_loop_recovery_seam.py`. No scenario yet emits
-a tool call that fails schema validation, a repetition stop, or feedback that
-arrives between two tool calls of one reply.
+stubbed as in `test_stream_loop_recovery_seam.py`. The stubbed tool boundary
+can stage feedback as `execute_single_tool` does (a tool id starting `fbk`),
+which scenario `feedback_between_two_tool_calls` uses. Schema-validation
+failures are run in `tests/test_turn_loop_tool_calls.py`, not in the harness.
 
 ## Fixed after the split (2026-12-25)
 
@@ -301,6 +302,17 @@ without the fix:
   wide suite in a different random order.
 
 ## Recorded on the way (not changed)
+
+- In the repetition stop, `consume_stream`'s `_repetition_suppressed` check
+  is a backstop only: `StoppableStream` stops before the next upstream event
+  is read, so removing the check changes nothing observable while the stop
+  works. A break of the stop itself is caught (`repetition_stop`).
+- Feedback staged at a tool boundary reaches the model as a second user turn
+  straight after the `user[tool_result]` turn (`append_iteration_messages`;
+  scenario `feedback_between_two_tool_calls`). The iteration-budget notice
+  is placed inside that turn instead, because some models answer two user
+  turns in a row with an empty completion (`budget.append_model_notice`).
+  Not changed; parked for a decision.
 
 - `app.tool_batch` binds `execute_single_tool` at import
   (`tool_batch.py:39`). A test that patches

@@ -2441,6 +2441,98 @@
    }
   ]
  },
+ "feedback_between_two_tool_calls": {
+  "events": [
+   {
+    "tool_id": "fbk1",
+    "tool_name": "fake_tool",
+    "type": "tool_start"
+   },
+   {
+    "content": "Tool execution skipped: user provided real-time feedback that takes priority. Re-evaluate based on the feedback before continuing.",
+    "tool_use_id": "t2",
+    "type": "tool_result_for_model"
+   },
+   {
+    "feedback_ids": [
+     "f-mid"
+    ],
+    "message": "check B instead",
+    "type": "feedback_delivered"
+   },
+   {
+    "iteration": 1,
+    "state": "awaiting_model_response",
+    "type": "processing_state"
+   },
+   {
+    "iteration": 1,
+    "type": "iteration_continue"
+   },
+   {
+    "content": "Checked B.",
+    "type": "text"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 2,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   },
+   {
+    "keep": 1,
+    "then": [
+     [
+      "assistant",
+      [
+       {
+        "input": {
+         "value": "fbk1"
+        },
+        "tool_use": "fbk1"
+       },
+       {
+        "input": {
+         "value": "t2"
+        },
+        "tool_use": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      [
+       {
+        "content": "<tool_result trust=\"medium\">\nok:fbk1\n</tool_result>",
+        "tool_result": "fbk1"
+       },
+       {
+        "content": "<tool_result trust=\"medium\">\nTool execution skipped: user provided real-time feedback that takes priority. Re-evaluate based on the feedback before continuing.\n</tool_result>",
+        "tool_result": "t2"
+       }
+      ]
+     ],
+     [
+      "user",
+      "[User feedback during tool execution]: check B instead"
+     ]
+    ]
+   }
+  ]
+ },
  "feedback_through_the_monitor": {
   "events": [
    {
@@ -3457,6 +3549,49 @@
     "error": "refusal",
     "error_type": "refusal",
     "type": "error"
+   },
+   {
+    "type": "stream_end"
+   }
+  ],
+  "model_calls": 1,
+  "sent": [
+   {
+    "keep": 0,
+    "then": [
+     [
+      "user",
+      [
+       {
+        "text": "Go"
+       }
+      ]
+     ]
+    ]
+   }
+  ]
+ },
+ "repetition_stop": {
+  "events": [
+   {
+    "content": "Intro line.\n",
+    "type": "text"
+   },
+   {
+    "content": "This sentence keeps coming back again. ",
+    "type": "text"
+   },
+   {
+    "content": "This sentence keeps coming back again. ",
+    "type": "text"
+   },
+   {
+    "content": "This sentence keeps coming back again. ",
+    "type": "text"
+   },
+   {
+    "content": "\n\n*[Output stopped: the response began repeating the same text. Ask to continue if something is missing.]*\n",
+    "type": "text"
    },
    {
     "type": "stream_end"

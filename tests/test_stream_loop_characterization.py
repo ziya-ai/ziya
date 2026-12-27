@@ -177,6 +177,13 @@ def _make_executor(provider):
 
 async def _fake_execute_single_tool(ctx):
     yield {"type": "tool_start", "tool_name": ctx.actual_tool_name, "tool_id": ctx.tool_id}
+    if ctx.tool_id.startswith("fbk"):
+        # As execute_single_tool does when it drains feedback at the tool
+        # boundary: the message is staged, not injected, and the batch is told.
+        item = {"type": "feedback", "message": "check B instead", "feedback_id": "f-mid"}
+        ctx.deferred_feedback.append(item["message"])
+        ctx.deferred_feedback_items.append(item)
+        ctx.feedback_received = True
     yield {"type": "_tool_result", "tool_id": ctx.tool_id,
            "tool_name": ctx.tool_name, "result": "ok:" + ctx.tool_id}
 
@@ -486,6 +493,18 @@ def _scenarios():
             script=[[TextDelta(content="SECURITY BLOCK: command rm is not allowed"),
                      TextDelta(content=" and so I conclude"), StreamEnd(stop_reason="end_turn")],
                     _text("A real answer.")]),
+        # Feedback arrives while the first of two tool calls of one reply runs:
+        # the second is answered with a stub, and the feedback reaches the
+        # next request after the tool results.
+        "feedback_between_two_tool_calls": dict(
+            script=[_tool_round("fbk1", "t2"), _text("Checked B.")]),
+        # The reply starts repeating one sentence: the provider stream is
+        # closed (so the tool call the model would have sent after the loop
+        # never arrives), and the turn ends with a notice.
+        "repetition_stop": dict(
+            script=[[TextDelta(content="Intro line.\n")]
+                    + [TextDelta(content="This sentence keeps coming back again. ")] * 12
+                    + _tool_round("late"), _text("never sent")]),
         "interrupt_ends_turn": dict(
             script=[_tool_round("t1"), _tool_round("t2"), _text("never sent")],
             feedback_key=intr, hooks={1: _feedback(intr, {"type": "interrupt"})}),
@@ -609,6 +628,19 @@ def test_golden_shows_the_behaviours_each_scenario_is_named_for():
     assert "late text" not in _texts(g["events_after_an_error_are_not_read"])
     fa = g["text_after_fabricated_output_is_not_read"]
     assert "and so I conclude" not in _texts(fa) + _sent_text(fa) and fa["model_calls"] == 2
+    fb2 = g["feedback_between_two_tool_calls"]
+    from app.tool_batch import FEEDBACK_SKIP_MESSAGE
+    assert fb2["model_calls"] == 2
+    sent2 = _sent_text(fb2)
+    assert "ok:fbk1" in sent2 and "ok:t2" not in sent2
+    assert json.dumps(FEEDBACK_SKIP_MESSAGE)[1:40] in sent2
+    assert "check B instead" in sent2
+    assert any(e.get("feedback_ids") == ["f-mid"] for e in fb2["events"])
+    rp = g["repetition_stop"]
+    assert rp["model_calls"] == 1 and not any(e["type"] == "tool_start" for e in rp["events"])
+    assert _texts(rp).count("This sentence keeps coming back again.") < 12
+    assert "began repeating" in _texts(rp)
+    assert rp["events"][-1]["type"] == "stream_end"
     q = g["feedback_through_the_monitor"]
     assert "[User feedback]: narrow it down" in _sent_text(q)
     assert any(e.get("feedback_ids") == ["f-5"] for e in q["events"])
